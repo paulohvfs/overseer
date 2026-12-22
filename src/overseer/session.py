@@ -186,6 +186,7 @@ def build_prompt(
                 "",
                 f"## Autonomous loop mode (step {autonomous_step})",
                 "- Complete one concrete unit of work, run the relevant tests, and suggest a clear commit message (`Suggested commit: <message>`).",
+                "- Do NOT run `git add`, `git commit`, or `git push` yourself: leave all changes cleanly in the working tree. The Overseer automatically commits, runs verification, dispatches cross-review, and pushes outside your sandbox.",
                 "- End your response with exactly one control line:",
                 "  - `OVERSEER_NEXT: CONTINUE` (more steps remain)",
                 "  - `OVERSEER_NEXT: DONE` (goal completed)",
