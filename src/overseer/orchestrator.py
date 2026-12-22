@@ -839,6 +839,12 @@ class Overseer:
 
         if draw_initial_header:
             active_provider = self._draw_header(pf) or ""
+            if self.config.decisions_dir:
+                ensure_decisions_server(
+                    self.repo_root,
+                    decisions_dir=self.config.decisions_dir,
+                    port=self.config.decisions_port,
+                )
         else:
             q_now = self.quotas(pf)
             active_provider = select_provider("implement", q_now, now=self._now()).provider or ""

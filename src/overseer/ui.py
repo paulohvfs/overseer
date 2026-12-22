@@ -32,6 +32,7 @@ RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
 ITALIC = "\033[3m"
+UNDERLINE = "\033[4m"
 
 FG_CYAN = "\033[38;5;45m"
 FG_GREEN = "\033[38;5;78m"
@@ -42,7 +43,7 @@ FG_MAGENTA = "\033[38;5;177m"
 FG_GRAY = "\033[38;5;244m"
 FG_WHITE = "\033[38;5;255m"
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 
 PROVIDER_COLORS = {
     "claude": FG_ORANGE,
@@ -294,7 +295,14 @@ def format_prompt(active_provider: str, *, color: bool = True) -> str:
 
 
 def _render_inline_md(text: str, *, color: bool = True) -> str:
-    out = re.sub(r"`([^`\n]+)`", lambda m: style(m.group(1), FG_CYAN, enabled=color), text)
+    def _link_repl(m: re.Match[str]) -> str:
+        label, url = m.group(1), m.group(2)
+        if not color:
+            return label
+        return f"\033]8;;{url}\033\\{style(label, UNDERLINE, FG_CYAN, enabled=True)}\033]8;;\033\\"
+
+    out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link_repl, text)
+    out = re.sub(r"`([^`\n]+)`", lambda m: style(m.group(1), FG_CYAN, enabled=color), out)
     out = re.sub(r"\*\*([^\n*]+?)\*\*", lambda m: style(m.group(1), BOLD, FG_WHITE, enabled=color), out)
     out = re.sub(r"(?<!\*)\*([^\n*]+?)\*(?!\*)", lambda m: style(m.group(1), ITALIC, enabled=color), out)
     return out
@@ -375,12 +383,60 @@ def render_markdown_ansi(text: str, *, color: bool = True) -> str:
     return "\n".join(out).strip()
 
 
-def format_response_block(provider: str, text: str, *, color: bool = True) -> str:
+def _wrap_ansi_line(line: str, width: int) -> List[str]:
+    """Word-wraps a line containing ANSI/OSC8 escapes using visible_len."""
+    if width < 16 or visible_len(line) <= width:
+        return [line]
+    plain = ANSI_RE.sub("", line)
+    # Keep table borders / code fences intact
+    if plain.startswith(("┌", "├", "└", "│", "  │ ")):
+        return [line]
+    m_indent = re.match(r"^(\s*(?:•\s+)?)", plain)
+    cont_indent = " " * len(m_indent.group(1)) if m_indent else ""
+    if len(cont_indent) >= width - 8:
+        cont_indent = "  "
+
+    tokens = line.split(" ")
+    out: List[str] = []
+    cur = ""
+    cur_len = 0
+    for tok in tokens:
+        tlen = visible_len(tok)
+        if not cur:
+            cur = tok
+            cur_len = tlen
+        elif cur_len + 1 + tlen <= width:
+            cur = f"{cur} {tok}"
+            cur_len += 1 + tlen
+        else:
+            out.append(cur)
+            cur = f"{cont_indent}{tok}"
+            cur_len = len(cont_indent) + tlen
+    if cur:
+        out.append(cur)
+    return out or [line]
+
+
+def format_response_block(
+    provider: str,
+    text: str,
+    *,
+    color: bool = True,
+    max_cols: Optional[int] = None,
+) -> str:
     badge = provider_badge(provider or APP_SLUG, color=color)
     col = PROVIDER_COLORS.get(provider, FG_CYAN)
     bar = style("┃", col, enabled=color)
+    term_cols = max_cols if max_cols is not None else shutil.get_terminal_size((80, 24)).columns
+    content_width = max(24, term_cols - 3)
     rendered = render_markdown_ansi(text, color=color)
-    body = [f"{bar} {line}" if line else bar for line in rendered.splitlines()]
+    body: List[str] = []
+    for raw_line in rendered.splitlines():
+        if not raw_line:
+            body.append(bar)
+            continue
+        for wrapped in _wrap_ansi_line(raw_line, content_width):
+            body.append(f"{bar} {wrapped}")
     return "\n" + "\n".join([f"{bar} {badge}", *body]) + "\n"
 
 

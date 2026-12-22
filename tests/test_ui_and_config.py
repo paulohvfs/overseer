@@ -13,6 +13,7 @@ from overseer.config import load_config
 from overseer.quotas import ProviderQuota, WindowQuota
 from overseer.specialists import infer_role_from_instruction
 from overseer.ui import (
+    ANSI_RE,
     format_activity_line,
     format_spinner_line,
     parse_live_activity,
@@ -113,6 +114,22 @@ class TestUiAndConfig(unittest.TestCase):
 
         plain = render_markdown_ansi("**OK**\nOVERSEER_NEXT: DONE\n", color=False)
         self.assertEqual(plain, "OK")
+
+    def test_markdown_links_render_osc8_and_response_block_wraps(self) -> None:
+        from overseer.ui import format_response_block
+
+        md = "- See [app.py:42](file:///tmp/very/long/path/to/app.py#L42) for a long explanation that should wrap neatly on narrow mobile terminals."
+        rendered = render_markdown_ansi(md, color=True)
+        self.assertIn("\033]8;;file:///tmp/very/long/path/to/app.py#L42\033\\", rendered)
+        self.assertNotIn("(file://", ANSI_RE.sub("", rendered))
+        self.assertIn("app.py:42", ANSI_RE.sub("", rendered))
+
+        block = format_response_block("antigravity", md, color=True, max_cols=46)
+        lines = [ln for ln in block.strip().splitlines() if ln.strip()]
+        self.assertGreater(len(lines), 2)
+        for ln in lines:
+            self.assertTrue(ANSI_RE.sub("", ln).startswith("┃"))
+            self.assertLessEqual(visible_len(ln), 48)
 
     def test_decisions_store_and_html_renderer(self) -> None:
         from overseer.decisions import DecisionStore, render_decisions_html
