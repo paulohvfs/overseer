@@ -376,12 +376,11 @@ def render_markdown_ansi(text: str, *, color: bool = True) -> str:
 
 def format_response_block(provider: str, text: str, *, color: bool = True) -> str:
     badge = provider_badge(provider or APP_SLUG, color=color)
-    term_cols = shutil.get_terminal_size((80, 24)).columns
-    width = max(24, min(68, term_cols - 2))
-    top_dashes = max(4, width - visible_len(badge) - 4)
-    top = f"{style('╭─', FG_GRAY, enabled=color)} {badge} {style('─' * top_dashes, FG_GRAY, enabled=color)}"
-    bottom = style("╰" + "─" * (width - 1), FG_GRAY, enabled=color)
-    return f"\n{top}\n{render_markdown_ansi(text, color=color)}\n{bottom}\n"
+    col = PROVIDER_COLORS.get(provider, FG_CYAN)
+    bar = style("┃", col, enabled=color)
+    rendered = render_markdown_ansi(text, color=color)
+    body = [f"{bar} {line}" if line else bar for line in rendered.splitlines()]
+    return "\n" + "\n".join([f"{bar} {badge}", *body]) + "\n"
 
 
 def format_notice(text: str, *, kind: str = "info", color: bool = True) -> str:

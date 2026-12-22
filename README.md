@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/overseer-demo.svg" alt="Overseer CLI demo showing quota balancing, live activity, and mandatory cross-review" width="100%" />
+  <img src="docs/overseer-demo.png" alt="Overseer CLI terminal demo showing quota balancing, live activity, and mandatory cross-review" width="100%" />
 </p>
 
 ---
