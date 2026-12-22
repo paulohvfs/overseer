@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="680" viewBox="0 0 920 680" role="img" aria-label="Overseer CLI terminal demo showing quota balancing, live activity, and mandatory cross-review">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11161f"/>
+      <stop offset="100%" stop-color="#0b0f16"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <style>
+      .mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-size: 13px; white-space: pre; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12.5px; font-weight: 600; fill: #8b949e; }
+      .cyan { fill: #38bdf8; }
+      .green { fill: #4ade80; }
+      .orange { fill: #fb923c; }
+      .yellow { fill: #facc15; }
+      .red { fill: #f87171; }
+      .white { fill: #e6edf3; }
+      .gray { fill: #7d8590; }
+      .dim { fill: #5c6570; }
+      .bold { font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Window chrome -->
+  <rect x="18" y="14" width="884" height="650" rx="12" fill="url(#bg)" stroke="#263040" stroke-width="1.2" filter="url(#shadow)"/>
+  <path d="M18 26 a12 12 0 0 1 12 -12 h860 a12 12 0 0 1 12 12 v22 h-884 z" fill="#161c26"/>
+  <line x1="18" y1="48" x2="902" y2="48" stroke="#242e3d" stroke-width="1"/>
+  <circle cx="40" cy="31" r="6" fill="#ff5f56"/>
+  <circle cx="60" cy="31" r="6" fill="#ffbd2e"/>
+  <circle cx="80" cy="31" r="6" fill="#27c93f"/>
+  <text x="460" y="35" text-anchor="middle" class="title">overseer — acme-api (main)</text>
+
+  <!-- Banner -->
+  <g class="mono" transform="translate(36, 74)">
+    <text y="0" class="cyan">╭────────────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+    <text y="19"><tspan class="cyan">│</tspan>     <tspan class="cyan bold">╱▔▔▔╲</tspan>      <tspan class="white bold">OVERSEER</tspan>                                                                            <tspan class="cyan">│</tspan></text>
+    <text y="38"><tspan class="cyan">│</tspan>   <tspan class="cyan bold">╱ ╭───╮ ╲</tspan>    <tspan class="gray">Multi-agent orchestrator · acme-api</tspan>                                                 <tspan class="cyan">│</tspan></text>
+    <text y="57"><tspan class="cyan">│</tspan>   <tspan class="cyan bold">╲ ╰─◉─╯ ╱</tspan>    <tspan class="orange bold">✦ claude</tspan>  <tspan class="green bold">◈ codex</tspan>  <tspan class="cyan bold">❖ antigravity</tspan>                                                    <tspan class="cyan">│</tspan></text>
+    <text y="76"><tspan class="cyan">│</tspan>     <tspan class="cyan bold">╲▁▁▁╱</tspan>      <tspan class="cyan">5h+weekly quota routing · specialists · mandatory cross-review</tspan>                      <tspan class="cyan">│</tspan></text>
+    <text y="95" class="gray">├────────────────────────────────────────────────────────────────────────────────────────────────────┤</text>
+    <text y="114"><tspan class="cyan">│</tspan>  <tspan class="orange bold">✦ claude     </tspan>  <tspan class="white">5h </tspan><tspan class="red">███████░</tspan><tspan class="white">  84%  wk </tspan><tspan class="yellow">█████░░░</tspan><tspan class="white">  62%  </tspan><tspan class="gray">05/03 19:00</tspan><tspan class="white">  </tspan><tspan class="gray">0.31%/h</tspan><tspan class="white">  </tspan><tspan class="red bold">limit</tspan>                <tspan class="cyan">│</tspan></text>
+    <text y="133"><tspan class="cyan">│</tspan>  <tspan class="green bold">◈ codex      </tspan>  <tspan class="white">5h </tspan><tspan class="green">██░░░░░░</tspan><tspan class="white">  22%  wk </tspan><tspan class="green">███░░░░░</tspan><tspan class="white">  34%  </tspan><tspan class="gray">05/06 18:00</tspan><tspan class="white">  </tspan><tspan class="green">0.58%/h</tspan>                       <tspan class="cyan">│</tspan></text>
+    <text y="152"><tspan class="cyan">│</tspan>  <tspan class="cyan bold">❖ antigravity</tspan>  <tspan class="white">5h </tspan><tspan class="green">█░░░░░░░</tspan><tspan class="white">   9%  wk </tspan><tspan class="green">███░░░░░</tspan><tspan class="white">  38%  </tspan><tspan class="gray">05/07 22:00</tspan><tspan class="white">  </tspan><tspan class="green">0.47%/h</tspan>                       <tspan class="cyan">│</tspan></text>
+    <text y="171" class="gray">├────────────────────────────────────────────────────────────────────────────────────────────────────┤</text>
+    <text y="190"><tspan class="cyan">│</tspan>  <tspan class="white bold">Routing:</tspan>    <tspan class="white">implement </tspan><tspan class="green bold">◈ codex</tspan><tspan class="white">   │   review </tspan><tspan class="cyan bold">❖ antigravity</tspan>                                          <tspan class="cyan">│</tspan></text>
+    <text y="209"><tspan class="cyan">│</tspan>  <tspan class="gray">Commands:</tspan>   <tspan class="white">/continue  /quotas  /roles  /role  /switch  /status  /clear  /exit</tspan>                    <tspan class="cyan">│</tspan></text>
+    <text y="228" class="cyan">╰────────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+
+    <!-- Autonomous step + live activity -->
+    <text y="256"><tspan class="cyan bold">◈ overseer</tspan> <tspan class="white">autonomous step 1/5 — add idempotency keys to checkout endpoint</tspan></text>
+    <text y="275"><tspan class="cyan bold">◈ overseer</tspan> <tspan class="white">switching claude → codex (5h+weekly balanced: 5h=22%, wk=34%, headroom=0.58%/h)</tspan></text>
+    <text y="297"><tspan class="cyan bold">  ◦</tspan> <tspan class="white">Inspecting checkout routes and existing middleware before adding idempotency tests.</tspan></text>
+    <text y="316"><tspan class="gray">  • Inspecting checkout.py, middleware.py</tspan></text>
+    <text y="335"><tspan class="gray">  • Running test suite</tspan></text>
+
+    <!-- Codex response block -->
+    <text y="362"><tspan class="gray">╭─</tspan> <tspan class="green bold">◈ codex</tspan> <tspan class="gray">──────────────────────────────────────────────────────────────────────────────</tspan></text>
+    <text y="381"><tspan class="white bold">DONE</tspan><tspan class="white"> — Added idempotency key validation and deduplication store for </tspan><tspan class="cyan">POST /v1/checkout</tspan><tspan class="white">.</tspan></text>
+    <text y="400"><tspan class="white">  • Added 4 regression tests (failed before fix, 148 passed after)</tspan></text>
+    <text y="419"><tspan class="gray">╰────────────────────────────────────────────────────────────────────────────────────────</tspan></text>
+
+    <!-- Commit + Verify + Cross-review -->
+    <text y="443"><tspan class="green bold">◈ overseer</tspan> <tspan class="green">local commit created: 7c3a91e (feat(checkout): enforce idempotency keys)</tspan></text>
+    <text y="462"><tspan class="green bold">◈ overseer</tspan> <tspan class="green">verify: PASS (pytest · 148 passed, 0 failed)</tspan></text>
+    <text y="481"><tspan class="cyan bold">◈ overseer</tspan> <tspan class="white">starting review (cross-review) with antigravity (implementer: codex)</tspan></text>
+    <text y="500"><tspan class="cyan bold">◈ overseer</tspan> <tspan class="white">switching codex → antigravity (mandatory cross-review)</tspan></text>
+
+    <!-- Antigravity review block -->
+    <text y="527"><tspan class="gray">╭─</tspan> <tspan class="cyan bold">❖ antigravity</tspan> <tspan class="gray">────────────────────────────────────────────────────────────────────────</tspan></text>
+    <text y="546"><tspan class="white bold">Spec ✅ | Approved</tspan><tspan class="gray">   ·   Critical: none   ·   Important: none</tspan></text>
+    <text y="565"><tspan class="gray">╰────────────────────────────────────────────────────────────────────────────────────────</tspan></text>
+
+    <!-- Push + Prompt -->
+    <text y="589"><tspan class="green bold">◈ overseer</tspan> <tspan class="green">pushed: origin 7c3a91e:main</tspan></text>
+  </g>
+
+  <!-- Active prompt -->
+  <g class="mono" transform="translate(36, 650)">
+    <text y="0"><tspan class="white bold">overseer</tspan> <tspan class="cyan bold">❖ antigravity</tspan> <tspan class="cyan bold">›</tspan> <tspan class="cyan">█</tspan></text>
+  </g>
+</svg>

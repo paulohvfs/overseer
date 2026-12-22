@@ -1,8 +1,23 @@
-# Overseer
+<p align="center">
+  <img src="docs/overseer-avatar.jpg" alt="Overseer avatar" width="140" />
+</p>
 
-**Local multi-agent CLI orchestrator** that unifies your existing AI coding subscriptions — **Claude Code**, **OpenAI Codex**, and **Google Antigravity** (plus a pluggable adapter interface for any other CLI) — into a single terminal session with automatic **5h + weekly quota balancing**, **live failover**, and **mandatory cross-review**.
+<h1 align="center">Overseer</h1>
 
-Zero external Python dependencies (100% standard library, Python 3.10+).
+<p align="center">
+  <strong>Local multi-agent CLI orchestrator</strong> that unifies your existing AI coding subscriptions —
+  <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, and <strong>Google Antigravity</strong>
+  (plus a pluggable adapter interface for any other CLI) — into a single terminal session with automatic
+  <strong>5h + weekly quota balancing</strong>, <strong>live failover</strong>, and <strong>mandatory cross-review</strong>.
+</p>
+
+<p align="center">
+  <em>Zero external Python dependencies · 100% standard library · Python 3.10+ · MIT</em>
+</p>
+
+<p align="center">
+  <img src="docs/overseer-demo.svg" alt="Overseer CLI demo showing quota balancing, live activity, and mandatory cross-review" width="100%" />
+</p>
 
 ---
 
