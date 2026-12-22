@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import pathlib
 import re
@@ -770,6 +771,12 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
                     continue
                 expect = ""
         elif provider == "antigravity":
+            m_dir = re.search(r"CLI app data directory:\s*(\S+)", line)
+            if m_dir:
+                state["agy_app_data_dir"] = m_dir.group(1).strip()
+            m_conv = re.search(r"(?:Created|Streaming) conversation\s+([0-9a-fA-F-]{8,})", line)
+            if m_conv:
+                state["agy_conv_id"] = m_conv.group(1).strip()
             if "Starting language server" in line:
                 events.append(("status", "starting language server..."))
             elif "Sending user message" in line:
@@ -777,12 +784,81 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
             elif "streamGenerateContent" in line:
                 step = int(state.get("agy_turns", 0)) + 1
                 state["agy_turns"] = step
-                events.append(("tool", f"model step {step}"))
+                events.append(("status", f"reasoning (step {step})..."))
         elif provider == "claude":
             if re.match(r"^(Reading|Editing|Writing|Running|Searching)\b", line):
                 events.append(("tool", line))
 
     state["expect"] = expect
+    return events
+
+
+def _unquote_arg(value: object) -> str:
+    s = str(value or "").strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            decoded = json.loads(s)
+            if isinstance(decoded, str):
+                return decoded.strip()
+        except Exception:
+            return s[1:-1].strip()
+    return s
+
+
+def parse_antigravity_transcript_chunk(chunk: str, state: Dict[str, object]) -> List[tuple[str, str]]:
+    """Extracts readable thoughts and tool actions from Antigravity's live transcript.jsonl."""
+    events: List[tuple[str, str]] = []
+    carry = str(state.get("agy_tx_carry", ""))
+    lines = (carry + chunk).splitlines(keepends=True)
+    if lines and not lines[-1].endswith(("\n", "\r")):
+        state["agy_tx_carry"] = lines.pop()
+    else:
+        state["agy_tx_carry"] = ""
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != "PLANNER_RESPONSE":
+            continue
+
+        thinking = " ".join(str(obj.get("thinking") or "").split())
+        if thinking:
+            snippet = thinking if len(thinking) <= 200 else thinking[:199].rstrip() + "…"
+            events.append(("thought", snippet))
+
+        for tc in obj.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            name = str(tc.get("name") or "").strip()
+            args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            if name == "run_command":
+                summary = _unquote_arg(args.get("toolSummary"))
+                if not summary:
+                    summary = summarize_exec_command(_unquote_arg(args.get("CommandLine")))
+                if summary:
+                    events.append(("tool", summary))
+            elif name == "read_file":
+                path = _unquote_arg(args.get("Path"))
+                if path:
+                    events.append(("tool", f"Reading {pathlib.Path(path).name}"))
+            elif name == "edit_file":
+                path = _unquote_arg(args.get("Path"))
+                if path:
+                    events.append(("tool", f"Editing {pathlib.Path(path).name}"))
+            elif name == "write_file":
+                path = _unquote_arg(args.get("Path"))
+                if path:
+                    events.append(("tool", f"Writing {pathlib.Path(path).name}"))
+            elif name == "search_web":
+                query = _unquote_arg(args.get("query"))
+                events.append(("tool", f"Searching web: {query[:48]}" if query else "Searching web"))
+            elif name:
+                events.append(("tool", f"Running {name}"))
     return events
 
 
@@ -824,6 +900,7 @@ class LogActivityWatcher:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._offset = 0
+        self._agy_tx_offset = 0
         self._state: Dict[str, object] = {}
 
     def __enter__(self) -> "LogActivityWatcher":
@@ -837,21 +914,37 @@ class LogActivityWatcher:
         return self
 
     def _poll_once(self) -> None:
-        if not self.log_path.is_file():
-            return
-        try:
-            size = self.log_path.stat().st_size
-            if size <= self._offset:
-                return
-            with self.log_path.open("rb") as fh:
-                fh.seek(self._offset)
-                raw = fh.read(min(size - self._offset, 65536))
-                self._offset += len(raw)
-        except OSError:
-            return
-        if not raw:
-            return
-        events = parse_live_activity(self.provider, raw.decode("utf-8", errors="ignore"), self._state)
+        events: List[tuple[str, str]] = []
+        if self.log_path.is_file():
+            try:
+                size = self.log_path.stat().st_size
+                if size > self._offset:
+                    with self.log_path.open("rb") as fh:
+                        fh.seek(self._offset)
+                        raw = fh.read(min(size - self._offset, 65536))
+                        self._offset += len(raw)
+                    if raw:
+                        events.extend(parse_live_activity(self.provider, raw.decode("utf-8", errors="ignore"), self._state))
+            except OSError:
+                pass
+
+        if self.provider == "antigravity" and self._state.get("agy_conv_id"):
+            app_dir = str(self._state.get("agy_app_data_dir") or (pathlib.Path.home() / ".gemini" / "antigravity-cli"))
+            conv_id = str(self._state["agy_conv_id"])
+            tx_path = pathlib.Path(app_dir) / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+            if tx_path.is_file():
+                try:
+                    tx_size = tx_path.stat().st_size
+                    if tx_size > self._agy_tx_offset:
+                        with tx_path.open("rb") as fh:
+                            fh.seek(self._agy_tx_offset)
+                            tx_raw = fh.read(min(tx_size - self._agy_tx_offset, 131072))
+                            self._agy_tx_offset += len(tx_raw)
+                        if tx_raw:
+                            events.extend(parse_antigravity_transcript_chunk(tx_raw.decode("utf-8", errors="ignore"), self._state))
+                except OSError:
+                    pass
+
         if not events:
             return
         cols = shutil.get_terminal_size((80, 24)).columns

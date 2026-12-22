@@ -59,6 +59,37 @@ class TestUiAndConfig(unittest.TestCase):
         for line in wrapped.splitlines():
             self.assertLessEqual(visible_len(line), 40)
 
+    def test_antigravity_transcript_activity_replaces_model_step_spam(self) -> None:
+        from overseer.ui import parse_antigravity_transcript_chunk
+
+        state = {}
+        log_chunk = (
+            "I1222 16:16:23 CLI app data directory: /tmp/agy-data\n"
+            "I1222 16:16:25 Created conversation 12345678-aaaa-bbbb-cccc-1234567890ab\n"
+            "I1222 16:16:29 URL: https://example.com/v1internal:streamGenerateContent?alt=sse\n"
+        )
+        ev = parse_live_activity("antigravity", log_chunk, state)
+        self.assertEqual(state.get("agy_app_data_dir"), "/tmp/agy-data")
+        self.assertEqual(state.get("agy_conv_id"), "12345678-aaaa-bbbb-cccc-1234567890ab")
+        # streamGenerateContent only updates spinner status, never spams tool lines
+        self.assertEqual(ev, [("status", "reasoning (step 1)...")])
+
+        tx_line = json.dumps(
+            {
+                "type": "PLANNER_RESPONSE",
+                "thinking": "Reviewing the commit diff and verification log carefully.",
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": '"/repo/docs/plan.md"'}},
+                    {"name": "run_command", "args": {"CommandLine": '"git status"', "toolSummary": '"Check git status"'}},
+                ],
+            }
+        ) + "\n"
+        tx_ev = parse_antigravity_transcript_chunk(tx_line, state)
+        self.assertEqual(tx_ev[0][0], "thought")
+        self.assertIn("Reviewing the commit diff", tx_ev[0][1])
+        self.assertEqual(tx_ev[1], ("tool", "Reading plan.md"))
+        self.assertEqual(tx_ev[2], ("tool", "Check git status"))
+
     def test_role_inference_uses_chat_by_default(self) -> None:
         self.assertEqual(infer_role_from_instruction("Can we continue without blocking?"), "chat")
         self.assertEqual(infer_role_from_instruction("Continue the plan", autonomous=True), "implement")
