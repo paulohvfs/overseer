@@ -33,10 +33,10 @@ Overseer wraps your installed CLIs into one local orchestrator:
 1. **5h + Weekly Quota Balancing:** Reads live usage from Claude Code, Codex, and Antigravity, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with the most breathing room.
 2. **Transparent Failover & Recovery:** Keeps unified cross-provider memory in `.overseer/session.json`. If a provider hits a rate limit (`429`) mid-turn, Overseer snapshots uncommitted changes into a recovery patch, builds a compact handover prompt, and resumes seamlessly on the next provider.
 3. **Mandatory Cross-Review:** In autonomous loop mode (`overseer continue`), whoever implements a commit **never** reviews it — Overseer commits locally, runs your configured `verify_command` (e.g., `pytest`, `npm test`), dispatches a blind review to a *different* provider, auto-fixes on rejection, and only pushes after tests and review pass.
-4. **Natural Chat + Live Steering:**
+4. **Natural Chat + Real-Time Steering:**
    - Direct prompts in the REPL use the `chat` role so the agent responds naturally (no rigid task-report boilerplate).
-   - While a worker runs, you can keep typing prompts (queued to steer the next step) or live commands (`/pause`, `/status`, `/quotas`, `/queue`, `/switch`).
-   - `Ctrl+C` cleanly cancels only the active turn and returns to the prompt.
+   - While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt to queue it for the next step.
+   - Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`) work without interrupting your session, and `Ctrl+C` cleanly cancels only the active turn and returns to the prompt.
 5. **Readable Live Activity & Responsive UI:** Summarizes raw shell calls into short labels (`Running test suite`, `Checking git diff`, `Inspecting ...`), wraps agent thoughts cleanly, and adapts the banner and single-line spinner to both desktop and narrow mobile terminals.
 
 ---
@@ -87,6 +87,7 @@ overseer init
 | `/roles` / `/role [name\|auto]` | List or pin specialist profiles (`chat`, `implement`, `review`, `visual`, `explore`, `investigate`) |
 | `/switch [claude\|codex\|antigravity\|auto]` | Pin a preferred provider or return to automatic balancing |
 | `/decisions` / `/answer <id> <opt>` | View or answer pending human decisions in `.overseer/decisions.json` |
+| `/steer <msg>` / `!<msg>` | Redirect the active worker immediately mid-turn (cancels current run, preserves partial work, pivots right away) |
 | `/pause` / `/resume` / `/stop` / `/queue` | Control and steer an active run live without killing the session |
 | `/status` / `/clear` / `/new` / `/exit` | Inspect state, redraw banner, reset session memory, or exit |
 

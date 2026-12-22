@@ -6,7 +6,10 @@ import io
 import json
 import pathlib
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from typing import Callable, Optional
 
@@ -33,6 +36,7 @@ class FakeAdapter(ProviderAdapter):
         out_path: pathlib.Path,
         resume_id: Optional[str] = None,
         timeout: int = 1800,
+        cancel_event: Optional[threading.Event] = None,
     ) -> ProviderResult:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         return self._handler(role, prompt_path, out_path, resume_id)
@@ -223,6 +227,94 @@ class TestOrchestrator(unittest.TestCase):
             self.assertEqual(len(seen), 3)
             self.assertIn("interrupted — back at prompt", buf.getvalue())
             self.assertIn("queued follow-up prompt", seen[2])
+
+    def test_live_mid_turn_steer_cancels_and_pivots_immediately(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            repo, home, env = _setup_repo(root)
+            seen_prompts: list[str] = []
+            holder: dict[str, Overseer] = {}
+
+            def handler(role: str, prompt: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
+                seen_prompts.append(prompt.read_text(encoding="utf-8"))
+                if len(seen_prompts) == 1:
+                    (repo / "partial.txt").write_text("wip\n", encoding="utf-8")
+                    holder["ov"].handle_live_line("!switch to sqlite instead of json")
+                    return ProviderResult("codex", role, "STEERED", -15, out, pathlib.Path(f"{out}.log"), reason="interrupted by live user steer")
+                out.write_text("Switched to SQLite immediately.\n", encoding="utf-8")
+                return ProviderResult("codex", role, "DONE", 0, out, pathlib.Path(f"{out}.log"))
+
+            adapters = {k: FakeAdapter(k, repo, handler) for k in ("claude", "codex", "antigravity")}
+            buf = io.StringIO()
+            ov = Overseer(
+                OverseerConfig(repo_root=repo),
+                out_stream=buf,
+                home_dir=home,
+                base_env=env,
+                adapters=adapters,
+                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                now_fn=lambda: 1_800_000_000.0,
+            )
+            holder["ov"] = ov
+            outcome = ov.ask("Build storage layer")
+            self.assertTrue(outcome.ok)
+            self.assertEqual(len(seen_prompts), 2)
+            self.assertIn("Live mid-turn steer", seen_prompts[1])
+            self.assertIn("switch to sqlite instead of json", seen_prompts[1])
+            self.assertIn("restarting turn with live steer instruction", buf.getvalue())
+
+    def test_live_stop_cancels_active_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            repo, home, env = _setup_repo(root)
+            holder: dict[str, Overseer] = {}
+
+            def handler(role: str, _prompt: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
+                holder["ov"].handle_live_line("/stop")
+                return ProviderResult("codex", role, "STEERED", -15, out, pathlib.Path(f"{out}.log"), reason="interrupted by live user steer")
+
+            adapters = {k: FakeAdapter(k, repo, handler) for k in ("claude", "codex", "antigravity")}
+            ov = Overseer(
+                OverseerConfig(repo_root=repo),
+                out_stream=io.StringIO(),
+                home_dir=home,
+                base_env=env,
+                adapters=adapters,
+                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                now_fn=lambda: 1_800_000_000.0,
+            )
+            holder["ov"] = ov
+            outcome = ov.ask("Long task")
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.status, "PAUSED")
+            self.assertIn("stopped", outcome.pause_reason)
+
+    def test_provider_adapter_run_cancels_subprocess_on_steer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            prompt = root / "prompt.md"
+            out = root / "out.md"
+            prompt.write_text("hi\n", encoding="utf-8")
+
+            class SleepAdapter(ProviderAdapter):
+                name = "sleeper"
+
+                def build_command(self, role, prompt_path, out_path, log_path, resume_id=None):
+                    return [sys.executable, "-c", "import time; time.sleep(10)"]
+
+            cancel_ev = threading.Event()
+
+            def trigger() -> None:
+                time.sleep(0.25)
+                cancel_ev.set()
+
+            t = threading.Thread(target=trigger, daemon=True)
+            t.start()
+            t0 = time.monotonic()
+            res = SleepAdapter(root, {}).run("chat", prompt, out, timeout=15, cancel_event=cancel_ev)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(res.status, "STEERED")
+            self.assertLess(elapsed, 3.0)
 
     def test_custom_provider_registration(self) -> None:
         class DummyAdapter(ProviderAdapter):

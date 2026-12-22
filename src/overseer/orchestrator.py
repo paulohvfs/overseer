@@ -88,6 +88,8 @@ class Overseer:
 
         self._live_lock = threading.Lock()
         self._steer_queue: Deque[str] = collections.deque()
+        self._immediate_steer: Deque[str] = collections.deque()
+        self._cancel_event = threading.Event()
         self._pause_requested = False
         self._stop_requested = False
         self._active_spinner: Optional[ThinkingSpinner] = None
@@ -213,12 +215,23 @@ class Overseer:
             with self._live_lock:
                 self._stop_requested = True
                 self._pause_requested = True
-            self._emit(format_notice("stopping after current call returns.", kind="warn", color=color))
+            self._cancel_event.set()
+            self._emit(format_notice("stopping active worker immediately...", kind="warn", color=color))
+            return
+        if lower.startswith("/steer ") or (text.startswith("!") and len(text) > 1):
+            steer_msg = text[7:].strip() if lower.startswith("/steer ") else text[1:].strip()
+            if not steer_msg:
+                self._emit(format_notice("usage: /steer <instruction>  (or !<instruction>)", kind="warn", color=color))
+                return
+            with self._live_lock:
+                self._immediate_steer.append(steer_msg)
+            self._cancel_event.set()
+            self._emit(format_notice(f'steering active turn immediately: "{steer_msg}"', kind="warn", color=color))
             return
         if lower == "/help":
             self._emit(
                 format_notice(
-                    "live commands: /pause /resume /stop /status /quotas /decisions /answer <id> <opt> /switch <prov|auto> /queue [clear] — or type any prompt to steer next step.",
+                    "live commands: /steer <msg> (or !<msg>)  /pause  /resume  /stop  /status  /quotas  /decisions  /answer <id> <opt>  /switch <prov|auto>  /queue [clear] — or type any prompt to queue for next step.",
                     kind="info",
                     color=color,
                 )
@@ -371,8 +384,11 @@ class Overseer:
             switched_from = ""
             switch_reason = ""
             last_patch: Optional[pathlib.Path] = None
+            active_message = user_message
+            max_attempts = len(adapters) + 4
 
-            for _ in range(len(adapters) + 1):
+            for _ in range(max_attempts):
+                self._cancel_event.clear()
                 quotas = self.quotas(pf)
                 if forced_provider and forced_provider not in tried:
                     prov, reason = forced_provider, forced_reason or f"forced provider ({forced_provider})"
@@ -404,7 +420,7 @@ class Overseer:
 
                 prompt_text = build_prompt(
                     project_name=self.config.project_name,
-                    user_message=user_message,
+                    user_message=active_message,
                     provider=prov,
                     recent_turns=recent_before,
                     head_sha=self.head_sha(),
@@ -436,8 +452,35 @@ class Overseer:
                             prompt_path=prompt_path,
                             out_path=out_path,
                             timeout=self.config.provider_timeout_seconds,
+                            cancel_event=self._cancel_event,
                         )
                 set_terminal_title(f"Overseer · {prov}", self.out)
+
+                if result.status == "STEERED":
+                    with self._live_lock:
+                        steers = list(self._immediate_steer)
+                        self._immediate_steer.clear()
+                        stop_req = self._stop_requested
+                    if stop_req and not steers:
+                        return TurnOutcome(
+                            ok=True,
+                            provider=prov,
+                            response_text="",
+                            status="PAUSED",
+                            pause_reason="stopped by user request",
+                        )
+                    if steers:
+                        steer_text = "\n".join(f"- {s}" for s in steers)
+                        last_patch = self._save_recovery_patch(turn_num, "live user steer")
+                        self.session.append_turn(role="user", content=steer_text, head_sha=self.head_sha())
+                        recent_before = self.session.recent_turns()
+                        active_message = (
+                            "Live mid-turn steer from the user (highest priority — pivot immediately, keeping any useful work already on disk):\n"
+                            f"{steer_text}\n\n"
+                            f"Previous task context: {user_message}"
+                        )
+                        self._emit(format_notice("restarting turn with live steer instruction...", kind="ok", color=color))
+                        continue
 
                 if result.status in ("RATE_LIMIT", "AUTH_ERROR"):
                     cooldown = result.retry_after_seconds or self.config.rate_limit_cooldown_seconds

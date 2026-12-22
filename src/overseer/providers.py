@@ -6,6 +6,8 @@ import dataclasses
 import pathlib
 import re
 import subprocess
+import threading
+import time
 from typing import Dict, List, Optional, Type
 
 from .specialists import get_specialist
@@ -215,6 +217,7 @@ class ProviderAdapter:
         out_path: pathlib.Path,
         resume_id: Optional[str] = None,
         timeout: int = 1800,
+        cancel_event: Optional[threading.Event] = None,
     ) -> ProviderResult:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         log_path = pathlib.Path(f"{out_path}.log")
@@ -223,34 +226,77 @@ class ProviderAdapter:
         run_env = self.build_env_for_role(role)
 
         timed_out = False
+        steered = False
         exit_code = 0
-        try:
-            with log_path.open("w", encoding="utf-8") as log_fh:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(self.repo_root),
-                    env=run_env,
-                    stdout=subprocess.PIPE,
-                    stderr=log_fh,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                )
-            exit_code = proc.returncode
-            if not out_path.exists() or out_path.stat().st_size == 0:
-                out_path.write_text(proc.stdout or "", encoding="utf-8")
-            if proc.stdout:
-                with log_path.open("a", encoding="utf-8") as log_fh:
-                    log_fh.write("\n" + proc.stdout)
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            exit_code = 124
+        stdout_chunks: List[str] = []
+        stdout_path = out_path.with_name(f"{out_path.stem}.stdout.tmp")
+        deadline = time.monotonic() + timeout
+
+        with log_path.open("w", encoding="utf-8") as log_fh, stdout_path.open("w", encoding="utf-8") as out_fh:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(self.repo_root),
+                env=run_env,
+                stdout=out_fh,
+                stderr=log_fh,
+                text=True,
+            )
+            try:
+                while proc.poll() is None:
+                    if cancel_event is not None and cancel_event.is_set():
+                        steered = True
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=2)
+                        break
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=2)
+                        break
+                    time.sleep(0.15)
+                exit_code = proc.returncode if proc.returncode is not None else 0
+            except KeyboardInterrupt:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise
+
+        if stdout_path.is_file():
+            stdout_text = stdout_path.read_text(encoding="utf-8", errors="ignore")
+            stdout_path.unlink(missing_ok=True)
+            stdout_chunks.append(stdout_text)
+        stdout_full = "".join(stdout_chunks)
+
+        if steered:
+            return ProviderResult(
+                provider=self.name,
+                role=role,
+                status="STEERED",
+                exit_code=exit_code,
+                out_path=out_path,
+                log_path=log_path,
+                reason="interrupted by live user steer",
+            )
+
+        if timed_out:
             with log_path.open("a", encoding="utf-8") as log_fh:
                 log_fh.write(f"\n[OVERSEER TIMEOUT after {timeout}s]\n")
-                if exc.stdout:
-                    log_fh.write(exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode("utf-8", "ignore"))
-                if exc.stderr:
-                    log_fh.write(exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode("utf-8", "ignore"))
+        else:
+            if not out_path.exists() or out_path.stat().st_size == 0:
+                out_path.write_text(stdout_full, encoding="utf-8")
+            if stdout_full:
+                with log_path.open("a", encoding="utf-8") as log_fh:
+                    log_fh.write("\n" + stdout_full)
 
         out_text = out_path.read_text(encoding="utf-8", errors="ignore") if out_path.exists() else ""
         log_text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.exists() else ""
