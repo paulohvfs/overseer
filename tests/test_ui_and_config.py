@@ -83,6 +83,26 @@ class TestUiAndConfig(unittest.TestCase):
         plain = render_markdown_ansi("**OK**\nOVERSEER_NEXT: DONE\n", color=False)
         self.assertEqual(plain, "OK")
 
+    def test_decisions_store_and_html_renderer(self) -> None:
+        from overseer.decisions import DecisionStore, render_decisions_html
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+            pdir = repo / ".overseer"
+            pdir.mkdir()
+            (pdir / "decisions.json").write_text(
+                json.dumps([{"id": "theme", "title": "Pick theme", "options": [{"id": "a", "text": "Dark"}]}]),
+                encoding="utf-8",
+            )
+            store = DecisionStore(repo)
+            html = render_decisions_html(store)
+            self.assertIn("Pick theme", html)
+            store.answer("theme", "a", "looks good")
+            open_items, answered = store.open_and_answered()
+            self.assertEqual(len(open_items), 0)
+            self.assertEqual(len(answered), 1)
+            self.assertIn("user chose `a`", store.summary_for_prompt())
+
 
 if __name__ == "__main__":
     unittest.main()

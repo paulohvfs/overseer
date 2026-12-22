@@ -163,9 +163,37 @@ class ProviderAdapter:
 
     name: str = ""
 
-    def __init__(self, repo_root: pathlib.Path, env: Dict[str, str]) -> None:
+    def __init__(
+        self,
+        repo_root: pathlib.Path,
+        env: Dict[str, str],
+        *,
+        agent_files: Optional[Dict[str, str]] = None,
+    ) -> None:
         self.repo_root = repo_root.resolve()
         self.env = dict(env)
+        self.agent_files = dict(agent_files or {})
+
+    def _prepare_role_prompt(self, role: str, prompt_path: pathlib.Path, out_path: pathlib.Path) -> pathlib.Path:
+        rel = self.agent_files.get(role, "")
+        if not rel:
+            return prompt_path
+        spec_path = self.repo_root / rel
+        if not spec_path.is_file():
+            return prompt_path
+        spec_text = spec_path.read_text(encoding="utf-8", errors="ignore").strip()
+        if spec_text.startswith("---"):
+            parts = spec_text.split("---", 2)
+            if len(parts) == 3:
+                spec_text = parts[2].strip()
+        if not spec_text:
+            return prompt_path
+        orig = prompt_path.read_text(encoding="utf-8")
+        profile = get_specialist(role)
+        combined = f"Overseer · {profile.label} ({profile.describe_for(self.name)})\n\n{spec_text}\n\n---\n\n{orig}"
+        enriched = out_path.with_name(f"{out_path.stem}.role-prompt.md")
+        enriched.write_text(combined, encoding="utf-8")
+        return enriched
 
     def build_env_for_role(self, role: str) -> Dict[str, str]:
         return dict(self.env)
@@ -190,7 +218,8 @@ class ProviderAdapter:
     ) -> ProviderResult:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         log_path = pathlib.Path(f"{out_path}.log")
-        cmd = self.build_command(role, prompt_path, out_path, log_path, resume_id=resume_id)
+        effective_prompt = self._prepare_role_prompt(role, prompt_path, out_path)
+        cmd = self.build_command(role, effective_prompt, out_path, log_path, resume_id=resume_id)
         run_env = self.build_env_for_role(role)
 
         timed_out = False
@@ -345,8 +374,10 @@ def register_provider(name: str, adapter_cls: Type[ProviderAdapter]) -> None:
 def make_adapters(
     repo_root: pathlib.Path,
     provider_envs: Dict[str, Dict[str, str]],
+    *,
+    agent_files: Optional[Dict[str, str]] = None,
 ) -> Dict[str, ProviderAdapter]:
     return {
-        name: cls(repo_root, provider_envs.get(name, {}))
+        name: cls(repo_root, provider_envs.get(name, {}), agent_files=agent_files)
         for name, cls in ADAPTER_REGISTRY.items()
     }

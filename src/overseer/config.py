@@ -38,6 +38,9 @@ class OverseerConfig:
     rate_limit_cooldown_seconds: float = 1800.0
     max_consecutive_failures: int = 2
     forbidden_email_markers: Tuple[str, ...] = ()
+    decisions_dir: str = ""
+    decisions_port: int = 4789
+    agent_files: Dict[str, str] = dataclasses.field(default_factory=dict)
     providers: Dict[str, ProviderSettings] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -123,5 +126,8 @@ def load_config(repo_root: pathlib.Path) -> OverseerConfig:
         rate_limit_cooldown_seconds=float(data.get("rate_limit_cooldown_seconds", 1800.0)),
         max_consecutive_failures=int(data.get("max_consecutive_failures", 2)),
         forbidden_email_markers=tuple(markers),
+        decisions_dir=str(data.get("decisions_dir", "")).strip(),
+        decisions_port=int(data.get("decisions_port", 4789)),
+        agent_files={str(k): str(v) for k, v in (data.get("agent_files") or {}).items()},
         providers=_parse_providers(data.get("providers")),
     )

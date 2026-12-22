@@ -14,7 +14,7 @@ import time
 from typing import Callable, Deque, Dict, Iterator, List, Optional, Set, TextIO, Tuple
 
 from .config import OverseerConfig
-from .decisions import DecisionStore
+from .decisions import DecisionStore, ensure_decisions_server
 from .preflight import PreflightReport, run_preflight
 from .providers import ProviderAdapter, ProviderResult, make_adapters
 from .quotas import ProviderQuota, collect_all_quotas
@@ -78,7 +78,7 @@ class Overseer:
         self.repo_root = config.repo_root
         self.store = OverseerStore(self.repo_root)
         self.session = SessionStore(self.repo_root)
-        self.decisions = DecisionStore(self.repo_root)
+        self.decisions = DecisionStore(self.repo_root, decisions_dir=config.decisions_dir)
         self.out = out_stream or sys.stdout
         self.home_dir = home_dir
         self.base_env = base_env
@@ -346,7 +346,9 @@ class Overseer:
             reasons = "; ".join(c.detail for c in pf.checks if c.fatal and not c.ok)
             return TurnOutcome(ok=False, provider="", response_text="", status="PAUSED", pause_reason=f"preflight failed: {reasons}")
 
-        adapters = self._custom_adapters or make_adapters(self.repo_root, pf.provider_env)
+        adapters = self._custom_adapters or make_adapters(
+            self.repo_root, pf.provider_env, agent_files=self.config.agent_files
+        )
         color = supports_color(self.out)
 
         with self.store.acquire_lock():
@@ -522,10 +524,56 @@ class Overseer:
         self._emit(format_notice(f"local commit created: {sha[:7]} ({msg})", kind="ok", color=color))
         return sha
 
-    def _run_verify(self, *, color: bool) -> Tuple[bool, str]:
-        cmd = self.config.verify_command.strip()
-        if not self.config.run_verify or not cmd:
+    def _detect_plan_and_task(self, *texts: str) -> Tuple[str, str]:
+        """Detects the most recent active plan file and task number for parameterized verify commands."""
+        plan_re = re.compile(r"(docs/(?:plans|planos)/[^\s`\"'()]+?\.md)")
+        task_re = re.compile(r"(?i)\b(?:task|tarefa)\s+([0-9]+[a-z]?)\b")
+
+        def _existing(blob: str) -> List[str]:
+            found: List[str] = []
+            for m in plan_re.findall(blob):
+                if (self.repo_root / m).is_file() and m not in found:
+                    found.append(m)
+            return found
+
+        def _pick(cands: List[str]) -> str:
+            if not cands:
+                return ""
+            plans = [p for p in cands if p.endswith(("-plan.md", "-plano.md"))]
+            pool = plans or cands
+
+            def _key(path: str) -> Tuple[str, int]:
+                m_dt = re.search(r"(\d{4}-\d{2}-\d{2})", path)
+                return (m_dt.group(1) if m_dt else "", 1 if path.endswith(("-plan.md", "-plano.md")) else 0)
+
+            return max(pool, key=_key)
+
+        ordered = list(reversed(texts))
+        plan_file = ""
+        for blob in ordered:
+            cands = _existing(blob)
+            if cands:
+                plan_file = _pick(cands)
+                break
+        state_excerpt = read_state_excerpt(self.repo_root, self.config.state_file)
+        if not plan_file:
+            plan_file = _pick(_existing(state_excerpt))
+
+        task_id = ""
+        for blob in [*ordered, state_excerpt]:
+            m_t = task_re.search(blob)
+            if m_t:
+                task_id = m_t.group(1)
+                break
+        return plan_file, task_id
+
+    def _run_verify(self, *, plan_file: str = "", task_id: str = "", color: bool) -> Tuple[bool, str]:
+        raw_cmd = self.config.verify_command.strip()
+        if not self.config.run_verify or not raw_cmd:
             return True, ""
+        if ("{plan}" in raw_cmd and not plan_file) or ("{task}" in raw_cmd and not task_id):
+            return True, ""
+        cmd = raw_cmd.replace("{plan}", plan_file).replace("{task}", task_id)
         self._emit(format_notice(f"running verify command: {cmd}", kind="info", color=color))
         with self._spinner("overseer", "running verify command..."):
             proc = subprocess.run(cmd, shell=True, cwd=str(self.repo_root), capture_output=True, text=True, check=False)
@@ -616,8 +664,9 @@ class Overseer:
                         stop_now = self._stop_requested
 
                     if not stop_now and cross_review and changed and impl_provider and outcome.control_signal != "PAUSE_FOR_USER":
+                        plan_file, task_id = self._detect_plan_and_task(step_goal, outcome.response_text)
                         for review_round in range(1, self.config.max_consecutive_failures + 1):
-                            ver_ok, ver_tail = self._run_verify(color=color)
+                            ver_ok, ver_tail = self._run_verify(plan_file=plan_file, task_id=task_id, color=color)
                             if not ver_ok:
                                 if review_round >= self.config.max_consecutive_failures:
                                     review_rejected = True
@@ -829,9 +878,17 @@ class Overseer:
                     self._emit(format_notice("no pending decisions.", kind="ok", color=color))
                     continue
                 for item in open_items:
-                    self._emit(f"  [open] {item.get('id')} — {item.get('title')}")
+                    self._emit(f"  [open] {item.get('id')} — {item.get('title') or item.get('titulo')}")
                 for pair in answered:
-                    self._emit(f"  [answered] {pair['item'].get('id')} -> {pair['answer'].get('option')}")
+                    ans = pair["answer"]
+                    opt = ans.get("option") or ans.get("opcao") or ans.get("escolha")
+                    self._emit(f"  [answered] {pair['item'].get('id')} -> {opt}")
+                url = ensure_decisions_server(
+                    self.repo_root,
+                    decisions_dir=self.config.decisions_dir,
+                    port=self.config.decisions_port,
+                )
+                self._emit(format_notice(f"Pending Decisions UI: {url}", kind="info", color=color))
                 continue
             if raw.startswith("/answer"):
                 parts = raw.split(maxsplit=3)
