@@ -177,9 +177,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps({"open": open_items, "answered": answered}, indent=2))
         else:
             for item in open_items:
-                print(f"[open] {item.get('id')}: {item.get('title')}")
+                print(f"[open] {item.get('id')}: {item.get('title') or item.get('titulo') or ''}")
             for pair in answered:
-                print(f"[answered] {pair['item'].get('id')}: {pair['answer'].get('option')}")
+                ans = pair["answer"]
+                opt = ans.get("option") or ans.get("opcao") or ans.get("escolha")
+                note = ans.get("note") or ans.get("nota") or ans.get("texto") or ""
+                suffix = f" ({note})" if note else ""
+                print(f"[answered] {pair['item'].get('id')}: {opt}{suffix}")
         return 0
 
     if args.command == "answer":
