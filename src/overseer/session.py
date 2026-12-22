@@ -151,6 +151,7 @@ def build_prompt(
         f"- Active provider: `{provider}`",
         f"- Current HEAD: `{head_sha or 'unknown'}`",
         "- Rules: keep changes minimal, tested, and clean; never force-push, never use `git stash`, and never touch global git configs.",
+        "- Git ownership: do NOT run `git add`, `git commit`, or `git push` yourself (sandboxes/worktrees may block writes to `.git`). Leave all edits cleanly in the working tree and end with `Suggested commit: <message>`; the Overseer automatically commits, runs verification, dispatches cross-review, and pushes outside your sandbox.",
     ]
 
     if switched_from:
@@ -186,7 +187,6 @@ def build_prompt(
                 "",
                 f"## Autonomous loop mode (step {autonomous_step})",
                 "- Complete one concrete unit of work, run the relevant tests, and suggest a clear commit message (`Suggested commit: <message>`).",
-                "- Do NOT run `git add`, `git commit`, or `git push` yourself: leave all changes cleanly in the working tree. The Overseer automatically commits, runs verification, dispatches cross-review, and pushes outside your sandbox.",
                 "- End your response with exactly one control line:",
                 "  - `OVERSEER_NEXT: CONTINUE` (more steps remain)",
                 "  - `OVERSEER_NEXT: DONE` (goal completed)",

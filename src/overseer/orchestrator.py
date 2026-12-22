@@ -716,7 +716,7 @@ class Overseer:
                                     self._emit(format_notice("verification failed twice; pausing for user.", kind="error", color=color))
                                     break
                                 fix_out = self.ask(
-                                    f"Verification command `{self.config.verify_command}` failed:\n```\n{ver_tail}\n```\nFix the root cause and return with `Suggested commit: <message>`.",
+                                    f"Verification command `{self.config.verify_command}` failed:\n```\n{ver_tail}\n```\nFix the root cause, leave edits in the working tree (do NOT run git commit/push), and return with `Suggested commit: <message>`.",
                                     role="implement_strong",
                                     record_user_turn=False,
                                 )
@@ -761,7 +761,7 @@ class Overseer:
                             self._emit(format_notice(f"review ({rev_out.provider}) requested fixes — dispatching {fix_role}...", kind="warn", color=color))
                             fix_out = self.ask(
                                 f"The cross-review rejected your commit with these findings:\n\n{rev_out.response_text.strip()}\n\n"
-                                "Fix all Critical and Important items, re-run tests, and reply with `Suggested commit: <message>`.",
+                                "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`.",
                                 role=fix_role,
                                 record_user_turn=False,
                             )
