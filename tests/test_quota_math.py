@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import pathlib
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from typing import Dict, List, Tuple
 
+from overseer import quotas
 from overseer.config import OverseerConfig
 from overseer.orchestrator import Overseer
 from overseer.quotas import ProviderQuota, collect_all_quotas, read_antigravity_quota, read_claude_quota
 
-from tests.helpers import NOW, RecordingAdapter, agy_json, init_repo
+from tests.helpers import NOW, LoopHarness, RecordingAdapter, agy_json, init_repo, is_running, wait_for
 
 HOUR = 3600.0
 DAY = 86400.0
@@ -139,6 +143,103 @@ class TestAgyUsageCache(unittest.TestCase):
                 self.assertEqual(self.read(start + 61, (0, agy_json(5.0, 10.0))).status, "available")
                 self.assertEqual(self.queries, 2)
 
+    def renewed(self) -> None:
+        """Waits for the query in the background."""
+        quotas._agy_refreshes[self.cache].join(30)
+
+    def used(self, quota: ProviderQuota) -> object:
+        return quota.five_hour and round(quota.five_hour.used_pct)
+
+    def test_a_turn_takes_the_last_reading_while_a_new_one_is_on_its_way(self) -> None:
+        self.read(NOW, (0, agy_json(5.0, 10.0)))
+        answer = threading.Event()
+        self.addCleanup(answer.set)
+
+        def slow(_env: Dict[str, str]) -> Tuple[int, str]:
+            self.queries += 1
+            answer.wait(30)
+            return 0, agy_json(50.0, 10.0)
+
+        def turn(now: float) -> ProviderQuota:
+            return read_antigravity_quota(env={"HOME": "/home/me"}, cache_path=self.cache, now=now, runner=slow, wait=False)
+
+        self.assertEqual([(self.used(q), q.stale) for q in (turn(NOW + 300), turn(NOW + 301))], [(5, False)] * 2)
+        answer.set()
+        self.renewed()
+        self.assertEqual((self.used(turn(NOW + 302)), self.queries), (50, 2))  # the first one, and one in the background
+        self.assertEqual(self.used(self.read(NOW + 300 + 601, (0, agy_json(70.0, 10.0)), wait=False)), 70)  # too old: it waits
+
+    def test_a_failed_query_leaves_the_last_reading_for_ten_minutes(self) -> None:
+        self.read(NOW, (0, agy_json(5.0, 10.0)))
+        for age, failure in ((100, (1, "")), (200, (0, "not json")), (599, OSError("gone"))):
+            with self.subTest(age=age):
+                quota = self.read(NOW + age, failure)
+                self.assertEqual((quota.status, self.used(quota), quota.stale), ("available", 5, True))
+        self.assertEqual(self.read(NOW + 601, OSError("gone")).status, "no_data")
+        self.assertEqual(self.read(NOW + 700, (0, agy_json(6.0, 10.0))).stale, False)
+
+    def test_an_agy_that_never_answers_holds_up_only_the_first_turn(self) -> None:
+        self.read(NOW, subprocess.TimeoutExpired("agy", 20), wait=False)
+        answer = threading.Event()
+
+        def hangs(_env: Dict[str, str]) -> Tuple[int, str]:
+            answer.wait(30)
+            raise subprocess.TimeoutExpired("agy", 20)
+
+        for age in (70, 140):
+            quota = read_antigravity_quota(env={"HOME": "/home/me"}, cache_path=self.cache, now=NOW + age, runner=hangs, wait=False)
+            self.assertEqual((quota.status, answer.is_set()), ("no_data", False))
+        answer.set()
+        self.renewed()
+
+    def test_a_turn_does_not_wait_and_who_asks_for_the_numbers_does(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            h = LoopHarness(pathlib.Path(td))
+            clock = [NOW]
+            h.ov._now = lambda: clock[0]  # type: ignore[method-assign]
+            h.ov.quotas()
+            answer = threading.Event()
+
+            def slow(_env: Dict[str, str]) -> Tuple[int, str]:
+                answer.wait(30)
+                return 0, agy_json(42.0, 75.0)
+
+            h.ov._agy_usage_runner = slow
+            clock[0] += 300
+            self.assertEqual(h.ov.ask("Do the task").status, "DONE")
+            self.assertFalse(answer.is_set())
+            answer.set()
+            clock[0] += 61
+            h.ov._show_quotas(color=False)
+            self.assertIn("42%", h.out.getvalue())
+            for refresh in quotas._agy_refreshes.values():
+                refresh.join(30)
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_query_in_the_background_ends_with_overseer(self) -> None:
+        """And it is not in the group of the terminal, where the Ctrl+C for a turn would end it."""
+        root = self.cache.parent.parent
+        agy, told = root / "agy", root / "pid"
+        agy.write_text(f"#!/bin/sh\necho $$ > '{told}.new'\nmv '{told}.new' '{told}'\nexec sleep 60\n", encoding="utf-8")
+        agy.chmod(0o755)
+        self.read(NOW, (0, agy_json(5.0, 10.0)))
+        entry = self.cache.read_text(encoding="utf-8")
+        script = f"""
+import os, pathlib, time
+from overseer.quotas import read_antigravity_quota
+q = read_antigravity_quota(env={{"HOME": "/home/me", "PATH": os.environ["PATH"]}}, cache_path=pathlib.Path({str(self.cache)!r}), now={NOW + 300}, binary={str(agy)!r}, wait=False)
+told = pathlib.Path({str(told)!r})
+while not told.exists():
+    time.sleep(0.01)
+pid = int(told.read_text())
+print(q.status, os.getpgid(pid) == pid)
+"""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
+        done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual((done.stdout, done.stderr), ("available True\n", ""))
+        self.assertTrue(wait_for(lambda: not is_running(int(told.read_text(encoding="utf-8")))))
+        self.assertEqual(self.cache.read_text(encoding="utf-8"), entry)  # cut short, it is no reading
+
     def test_a_reading_is_of_one_account(self) -> None:
         self.read(NOW, (0, agy_json(95.0, 95.0)), home="/home/work")
         self.assertEqual(self.read(NOW + 1, (0, agy_json(5.0, 10.0))).status, "available")
@@ -163,7 +264,7 @@ class TestAgyUsageCache(unittest.TestCase):
             q = second["antigravity"]
             self.assertFalse(
                 q.eligible,
-                f"cache do futuro servido no lugar da leitura atual (95%): status={q.status} five_hour={q.five_hour}",
+                f"the entry of the future was served instead of the reading of now (95%): status={q.status} five_hour={q.five_hour}",
             )
 
 

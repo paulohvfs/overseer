@@ -140,7 +140,7 @@ class TestCustomDirectory(DecisionsCase):
         told = self.run_loop(h)
         self.assertNotIn("D1", told)
         self.assertRegex(told, r"(?s)Drop Windows\?: user chose `no`.*Open decisions.*`D2` — Drop Python 3\.9\?")
-        self.assertRegex(h.out.getvalue(), r"docs/decisions/decisions\.json deleted during the turn: put back, without D1\b")
+        self.assertRegex(h.out.getvalue(), r"docs/decisions/decisions\.json deleted during the turn: put back, without D1 \(`yes`\)\. The agent had to apply")
 
     def test_cleaning_by_an_agent_that_did_not_get_the_answer_loses_nothing(self) -> None:
         """A reviewer is not told of the decisions."""
@@ -155,6 +155,7 @@ class TestCustomDirectory(DecisionsCase):
         self.assertEqual([len(found) for found in store.open_and_answered()], [0, 1])
 
     def test_applied_question_stays_removed_however_the_agent_cleared_it(self) -> None:
+        """It may also have cleaned the files without a look at them, so what the user answered is told."""
         for name in ("both files deleted", "answers emptied"):
             with self.subTest(name):
 
@@ -166,10 +167,12 @@ class TestCustomDirectory(DecisionsCase):
                         store.answers_path.unlink()
 
                 h = self.start(turn, [D1], root=name, decisions_dir="docs/decisions")
-                h.ov.decisions.answer("D1", "yes")
+                h.ov.decisions.answer("D1", "yes", "from 2.0 on")
                 self.assertEqual(self.run_loop(h), "")
                 self.assertFalse(h.ov.decisions.items_path.exists())
                 self.assertNotIn("put back", h.out.getvalue())
+                told = "docs/decisions/decisions.json deleted during the turn, with D1 (`yes`, from 2.0 on). The agent had to apply what you answered"
+                self.assertEqual(h.out.getvalue().count(told), 1)
 
     def test_files_that_the_agent_cleared_stay_as_it_left_them(self) -> None:
         def turn(_h: LoopHarness, store: DecisionStore) -> None:
@@ -183,6 +186,7 @@ class TestCustomDirectory(DecisionsCase):
         self.assertIn("`D2` — Drop Python 3.9?", told)
         self.assertFalse(h.ov.decisions.answers_path.exists())
         self.assertNotIn("put back", h.out.getvalue())
+        self.assertNotIn("deleted during the turn", h.out.getvalue())
 
 
 class TestLiveCommands(DecisionsCase):

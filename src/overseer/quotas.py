@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import dataclasses
 import datetime
+import functools
 import glob
 import json
 import os
 import pathlib
 import subprocess
+import tempfile
+import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 from .config import OverseerConfig
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
+from .providers import start_process, stop_process_tree
 from .state import finite_number, make_state_dir
 
 DEFAULT_FIVE_HOUR_LIMIT_PCT = 80.0
 DEFAULT_WEEKLY_LIMIT_PCT = 90.0
 CLAUDE_STALE_SECONDS = 900.0
 AGY_CACHE_TTL_SECONDS = 60.0
+AGY_LAST_READING_SECONDS = 600.0  # how long the last one serves while the next is on its way, or fails
+AGY_TIMEOUT_SECONDS = 20
 FIVE_HOUR_MINUTES = 300
 WEEKLY_MINUTES = 10080
 DAY_MINUTES = 1440
@@ -301,19 +308,52 @@ def read_codex_quota(
     )
 
 
+AgyRunner = Callable[[Dict[str, str]], Tuple[int, str]]
+
+_agy_lock = threading.Lock()  # for the three below, and for writing the cache
+_agy_running: Set["subprocess.Popen[Any]"] = set()
+_agy_refreshes: Dict[pathlib.Path, threading.Thread] = {}
+_leaving = False
+
+
+@atexit.register
+def _end_agy_queries() -> None:
+    """In sessions of their own, they would outlive Overseer. What a query that is cut short answers is no reading."""
+    global _leaving
+    with _agy_lock:
+        _leaving = True
+        running = list(_agy_running)
+    for proc in running:
+        stop_process_tree(proc)
+
+
 def _default_agy_usage_runner(env: Dict[str, str], binary: str) -> Tuple[int, str]:
-    proc = subprocess.run(
-        [binary, "usage", "--json"],
-        capture_output=True,
-        text=True,
-        env=env,
-        # Away from the repository: with a configured binary such as `sh` or `make`, "usage"
-        # would be looked up in the working directory and a file of the repository would run.
-        cwd=os.path.abspath(os.sep),
-        timeout=20,
-        check=False,
-    )
-    return proc.returncode, proc.stdout
+    # A file, not a pipe: a process that agy leaves in the background would keep a pipe open.
+    with tempfile.TemporaryFile() as out:
+        with _agy_lock:
+            if _leaving:
+                raise OSError("Overseer is closing")
+            # In a session of its own: a Ctrl+C meant for the turn, or for the line being typed, does not end it.
+            proc = start_process(
+                [binary, "usage", "--json"],
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                # Away from the repository: with a configured binary such as `sh` or `make`, "usage"
+                # would be looked up in the working directory and a file of the repository would run.
+                cwd=os.path.abspath(os.sep),
+            )
+            _agy_running.add(proc)
+        try:
+            proc.wait(AGY_TIMEOUT_SECONDS)
+        except BaseException:
+            stop_process_tree(proc)
+            raise
+        finally:
+            _agy_running.discard(proc)
+        out.seek(0)
+        return proc.returncode, out.read().decode("utf-8", "replace")
 
 
 def parse_agy_usage_json(raw_json: str, now: float) -> Tuple[Optional[WindowQuota], Optional[WindowQuota]]:
@@ -340,6 +380,61 @@ def parse_agy_usage_json(raw_json: str, now: float) -> Tuple[Optional[WindowQuot
     return five_hour, weekly
 
 
+def _cached_agy_usage(path: pathlib.Path, account: str, now: float) -> Dict[str, Any]:
+    """What the last query for this account left, or {}: `error` when it failed, and the last reading in `raw`,
+    of `raw_at`. A negative age means that the clock went back since it was written."""
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        fetched_at = float(entry["fetched_at"])
+        if entry["home"] != account or not fetched_at <= now:
+            return {}
+        return {**entry, "fetched_at": fetched_at, "raw_at": float(entry.get("raw_at", fetched_at))}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return {}
+
+
+def _query_agy_usage(
+    env: Dict[str, str], binary: str, runner: Optional[AgyRunner], cache_path: Optional[pathlib.Path], now: float, last: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Asks agy for the usage and returns the new cache entry. A failure is one too: a query that hangs would
+    hold up every turn, whoever takes it. It keeps the reading of the `last` entry."""
+    entry = {"fetched_at": now, "home": env.get("HOME", ""), "raw": last.get("raw", ""), "raw_at": last.get("raw_at", now), "error": ""}
+    try:
+        rc, out = runner(env) if runner else _default_agy_usage_runner(env, binary)
+        if rc != 0 or not out.strip():
+            entry["error"] = f"agy usage returned exit {rc}"
+    except Exception as exc:
+        entry["error"] = f"failed to query agy usage: {exc}"
+    if not entry["error"]:
+        try:
+            parse_agy_usage_json(out, now)
+            entry.update(raw=out, raw_at=now)
+        except Exception as exc:
+            entry["error"] = f"failed to parse agy usage: {exc}"
+    if cache_path:
+        with _agy_lock, contextlib.suppress(OSError, ValueError):
+            if not _leaving:
+                make_state_dir(cache_path.parent)
+                tmp = cache_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(entry), encoding="utf-8")
+                os.replace(tmp, cache_path)
+    return entry
+
+
+def _refresh_agy_usage(cache_path: pathlib.Path, query: Callable[[], object]) -> None:
+    """Runs the query, which writes the cache, in the background. One at a time."""
+
+    def run() -> None:
+        with contextlib.suppress(Exception):  # nobody waits for it: who needs the state directory reports it
+            query()
+
+    with _agy_lock:
+        running = _agy_refreshes.get(cache_path)
+        if running is None or not running.is_alive():
+            _agy_refreshes[cache_path] = threading.Thread(target=run, name="overseer-agy-usage", daemon=True)
+            _agy_refreshes[cache_path].start()
+
+
 def read_antigravity_quota(
     *,
     env: Optional[Dict[str, str]] = None,
@@ -350,15 +445,17 @@ def read_antigravity_quota(
     preflight_reason: str = "",
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
-    runner: Optional[Callable[[Dict[str, str]], Tuple[int, str]]] = None,
+    runner: Optional[AgyRunner] = None,
     binary: str = "agy",
     unreadable: str = "",
+    wait: bool = True,
 ) -> ProviderQuota:
-    """`unreadable` is why the usage may not be asked for, when it may not."""
+    """`unreadable` is why the usage may not be asked for, when it may not. Without `wait`, a reading of up to
+    AGY_LAST_READING_SECONDS serves, and one older than AGY_CACHE_TTL_SECONDS is renewed in the background."""
     ts = time.time() if now is None else now
 
     def classify(
-        five_hour: Optional[WindowQuota] = None, weekly: Optional[WindowQuota] = None, **reasons: str
+        five_hour: Optional[WindowQuota] = None, weekly: Optional[WindowQuota] = None, **details: Any
     ) -> ProviderQuota:
         # Every path goes through _classify, failed readings included: a provider in cooldown
         # stays in cooldown when its telemetry cannot be read.
@@ -372,7 +469,7 @@ def read_antigravity_quota(
             preflight_reason=preflight_reason,
             five_hour_limit_pct=five_hour_limit_pct,
             weekly_limit_pct=weekly_limit_pct,
-            **reasons,
+            **details,
         )
 
     if not preflight_ok:
@@ -381,41 +478,22 @@ def read_antigravity_quota(
         return classify(no_data_reason=unreadable)
 
     run_env = dict(os.environ if env is None else env)
-    account = run_env.get("HOME", "")
-    raw_json = error = ""
-    if cache_path and cache_path.is_file():
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            # A negative age means the clock went back since the entry was written.
-            if cached.get("home") == account and 0.0 <= ts - float(cached.get("fetched_at", 0)) <= AGY_CACHE_TTL_SECONDS:
-                raw_json, error = str(cached.get("raw", "")), str(cached.get("error", ""))
-        except Exception:
-            pass
-
-    if not raw_json and not error:
-        try:
-            rc, out = runner(run_env) if runner else _default_agy_usage_runner(run_env, binary)
-            if rc != 0 or not out.strip():
-                error = f"agy usage returned exit {rc}"
-            else:
-                raw_json = out
-        except Exception as exc:
-            error = f"failed to query agy usage: {exc}"
-        if cache_path:
-            # A failure too: a query that hangs would hold up every turn, whoever takes it.
-            with contextlib.suppress(OSError, ValueError):
-                make_state_dir(cache_path.parent)
-                tmp = cache_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"fetched_at": ts, "home": account, "raw": raw_json, "error": error}), encoding="utf-8")
-                os.replace(tmp, cache_path)
-    if error:
-        return classify(no_data_reason=error)
-
+    entry = _cached_agy_usage(cache_path, run_env.get("HOME", ""), ts) if cache_path else {}
+    age = ts - entry["fetched_at"] if entry else float("inf")
+    if age > AGY_CACHE_TTL_SECONDS:
+        query = functools.partial(_query_agy_usage, run_env, binary, runner, cache_path, ts, entry)
+        if cache_path and not wait and age <= AGY_LAST_READING_SECONDS:
+            _refresh_agy_usage(cache_path, query)
+        else:
+            entry = query()
+    failed = str(entry.get("error", ""))
+    if failed and not (entry.get("raw") and 0.0 <= ts - entry["raw_at"] <= AGY_LAST_READING_SECONDS):
+        return classify(no_data_reason=failed)
     try:
-        five_hour, weekly = parse_agy_usage_json(raw_json, ts)
-    except Exception as exc:
+        five_hour, weekly = parse_agy_usage_json(str(entry.get("raw", "")), ts)
+    except Exception as exc:  # the cache is a file, which anything may have written
         return classify(no_data_reason=f"failed to parse agy usage: {exc}")
-    return classify(five_hour, weekly)
+    return classify(five_hour, weekly, stale=bool(failed))
 
 
 def collect_all_quotas(
@@ -427,8 +505,10 @@ def collect_all_quotas(
     preflight_status: Optional[Dict[str, Tuple[bool, str]]] = None,
     provider_envs: Optional[Dict[str, Dict[str, str]]] = None,
     now: Optional[float] = None,
-    agy_runner: Optional[Callable[[Dict[str, str]], Tuple[int, str]]] = None,
+    agy_runner: Optional[AgyRunner] = None,
+    wait: bool = True,
 ) -> Dict[str, ProviderQuota]:
+    """`wait` is for the answer of agy, which may take AGY_TIMEOUT_SECONDS: see `read_antigravity_quota`."""
     ts = time.time() if now is None else now
     cd = cooldowns or {}
     pf = preflight_status or {}
@@ -477,6 +557,7 @@ def collect_all_quotas(
             runner=agy_runner,
             binary=agy_binary,
             unreadable=unreadable,
+            wait=wait,
         ),
     }
     # Registered custom providers reach this point through the preflight report. Overseer has no

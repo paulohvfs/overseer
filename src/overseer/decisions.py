@@ -239,6 +239,13 @@ def _answers_lock(path: pathlib.Path) -> Iterator[None]:
                 _unlock(fh.fileno())
 
 
+def _named_answer(item: Dict[str, Any], answer: Dict[str, Any]) -> str:
+    option = answer.get("option") or answer.get("opcao") or answer.get("escolha")
+    note = answer.get("note") or answer.get("nota") or answer.get("texto")
+    said = ", ".join(filter(None, (option and f"`{option}`", note and str(note))))
+    return f"{item.get('id', '')} ({said})" if said else str(item.get("id", ""))
+
+
 Snapshot = Tuple[Dict[pathlib.Path, bytes], Dict[str, Dict[str, Any]]]
 
 
@@ -255,7 +262,7 @@ class DecisionStore:
         else:
             self.items_path = self.root / "decisions.json"
             self.answers_path = self.root / "answers.json"
-        self._handed: Dict[str, str] = {}  # the questions, by digest, whose answers this turn's prompt has
+        self._handed: Dict[str, str] = {}  # the answers that this turn's prompt has, by the digest of the question
 
     def _read_items(self) -> Tuple[List[Dict[str, Any]], bool]:
         """The decisions, and whether the file could be understood."""
@@ -339,9 +346,11 @@ class DecisionStore:
             if content and (path == self.items_path or self._still_answers(content)):
                 atomic_write_bytes(path, content)
                 back.append(path.relative_to(self.repo_root).as_posix())
+        handed = f"{', '.join(applied)}. The agent had to apply what you answered: if it did not, ask for it again"
         if back and not wiped:
-            left_out = f", without {', '.join(applied)}, whose answer the agent had to apply" if applied else ""
-            notices.append(f"{' and '.join(back)} deleted during the turn: put back{left_out}.")
+            notices.append(f"{' and '.join(back)} deleted during the turn: put back{f', without {handed}' if applied else ''}.")
+        elif applied:  # nothing was left to put back
+            notices.append(f"{self.items_path.relative_to(self.repo_root).as_posix()} deleted during the turn, with {handed}.")
         asked = {_question_digest(item) for item in self.load_items()}
         answers = self.load_answers()
         lost = {
@@ -360,7 +369,7 @@ class DecisionStore:
 
     def _without_handed(self, content: bytes) -> Tuple[bytes, List[str]]:
         """A questions file without those whose answers the agent got in this turn, b"" when that leaves none;
-        and the ids taken out."""
+        and those answers."""
         try:
             items = json.loads(content)
         except ValueError:
@@ -464,7 +473,7 @@ class DecisionStore:
 
     def summary_for_prompt(self) -> str:
         open_items, answered = self.open_and_answered()
-        self._handed = {_question_digest(pair["item"]): str(pair["item"].get("id", "")) for pair in answered}
+        self._handed = {_question_digest(pair["item"]): _named_answer(**pair) for pair in answered}
         lines: List[str] = []
         if not self._read_items()[1]:
             lines.append(f"### `{self.items_path.name}` is not valid (expected: a JSON list of objects)\nThe user cannot see the decisions in it. Repair the file without losing or answering any of them.")

@@ -205,8 +205,8 @@ class TestTextFromFiles(CliCase):
     def test_provider_reasons_in_quotas(self) -> None:
         real = cli.Overseer.quotas
 
-        def quotas(ov: cli.Overseer, *args: object) -> object:
-            found = real(ov, *args)  # type: ignore[arg-type]
+        def quotas(ov: cli.Overseer, *args: object, **options: object) -> object:
+            found = real(ov, *args, **options)  # type: ignore[arg-type]
             found["codex"].status, found["codex"].reason = "unavailable", HOSTILE
             return found
 

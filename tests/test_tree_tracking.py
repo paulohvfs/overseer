@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -498,7 +499,35 @@ class TestCommitMechanics(TrackingCase):
                 h.ov.run_autonomous_loop("Stop tracking them", max_steps=1)
                 tracked = set(git(h.repo, "ls-files").splitlines())
                 self.assertIn(new, tracked)
-                self.assertEqual(len(tracked.intersection(old)), len(old) - 1)
+                kept = tracked.intersection(old)
+                self.assertEqual(len(kept), len(old) - 1)
+                self.assertEqual(re.findall(r"still in the repository, although the step took them out of the index: (\S+)\. ", h.out.getvalue()), sorted(kept))
+
+    def test_the_new_name_of_a_file_that_is_gone_does_not_keep_another_with_the_same_content(self) -> None:
+        def pre(repo: pathlib.Path) -> None:
+            for name in ("a.txt", "b.txt"):
+                commit_file(repo, name, "same\n")
+
+        for gone in ("a.txt", "b.txt"):
+            for moves_in_the_index in (True, False):
+                with self.subTest(gone=gone, moves_in_the_index=moves_in_the_index):
+                    left = "b.txt" if gone == "a.txt" else "a.txt"
+
+                    def turn(h: LoopHarness, _n: int, gone: str = gone, left: str = left, in_index: bool = moves_in_the_index) -> Optional[str]:
+                        if in_index:
+                            git(h.repo, "mv", gone, "c.txt")
+                        else:
+                            (h.repo / gone).rename(h.repo / "c.txt")
+                            git(h.repo, "add", "c.txt")
+                        git(h.repo, "rm", "-q", "--cached", left)
+                        return None
+
+                    h = self.loop(turn, root=f"{gone}-{moves_in_the_index}", pre=pre)
+                    h.ov.run_autonomous_loop("Move one and stop tracking the other", max_steps=1)
+                    self.assertFalse(h.ov.loop_failed, h.out.getvalue())
+                    self.assertEqual(self.committed(h), ["a.txt", "b.txt", "c.txt"])
+                    self.assertEqual(self.status(h), [f"?? {left}"])
+                    self.assertNotIn("still in the repository", h.out.getvalue())
 
     def test_link_that_only_left_the_index_and_file_that_became_a_directory(self) -> None:
         def pre(repo: pathlib.Path) -> None:

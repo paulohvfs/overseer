@@ -570,5 +570,26 @@ class TestInferredRole(unittest.TestCase):
                 self.assertEqual(infer_role_from_instruction(text), role)
 
 
+class TestNoticeOfATurnThatCannotWrite(unittest.TestCase):
+    """The role was a guess, and the agent would only say that it cannot edit."""
+
+    def told(self, text: str, *, role: str = "", pinned: str = "") -> str:
+        with tempfile.TemporaryDirectory() as td:
+            h = Harness(pathlib.Path(td))
+            h.ov.session.set_pinned_role(pinned)
+            self.assertEqual(h.ov.ask(text, role=role).status, "DONE")
+            assert isinstance(h.ov.out, io.StringIO)
+            return h.ov.out.getvalue()
+
+    def test_a_guessed_role_is_told_once(self) -> None:
+        told = self.told("Explain the router")
+        self.assertEqual(told.count("this turn cannot edit files: its role, explore, was guessed from your text."), 1)
+
+    def test_a_role_that_writes_or_that_the_user_chose_is_not(self) -> None:
+        for text, options in (("Fix the typo", {}), ("Explain the router", {"role": "explore"}), ("Explain the router", {"pinned": "explore"})):
+            with self.subTest(text=text, **options):
+                self.assertNotIn("cannot edit", self.told(text, **options))
+
+
 if __name__ == "__main__":
     unittest.main()

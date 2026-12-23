@@ -272,7 +272,7 @@ def _run(raw_argv: List[str]) -> int:
 
     if args.command == "quotas":
         pf = overseer.preflight()
-        quotas = overseer.quotas(pf)
+        quotas = overseer.quotas(pf, wait=True)
         now = time.time()
         impl, rev = overseer.current_route(quotas, now)
         if args.json:
