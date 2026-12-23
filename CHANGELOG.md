@@ -2,6 +2,24 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.3.1] - 2026-12-23
+
+### Changed
+
+- A turn no longer waits for `agy usage`, except when it was never asked for, or not in the last 10 minutes. It uses the last reading while a new one is fetched in the background, so an `agy` that hangs does not cost 20 seconds every minute. `overseer quotas` and `/quotas` still wait for the numbers of now.
+- When `agy usage` fails, its last reading serves for up to 10 minutes, marked as stale.
+- Overseer says when a prompt runs with a read-only role because of how it was worded, and how to change that.
+- A file that an agent stopped tracking (`git rm --cached`) stays in the repository when its content also changed, or when the same step adds that content under another name, because it may have been moved. Overseer did this without a word, and now names the file.
+
+### Fixed
+
+- With `decisions_dir`, an answer that the agent had to apply disappeared without a word when it deleted the questions file. Overseer now tells you which one it was and what you had answered.
+- An answer given while an agent worked, or changed after the agent had got it, disappeared without a word when the agent deleted the questions file. The question and the new answer now come back for the next turn. When the agent only took the question out of the file, Overseer tells you that it may not have seen your answer.
+
+### Known limits
+
+- Tested on macOS, with Python 3.10 to 3.15. Linux should work, but the test suite has not run there yet. Windows is not supported: use WSL.
+
 ## [0.3.0] - 2026-12-23
 
 A full review of the program. Most of it makes the gate do what the README promises: work that was not approved does not reach the remote, and your own work stays yours.
@@ -57,6 +75,8 @@ A full review of the program. Most of it makes the gate do what the README promi
 
 ## [0.2.0] - 2026-12-22
 
+This version still calls itself 0.1.0 (`overseer.__version__`, and the package that pip installs).
+
 ### Added
 
 - Live commands while an agent works: `/steer <msg>` or `!<msg>` to redirect it, `/pause`, `/resume`, `/stop`, and `/queue`. Any other text waits for the next step.
@@ -77,6 +97,7 @@ A full review of the program. Most of it makes the gate do what the README promi
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.3.1]: https://github.com/paulohvfs/overseer/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/paulohvfs/overseer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/paulohvfs/overseer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/paulohvfs/overseer/releases/tag/v0.1.0
