@@ -1,0 +1,141 @@
+"""DecisionStore: which answers are recorded, and tolerance to the files that agents write by hand."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+import unittest
+from typing import Any
+
+from overseer.decisions import DecisionStore
+
+
+class DecisionStoreCase(unittest.TestCase):
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = pathlib.Path(td.name) / ".overseer"
+        self.root.mkdir()
+        self.store = DecisionStore(pathlib.Path(td.name))
+
+    def _items(self, items: Any) -> None:
+        (self.root / "decisions.json").write_text(json.dumps(items), encoding="utf-8")
+
+    def _answers(self, answers: Any) -> None:
+        (self.root / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
+
+    def test_option_outside_the_list_is_refused(self) -> None:
+        lists = {
+            "options": [{"id": "a", "text": "Dark"}, {"id": "b", "text": "Light"}],
+            "opcoes": [{"id": "a", "texto": "Escuro"}, {"id": "b", "texto": "Claro"}],
+        }
+        for key, options in lists.items():
+            with self.subTest(key=key):
+                self._items([{"id": "theme", key: options}])
+                with self.assertRaises(KeyError) as caught:
+                    self.store.answer("theme", "zzz")
+                self.assertEqual(str(caught.exception), "Unknown option for theme: zzz (options: a, b)")
+                self.assertFalse(self.store.answers_path.exists())
+
+    def test_options_written_as_plain_values_are_checked_too(self) -> None:
+        self._items([{"id": "theme", "options": ["dark", 2]}])
+        with self.assertRaises(KeyError):
+            self.store.answer("theme", "zzz")
+        self.assertEqual(self.store.answer("theme", "dark")["option"], "dark")
+        self.assertEqual(self.store.answer("theme", "2")["option"], "2")
+
+    def test_refused_option_keeps_the_previous_answer(self) -> None:
+        self._items([{"id": "theme", "options": [{"id": "a"}]}])
+        self.store.answer("theme", "a")
+        with self.assertRaises(KeyError):
+            self.store.answer("theme", "zzz")
+        self.assertEqual(self.store.load_answers()["theme"]["option"], "a")
+
+    def test_decision_without_a_list_accepts_free_text(self) -> None:
+        for options in ({}, {"options": []}, {"options": 5}):
+            with self.subTest(options=options):
+                self._items([{"id": "name", **options}])
+                self.assertEqual(self.store.answer("name", "aurora")["option"], "aurora")
+
+    def test_note_alone_is_an_answer_but_nothing_at_all_is_not(self) -> None:
+        self._items([{"id": "theme", "options": [{"id": "a"}]}])
+        with self.assertRaises(KeyError):
+            self.store.answer("theme", "", "  ")
+        self.assertFalse(self.store.answers_path.exists())
+        self.assertEqual(self.store.answer("theme", "", " neither ")["note"], "neither")
+
+    def test_unknown_decision_is_refused(self) -> None:
+        self._items([{"id": "theme"}])
+        with self.assertRaises(KeyError) as caught:
+            self.store.answer("missing", "a")
+        self.assertEqual(str(caught.exception), "Decision not found: missing")
+
+    def test_malformed_entries_are_skipped(self) -> None:
+        self._items(["oops", None, 3, {"id": "db", "title": "Pick DB"}])
+        for answers in ({"db": "a"}, {"db": None}, ["db"], None):
+            with self.subTest(answers=answers):
+                self._answers(answers)
+                open_items, answered = self.store.open_and_answered()
+                self.assertEqual([i["id"] for i in open_items], ["db"])
+                self.assertEqual(answered, [])
+                self.assertIn("Pick DB", self.store.summary_for_prompt())
+
+    def test_an_answer_does_not_pass_to_another_question_under_the_same_id(self) -> None:
+        question = {"id": "D1", "title": "Rename the flag?", "options": ["yes", "no"]}
+        self._items([question])
+        self.store.answer("D1", "yes")
+        self._items([{**question, "status": "answered"}])
+        self.assertIn("user chose `yes`", self.store.summary_for_prompt())
+        for other in ({"title": "Drop the users table?"}, {"titulo": "Drop?", "title": ""}, {"context": "in production"}, {"options": ["yes"]}):
+            with self.subTest(other=other):
+                self._items([{**question, **other}])
+                self.assertNotIn("user chose", self.store.summary_for_prompt())
+                self.assertEqual([i["id"] for i in self.store.open_and_answered()[0]], ["D1"])
+        self.store.answer("D1", "yes")
+        self.assertIn("user chose `yes`", self.store.summary_for_prompt())
+
+    def test_an_answer_without_its_question_counts(self) -> None:
+        """Written by an older version, or by hand."""
+        self._items([{"id": "D1", "title": "Rename the flag?", "options": ["yes", "no"]}])
+        self._answers({"D1": {"item_id": "D1", "option": "yes"}})
+        self.assertIn("user chose `yes`", self.store.summary_for_prompt())
+
+    def test_options_of_several_words_typed_in_a_terminal(self) -> None:
+        self._items([{"id": "db", "options": ["Keep", "Keep SQLite", "Move to Postgres", "Don't move", 2]}])
+        for typed, option, note in (
+            ("Keep SQLite", "Keep SQLite", ""),
+            ("Keep SQLite because it works", "Keep SQLite", "because it works"),
+            ('"Move to Postgres" now', "Move to Postgres", "now"),
+            ("'Keep SQLite'\nsecond line", "Keep SQLite", "second line"),
+            ("Don't move", "Don't move", ""),
+            ("Keep it", "Keep", "it"),
+            ("Keep SQLiteX", "Keep", "SQLiteX"),
+            ('"Keep"', "Keep", ""),
+            ("2 or 3", "2", "or 3"),
+        ):
+            with self.subTest(typed=typed):
+                entry = self.store.answer_typed("db", *typed.split(maxsplit=1))
+                self.assertEqual((entry["option"], entry["note"]), (option, note))
+        for typed in ("Move", "Move to", "keep SQLite", "Postgres"):
+            with self.subTest(typed=typed), self.assertRaisesRegex(KeyError, "Unknown option for db"):
+                self.store.answer_typed("db", *typed.split(maxsplit=1))
+
+    def test_what_is_typed_for_a_decision_without_options_is_kept_whole(self) -> None:
+        self._items([{"id": "name"}, {"id": "theme", "options": ["dark"]}])
+        self.assertEqual(self.store.answer_typed("name", "Ana", "Maria")["note"], "Ana Maria")
+        self.assertEqual(self.store.answer_typed("theme", "", "neither dark nor light")["note"], "neither dark nor light")
+        with self.assertRaisesRegex(KeyError, "Decision not found: other"):
+            self.store.answer_typed("other", "dark")
+
+    def test_options_without_an_id_are_named_by_their_text(self) -> None:
+        options = [{"label": "Redis", "description": "fast"}, {"texto": "Fila SQS"}, {"value": 3, "text": "Three"}, {"id": "", "name": "None"}]
+        self._items([{"id": "queue", "options": options}])
+        for typed in ("Redis", "Fila SQS", "3", "None"):
+            self.assertEqual(self.store.answer_typed("queue", typed)["option"], typed)
+        with self.assertRaisesRegex(KeyError, r"options: Redis, Fila SQS, 3, None\)"):
+            self.store.answer("queue", "Kafka")
+
+
+if __name__ == "__main__":
+    unittest.main()
