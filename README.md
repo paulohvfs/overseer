@@ -30,13 +30,13 @@ If you pay for multiple AI coding subscriptions instead of raw API tokens, switc
 
 Overseer wraps your installed CLIs into one local orchestrator:
 
-1. **5h + Weekly Quota Balancing:** Reads live usage from Claude Code, Codex, and Antigravity, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with the most breathing room.
-2. **Transparent Failover & Recovery:** Keeps unified cross-provider memory in `.overseer/session.json`. If a provider hits a rate limit (`429`) mid-turn, Overseer snapshots uncommitted changes into a recovery patch, builds a compact handover prompt, and resumes seamlessly on the next provider.
-3. **Mandatory Cross-Review:** In autonomous loop mode (`overseer continue`), whoever implements a commit **never** reviews it — Overseer commits locally, runs your configured `verify_command` (e.g., `pytest`, `npm test`), dispatches a blind review to a *different* provider, auto-fixes on rejection, and only pushes after tests and review pass.
+1. **5h + Weekly Quota Balancing:** Reads live usage from Claude Code, Codex, and Antigravity, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with the most breathing room. A provider without usage data is used last.
+2. **Transparent Failover & Recovery:** Keeps unified cross-provider memory in `.overseer/session.json`. If a provider hits a rate limit (`429`) mid-turn, Overseer snapshots uncommitted changes into a recovery patch, builds a compact handover prompt, and resumes seamlessly on the next provider. A provider whose login failed is left out in the same way, but only for a minute.
+3. **Mandatory Cross-Review:** In autonomous loop mode (`overseer continue`), whoever implements a commit **never** reviews it — Overseer commits locally, runs your configured `verify_command` (e.g., `pytest`, `npm test`), dispatches a blind review to a *different* provider, sends rejections back to be fixed (a limited number of times, then it pauses), and pushes, when `auto_push` is on, only after tests and review pass.
 4. **Natural Chat + Real-Time Steering:**
-   - Direct prompts in the REPL use the `chat` role so the agent responds naturally (no rigid task-report boilerplate).
+   - Direct prompts get a natural answer, without task-report boilerplate. The role is `chat` unless the text clearly asks for another one (a review, a screenshot, an exploration); `/role` pins it. A request that says not to edit anything runs with a read-only role, unless it orders an edit next to that ("don't change anything, just fix the typo"). "Don't touch the code" does so only when the rest asks for an answer, not for other work ("translate the README, don't touch the code"). When you steer a direct prompt, its access follows the steer: "ok, now fix it" lets it write, "don't change anything" stops it from writing. A role that you pinned stays. A text pasted at the prompt or while an agent works is one prompt, whatever number of lines it has. Pasted while Overseer does something else, such as reading the quotas, each line is a prompt, as if it had been typed.
    - While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt to queue it for the next step.
-   - Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`) work without interrupting your session, and `Ctrl+C` cleanly cancels only the active turn and returns to the prompt.
+   - Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`, `/decisions`, `/answer`, `/help`) work while an agent runs. A line that starts with `/` is never sent to an agent, not from the shell either (`overseer /pause` is an error). A loop started in the background (`overseer continue "..." &`) leaves the keyboard to the shell. In the REPL, `Ctrl+C` cancels the active turn, drops the queued prompts, and returns to the prompt.
 5. **Readable Live Activity & Responsive UI:** Summarizes raw shell calls into short labels (`Running test suite`, `Checking git diff`, `Inspecting ...`), wraps agent thoughts cleanly, and adapts the banner and single-line spinner to both desktop and narrow mobile terminals.
 
 ---
@@ -76,7 +76,12 @@ overseer continue "Work through docs/plan.md task by task"
 
 # Generate a starter overseer.json in your repo
 overseer init
+
+# Help for one command
+overseer help continue
 ```
+
+Exit codes: `0` success; `1` failure, pause, or another Overseer already running in the repository; `2` wrong usage, invalid configuration, or a refused answer; `130` for `Ctrl+C`; `128 + signal` when a signal ends Overseer (`143` for `SIGTERM`), after it stops the agent, git, or verify command that was running, with the processes these started, except one that detached itself as a daemon. `/stop`, `/steer`, and the timeouts do the same.
 
 ### Interactive Commands
 
@@ -84,12 +89,13 @@ overseer init
 |---|---|
 | `/continue [goal]` | Start continuous autonomous loop with verification and cross-review |
 | `/quotas` | Show 5h + weekly quota usage and current routing |
-| `/roles` / `/role [name\|auto]` | List or pin specialist profiles (`chat`, `implement`, `review`, `visual`, `explore`, `investigate`) |
-| `/switch [claude\|codex\|antigravity\|auto]` | Pin a preferred provider or return to automatic balancing |
-| `/decisions` / `/answer <id> <opt>` | View or answer pending human decisions in `.overseer/decisions.json` |
+| `/roles` / `/role [name\|auto]` | List or pin specialist profiles (`chat`, `implement`, `implement_strong`, `review`, `re_review`, `final_review`, `visual`, `explore`, `investigate`) |
+| `/switch [<provider>\|auto]` | Pin a preferred provider (`claude`, `codex`, `antigravity`, or a registered one) or return to automatic balancing. Pinning a provider whose login failed also tries it again at once |
+| `/decisions` / `/answer <id> <option> [note]` | View or answer pending human decisions in `.overseer/decisions.json`. An option of several words needs no quotes |
 | `/steer <msg>` / `!<msg>` | Redirect the active worker immediately mid-turn (cancels current run, preserves partial work, pivots right away) |
-| `/pause` / `/resume` / `/stop` / `/queue` | Control and steer an active run live without killing the session |
-| `/status` / `/clear` / `/new` / `/exit` | Inspect state, redraw banner, reset session memory, or exit |
+| `/pause` / `/resume` / `/stop` | Pause after the current step, cancel the pause, or stop the active turn and the loop now |
+| `/queue [clear]` | Show or drop the prompts waiting for the next step |
+| `/status` / `/clear` / `/new` / `/help` / `/exit` | Inspect state, redraw banner, reset session memory, list the commands, or exit |
 
 ---
 
@@ -102,23 +108,41 @@ Overseer works out of the box with zero configuration. To customize verification
   "project_name": "My Project",
   "state_file": "docs/project-state.md",
   "verify_command": "pytest",
-  "default_branch": "main",
   "auto_commit": true,
   "auto_push": false,
   "cross_review": true,
   "five_hour_limit_pct": 80,
   "weekly_limit_pct": 90,
   "providers": {
-    "claude": { "enabled": true, "config_dir": "~/.claude" },
-    "codex": { "enabled": true, "home_dir": "~/.codex" },
+    "claude": { "enabled": true },
+    "codex": { "enabled": true },
     "antigravity": { "enabled": true }
   },
   "forbidden_email_markers": []
 }
 ```
 
-- **Account isolation:** Set `providers.claude.config_dir`, `providers.codex.home_dir`, or `forbidden_email_markers` (e.g. `["work-domain.com"]`) if you want Overseer to fail closed before touching a repository with the wrong Git identity.
-- **Safe defaults:** `auto_push` is `false` by default — enable it explicitly in `overseer.json` or with `--auto-push`.
+- **Account isolation:** set `providers.claude.config_dir` or `providers.codex.home_dir` to run this repository with another account directory. They win over the provider's `extra_env`, which wins over `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `HOME` from your shell. Leave them out to use the account of the shell. For Antigravity, set `HOME` in its `extra_env`; when that directory is inside the repository, its quota is not read.
+- **Git identity:** with `forbidden_email_markers` (e.g. `["work-domain.com"]`), Overseer refuses to run, commit, or push when the Git identity matches a marker, or when Git cannot tell it.
+- **Safe defaults:** `auto_push` is `false` by default. Enable it in `overseer.json` or with `--auto-push`.
+- **Strict parsing:** invalid JSON, a repeated or unknown key, an unknown provider, a value of the wrong type (`"auto_push": "false"`), a file that cannot be read, or having both file names stops Overseer with an error instead of silently falling back to the defaults. `state_file`, `agent_files`, and `decisions_dir` must stay inside the repository. An `agent_files` path that does not exist gives a warning, in `overseer doctor` and at the first turn.
+- **Verify command:** it runs in a shell at the repository root, without a terminal, and is stopped after `verify_timeout_seconds` (default 1800). It may use `{plan}`, the Markdown file of the repository that the goal names, and `{task}`, the task number that the goal names (`task 3`). An instruction you give while the loop runs counts before the goal. When the goal names no task ("task by task"), the agent's reply supplies `{task}`, but only if it names exactly one. Overseer prints the task and where it came from. When a value is missing, or the goal names several tasks ("tasks 2 and 3", "task 2-4"), the loop pauses instead of running a broken command.
+- **Claude quota file:** Claude's usage is read from `usage.json` inside its config directory. Something has to write that file (for example a statusline script that saves the `five_hour` / `seven_day` usage it receives). Without it Claude has no quota data and is chosen only when no provider with known headroom is available, or when you pin it with `/switch claude`.
+
+### What Overseer does on your machine
+
+Read this before the first run:
+
+- **Agents run without permission prompts.** Overseer starts `claude` with `--permission-mode bypassPermissions` for every role that may write (including a plain prompt) and `agy` with `--dangerously-skip-permissions` for every role, reviews included. `codex` runs in the sandbox of the role (`read-only` for reviews), unless you set `OVERSEER_CODEX_SANDBOX` in your environment, which applies to every role. Run Overseer only in repositories, and on machines, where you would let an agent run commands unattended.
+- **`overseer.json` is code.** Its `verify_command`, provider binaries, and `extra_env` are used when you start a turn, so read it before running Overseer in a repository you do not trust, as you would read a Makefile. A turn runs the `binary` you name there, also one inside the repository, or the CLI found in the `PATH` of its `extra_env`; when that `PATH` does not have it, the one in yours. `overseer doctor` and `overseer quotas` run no executable that lives inside the repository, unless the repository is your home directory or contains it; the usage of an `agy` that only a turn may run is not read.
+- **The gate fails closed.** In the autonomous loop a commit is pushed only after the verify command (when configured) passed and the reviewer ended its reply with `OVERSEER_REVIEW: APPROVED`. A reviewer that crashes, times out, is stopped, changes the working tree, or gives no verdict line is a non-approval: the loop pauses and the commit stays local. A `git` that stops answering during the loop is a failure too. `--no-review` skips the review, not the verify command.
+- **What was not approved stays pending.** A rejected commit is remembered per branch, and the next review covers it too, so it does not go up along with a later approved commit. That also holds after you amend, rebase or cherry-pick it, on any branch: Overseer recognises it by its author and author date, which Git keeps. Remade in another way on another branch (`git merge --squash`, `git commit --amend --reset-author`, or a reset and a new commit), it counts as your own commit. What is already on the default branch of the remote, such as a merged pull request, waits no more. When Git does not answer a question about what waits, the loop pauses and nothing is pushed. The record has a copy in the Git directory (`.git/overseer-gate.json`), used when `.overseer/` is deleted or put back to an old version. If both files are there but damaged, the next review covers everything that is not on the remote yet, and Overseer warns that the reviewer may be one of the authors; when there is no remote branch to compare with, the push is refused. If both were deleted, it is like a first run: a rejected commit cannot be told from one of yours, so it is not reviewed again and goes up with the next approved push, which lists it among the commits that no agent made.
+- **Nobody reviews their own work.** Every provider that wrote part of what is waiting for approval is left out of the review, including when the chosen reviewer hits a limit and Overseer fails over. With no other provider available, the loop pauses.
+- **Automatic commits take only what the agents changed.** Uncommitted work that was already there stays as it is. A file that an agent stops tracking (`git rm --cached`) leaves the repository and stays on disk; Overseer names it when Git does not ignore it. A file that both you and an agent changed is committed whole, with a warning, also when you changed it after the agent's turn. If an agent commits by itself, or a hook adds files, and the commit has files that you had not committed when the loop started, the loop pauses before verify, review, and push and names them; running it again lets them go along. A new directory that is a Git repository of its own is left out, with a warning. A step that did not finish (stopped, blocked, or waiting for you) is not committed. If Overseer is killed during a turn, the next run counts everything that changed since that turn began as the agent's, your own edits and commits included, and names the files. A new branch that you start from the remote does not bring in the commits that were there before that turn.
+- **Pushes go to the branch you are on**, in the remote your Git configuration names for it (`origin` when it names none). Only the approved commit is pushed, without tags and never with `--force`. The push is refused if that destination changed after the loop started. When an agent switches branches, only a branch that did not exist before, here or on the remote, gets the push; for any other, the approved commit stays local until you run the loop on that branch. Commits of your own that were not on the remote yet go along, and Overseer says how many. On a detached `HEAD`, without a remote, or when the push fails, the loop pauses with exit code 1; an approved commit whose push failed is pushed again at the start of the next loop.
+- **The gate is not a security boundary.** Agents run as you, with your credentials, and can run `git push` themselves. The pending record is also kept per worktree: Overseer in one worktree does not know what was rejected in another.
+- **State lives in `.overseer/`** (prompts, answers, session memory, logs), readable only by you and ignored by Git. If Git tracks these files already, because an older version committed them, Overseer warns with the command that stops it. Old turn files are removed as new ones arrive. When an agent cleans the repository (`git clean`), the session memory, the questions, and your answers are put back; so is an answer that an agent erases during the turn in which you gave it. Overseer says so. Only one Overseer runs in a repository at a time; `overseer status` tells a lock in use from a stale one.
+- **The Pending Decisions page** listens on `127.0.0.1` only. Answering requires the token in the URL that Overseer prints, which the browser tab keeps when you reload; other processes on your machine can read the page. A decision without options is answered in writing. An answer belongs to the question it was given to: when an agent changes the question, it is open again, and a page that still shows the old one asks you to reload.
 
 ---
 
@@ -143,10 +167,14 @@ register_provider("my-agent", MyAgentAdapter)
 ## Running Tests
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
+The tests use fake agents only, and ignore your Git configuration and your provider accounts.
+
 ---
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## License
 
