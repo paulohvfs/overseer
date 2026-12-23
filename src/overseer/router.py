@@ -1,9 +1,8 @@
-"""Quota-balanced provider routing, mandatory cross-review, and handover prompt generation."""
+"""Quota-balanced provider routing and mandatory cross-review."""
 
 from __future__ import annotations
 
 import dataclasses
-import pathlib
 import time
 from typing import Dict, Iterable, Optional, Set
 
@@ -30,14 +29,28 @@ def _earliest_reset(quotas: Dict[str, ProviderQuota], now: float) -> Optional[fl
 def _pick_best(candidates: Dict[str, ProviderQuota], now: float) -> tuple[str, ProviderQuota]:
     return max(
         candidates.items(),
-        key=lambda item: (item[1].balance_score(now), item[1].headroom_per_hour(now), item[0]),
+        # A provider without telemetry comes after every provider known to have quota left.
+        key=lambda item: (
+            item[1].status != "no_data",
+            item[1].balance_score(now),
+            item[1].headroom_per_hour(now),
+            item[0],
+        ),
     )
 
 
+def _failed_logins(quotas: Dict[str, ProviderQuota]) -> str:
+    """The providers that only a login keeps out: the user can solve that."""
+    return "".join(f"; {name}: {q.reason}" for name, q in quotas.items() if q.status == "login_failed")
+
+
 def _quota_brief(q: ProviderQuota, now: float) -> str:
+    if q.status == "no_data":
+        return f"no quota telemetry: {q.reason}"
     p5 = f"{q.five_hour.used_pct:.0f}%" if q.five_hour is not None else "?"
     pw = f"{q.weekly.used_pct:.0f}%" if q.weekly is not None else "?"
-    return f"5h={p5}, wk={pw}, headroom={q.headroom_per_hour(now):.2f}%/h"
+    headroom = f"{q.headroom_per_hour(now):.2f}%/h" if q.weekly is not None else "?"
+    return f"5h={p5}, wk={pw}, headroom={headroom}"
 
 
 def select_provider(
@@ -50,6 +63,8 @@ def select_provider(
     now: Optional[float] = None,
 ) -> RouteDecision:
     """Selects the best eligible provider by 5h + weekly quota balance.
+
+    A provider without quota telemetry is the last choice, not a refusal.
 
     Enforces two technical invariants:
     - Review roles require cross-review (a provider different from `implementer_provider`).
@@ -79,7 +94,7 @@ def select_provider(
     if not eligible:
         return RouteDecision(
             provider=None,
-            reason="no eligible provider within quota limits",
+            reason=f"no eligible provider{_failed_logins(quotas) or ' within quota limits'}",
             requires_user_pause=True,
             earliest_reset=_earliest_reset(quotas, ts),
         )
@@ -93,7 +108,7 @@ def select_provider(
                 provider=None,
                 reason=(
                     f"mandatory cross-review: only '{implementer_provider}' has quota, "
-                    "and the implementer cannot review its own work"
+                    f"and the implementer cannot review its own work{_failed_logins(quotas)}"
                 ),
                 cross_review=False,
                 requires_user_pause=True,
@@ -110,37 +125,8 @@ def select_provider(
         )
 
     best_name, best_q = _pick_best(eligible, ts)
+    brief = _quota_brief(best_q, ts)
     return RouteDecision(
         provider=best_name,
-        reason=f"5h+weekly balanced ({_quota_brief(best_q, ts)})",
+        reason=brief if best_q.status == "no_data" else f"5h+weekly balanced ({brief})",
     )
-
-
-def build_handover_prompt(
-    *,
-    original_prompt: str,
-    previous_provider: str,
-    next_provider: str,
-    reason: str,
-    head_sha: str,
-    git_status_short: str,
-    recovery_patch_path: Optional[pathlib.Path] = None,
-    previous_report_excerpt: str = "",
-) -> str:
-    """Builds a compact continuity prompt for seamless provider failover."""
-    parts = [
-        "# Overseer Automatic Handover",
-        "",
-        f"- Previous provider: `{previous_provider}` (stopped due to: {reason})",
-        f"- Active provider: `{next_provider}`",
-        f"- Current HEAD: `{head_sha or 'unknown'}`",
-        "- Continue cleanly from where the previous provider left off without redoing finished work.",
-    ]
-    if git_status_short.strip():
-        parts.extend(["", "## Working tree (`git status --short`)", "```", git_status_short.strip(), "```"])
-    if recovery_patch_path is not None:
-        parts.append(f"- Backup patch of partial uncommitted changes: `{recovery_patch_path}`")
-    if previous_report_excerpt.strip():
-        parts.extend(["", "## Previous output excerpt", "```", previous_report_excerpt.strip()[:1500], "```"])
-    parts.extend(["", "## Original instruction", "", original_prompt.strip(), ""])
-    return "\n".join(parts)

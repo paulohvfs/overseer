@@ -2,7 +2,6 @@
   "project_name": "My Project",
   "state_file": "docs/project-state.md",
   "verify_command": "pytest",
-  "default_branch": "main",
   "auto_commit": true,
   "auto_push": false,
   "cross_review": true,
@@ -11,12 +10,10 @@
   "provider_timeout_seconds": 1800,
   "providers": {
     "claude": {
-      "enabled": true,
-      "config_dir": "~/.claude"
+      "enabled": true
     },
     "codex": {
-      "enabled": true,
-      "home_dir": "~/.codex"
+      "enabled": true
     },
     "antigravity": {
       "enabled": true

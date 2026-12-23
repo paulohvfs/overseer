@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
-import subprocess
 import tempfile
 import unittest
 
@@ -13,30 +11,12 @@ from overseer.preflight import run_preflight
 from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas, parse_agy_usage_json
 from overseer.router import select_provider
 
-
-def _make_agy_json(used_5h: float, used_wk: float) -> str:
-    return json.dumps(
-        {
-            "command": {
-                "data": {
-                    "groups": [
-                        {
-                            "name": "Gemini",
-                            "buckets": [
-                                {"window": "5h", "remaining_fraction": max(0.0, (100.0 - used_5h) / 100.0)},
-                                {"window": "weekly", "remaining_fraction": max(0.0, (100.0 - used_wk) / 100.0)},
-                            ],
-                        }
-                    ]
-                }
-            }
-        }
-    )
+from tests.helpers import NOW, agy_json, git, setup_repo, write_claude_quota, write_codex_quota
 
 
 class TestQuotasAndRouter(unittest.TestCase):
     def test_balances_five_hour_and_weekly_quotas(self) -> None:
-        now = 1_800_000_000.0
+        now = NOW
         quotas = {
             "claude": ProviderQuota("claude", "limit_reached", WindowQuota(0.0, now + 3600), WindowQuota(100.0, now + 86400)),
             "codex": ProviderQuota("codex", "available", WindowQuota(78.0, now + 3600), WindowQuota(35.0, now + 86400 * 4)),
@@ -53,7 +33,7 @@ class TestQuotasAndRouter(unittest.TestCase):
         self.assertEqual(select_provider("implement", quotas_wk, now=now).provider, "codex")
 
     def test_mandatory_cross_review_never_picks_implementer(self) -> None:
-        now = 1_800_000_000.0
+        now = NOW
         quotas = {
             "claude": ProviderQuota("claude", "limit_reached"),
             "codex": ProviderQuota("codex", "available", WindowQuota(10.0, now + 3600), WindowQuota(20.0, now + 86400 * 4)),
@@ -70,7 +50,7 @@ class TestQuotasAndRouter(unittest.TestCase):
         self.assertTrue(paused.requires_user_pause)
 
     def test_visual_task_requires_vision_provider(self) -> None:
-        now = 1_800_000_000.0
+        now = NOW
         quotas = {
             "claude": ProviderQuota("claude", "limit_reached"),
             "antigravity": ProviderQuota("antigravity", "limit_reached"),
@@ -86,35 +66,10 @@ class TestQuotasAndRouter(unittest.TestCase):
             home = root / "home"
             repo = root / "repo"
             repo.mkdir()
-            now = 1_800_000_000.0
+            now = NOW
 
-            (home / ".claude").mkdir(parents=True)
-            (home / ".claude" / "usage.json").write_text(
-                json.dumps(
-                    {
-                        "updated_at": now,
-                        "five_hour": {"used_percentage": 20.0, "resets_at": now + 3600},
-                        "seven_day": {"used_percentage": 30.0, "resets_at": now + 86400 * 4},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            sess_dir = home / ".codex" / "sessions" / "2026"
-            sess_dir.mkdir(parents=True)
-            (sess_dir / "s1.jsonl").write_text(
-                json.dumps(
-                    {
-                        "payload": {
-                            "rate_limits": {
-                                "primary": {"used_percent": 15.0, "resets_at": now + 3600},
-                                "secondary": {"used_percent": 25.0, "resets_at": now + 86400 * 4},
-                            }
-                        }
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
+            write_claude_quota(home, 20.0, 30.0)
+            write_codex_quota(home, 15.0, 25.0)
 
             cfg = OverseerConfig(repo_root=repo)
             quotas = collect_all_quotas(
@@ -122,31 +77,22 @@ class TestQuotasAndRouter(unittest.TestCase):
                 home_dir=home,
                 cache_dir=root / "cache",
                 now=now,
-                agy_runner=lambda _e: (0, _make_agy_json(5.0, 10.0)),
+                agy_runner=lambda _e: (0, agy_json(5.0, 10.0)),
             )
             self.assertEqual(quotas["claude"].status, "available")
             self.assertEqual(quotas["codex"].status, "available")
             self.assertEqual(quotas["antigravity"].status, "available")
-            f5, wk = parse_agy_usage_json(_make_agy_json(5.0, 10.0), now)
+            f5, wk = parse_agy_usage_json(agy_json(5.0, 10.0), now)
             self.assertAlmostEqual(f5.used_pct, 5.0)
             self.assertAlmostEqual(wk.used_pct, 10.0)
 
     def test_preflight_blocks_forbidden_git_email_marker(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            repo = root / "repo"
-            repo.mkdir()
-            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
-            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test User"], check=True)
-            subprocess.run(["git", "-C", str(repo), "config", "user.email", "dev@corp-example.com"], check=True)
-            fake_bin = root / "bin"
-            fake_bin.mkdir()
-            exe = fake_bin / "codex"
-            exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            exe.chmod(0o755)
+            repo, home, env = setup_repo(pathlib.Path(td))
+            git(repo, "config", "user.email", "dev@corp-example.com")
 
             cfg = OverseerConfig(repo_root=repo, forbidden_email_markers=("corp-example",))
-            pf = run_preflight(cfg, base_env={"PATH": str(fake_bin)}, home_dir=root / "home")
+            pf = run_preflight(cfg, base_env=env, home_dir=home)
             self.assertFalse(pf.ok)
 
 
