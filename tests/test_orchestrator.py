@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import pathlib
 import subprocess
 import sys
@@ -11,110 +10,20 @@ import tempfile
 import threading
 import time
 import unittest
-from typing import Callable, Optional
+from typing import Optional
 
 from overseer.config import OverseerConfig
 from overseer.orchestrator import Overseer
 from overseer.providers import ProviderAdapter, ProviderResult, classify_output, register_provider
 
-
-class FakeAdapter(ProviderAdapter):
-    def __init__(
-        self,
-        name: str,
-        repo_root: pathlib.Path,
-        handler: Callable[[str, pathlib.Path, pathlib.Path, Optional[str]], ProviderResult],
-    ) -> None:
-        super().__init__(repo_root, {})
-        self.name = name
-        self._handler = handler
-
-    def run(
-        self,
-        role: str,
-        prompt_path: pathlib.Path,
-        out_path: pathlib.Path,
-        resume_id: Optional[str] = None,
-        timeout: int = 1800,
-        cancel_event: Optional[threading.Event] = None,
-    ) -> ProviderResult:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        return self._handler(role, prompt_path, out_path, resume_id)
-
-
-def _setup_repo(root: pathlib.Path, *, claude_5h: float = 95.0, codex_5h: float = 15.0) -> tuple[pathlib.Path, pathlib.Path, dict]:
-    repo = root / "repo"
-    home = root / "home"
-    repo.mkdir()
-    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
-    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
-
-    now = 1_800_000_000.0
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / "usage.json").write_text(
-        json.dumps(
-            {
-                "updated_at": now,
-                "five_hour": {"used_percentage": claude_5h, "resets_at": now + 3600},
-                "seven_day": {"used_percentage": 30.0, "resets_at": now + 86400 * 4},
-            }
-        ),
-        encoding="utf-8",
-    )
-    sess = home / ".codex" / "sessions"
-    sess.mkdir(parents=True)
-    (sess / "s.jsonl").write_text(
-        json.dumps(
-            {
-                "payload": {
-                    "rate_limits": {
-                        "primary": {"used_percent": codex_5h, "resets_at": now + 3600},
-                        "secondary": {"used_percent": 20.0, "resets_at": now + 86400 * 4},
-                    }
-                }
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    fake_bin = root / "bin"
-    fake_bin.mkdir()
-    for name in ("claude", "codex", "agy"):
-        p = fake_bin / name
-        p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        p.chmod(0o755)
-    return repo, home, {"PATH": str(fake_bin)}
-
-
-def _agy_json(u5: float, uwk: float) -> str:
-    return json.dumps(
-        {
-            "command": {
-                "data": {
-                    "groups": [
-                        {
-                            "name": "Gemini",
-                            "buckets": [
-                                {"window": "5h", "remaining_fraction": (100.0 - u5) / 100.0},
-                                {"window": "weekly", "remaining_fraction": (100.0 - uwk) / 100.0},
-                            ],
-                        }
-                    ]
-                }
-            }
-        }
-    )
+from tests.helpers import FakeAdapter, agy_json, setup_repo
 
 
 class TestOrchestrator(unittest.TestCase):
     def test_failover_saves_recovery_patch_and_continues_on_next_provider(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            repo, home, env = _setup_repo(root)
+            repo, home, env = setup_repo(root)
 
             def codex_fail(role: str, _prompt: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
                 (repo / "wip.txt").write_text("partial work\n", encoding="utf-8")
@@ -145,7 +54,7 @@ class TestOrchestrator(unittest.TestCase):
                 home_dir=home,
                 base_env=env,
                 adapters=adapters,
-                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                agy_usage_runner=lambda _e: (0, agy_json(10.0, 75.0)),
                 now_fn=lambda: 1_800_000_000.0,
             )
             outcome = ov.ask("Finish wip.txt")
@@ -158,7 +67,7 @@ class TestOrchestrator(unittest.TestCase):
     def test_autonomous_loop_runs_cross_review_and_auto_fixes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            repo, home, env = _setup_repo(root)
+            repo, home, env = setup_repo(root)
             counts = {"impl": 0, "rev": 0}
 
             def impl_cb(role: str, _prompt: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
@@ -170,9 +79,9 @@ class TestOrchestrator(unittest.TestCase):
             def rev_cb(role: str, _prompt: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
                 counts["rev"] += 1
                 if counts["rev"] == 1:
-                    out.write_text("Spec ❌ | Rejected\n- Important: add edge case\n", encoding="utf-8")
+                    out.write_text("Spec ❌\n- Important: add edge case\nOVERSEER_REVIEW: REJECTED\n", encoding="utf-8")
                 else:
-                    out.write_text("Spec ✅ | Approved\n", encoding="utf-8")
+                    out.write_text("Spec ✅\nOVERSEER_REVIEW: APPROVED\n", encoding="utf-8")
                 return ProviderResult("antigravity", role, "DONE", 0, out, pathlib.Path(f"{out}.log"))
 
             adapters = {
@@ -186,17 +95,20 @@ class TestOrchestrator(unittest.TestCase):
                 home_dir=home,
                 base_env=env,
                 adapters=adapters,
-                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                agy_usage_runner=lambda _e: (0, agy_json(10.0, 75.0)),
                 now_fn=lambda: 1_800_000_000.0,
             )
             ov.run_autonomous_loop("Build feature", max_steps=3)
             self.assertEqual(counts["impl"], 2)
             self.assertEqual(counts["rev"], 2)
+            self.assertFalse(ov.loop_failed)
+            log = subprocess.run(["git", "-C", str(repo), "log", "--format=%s"], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(log.splitlines(), ["feat: add feature", "feat: add feature", "init"])
 
     def test_live_steering_queue_and_ctrl_c_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            repo, home, env = _setup_repo(root)
+            repo, home, env = setup_repo(root)
             seen = []
             holder = {}
 
@@ -217,7 +129,7 @@ class TestOrchestrator(unittest.TestCase):
                 home_dir=home,
                 base_env=env,
                 adapters=adapters,
-                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                agy_usage_runner=lambda _e: (0, agy_json(10.0, 75.0)),
                 now_fn=lambda: 1_800_000_000.0,
             )
             holder["ov"] = ov
@@ -231,7 +143,7 @@ class TestOrchestrator(unittest.TestCase):
     def test_live_mid_turn_steer_cancels_and_pivots_immediately(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            repo, home, env = _setup_repo(root)
+            repo, home, env = setup_repo(root)
             seen_prompts: list[str] = []
             holder: dict[str, Overseer] = {}
 
@@ -252,7 +164,7 @@ class TestOrchestrator(unittest.TestCase):
                 home_dir=home,
                 base_env=env,
                 adapters=adapters,
-                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                agy_usage_runner=lambda _e: (0, agy_json(10.0, 75.0)),
                 now_fn=lambda: 1_800_000_000.0,
             )
             holder["ov"] = ov
@@ -266,7 +178,7 @@ class TestOrchestrator(unittest.TestCase):
     def test_live_stop_cancels_active_turn(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            repo, home, env = _setup_repo(root)
+            repo, home, env = setup_repo(root)
             holder: dict[str, Overseer] = {}
 
             def handler(role: str, _prompt: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
@@ -280,7 +192,7 @@ class TestOrchestrator(unittest.TestCase):
                 home_dir=home,
                 base_env=env,
                 adapters=adapters,
-                agy_usage_runner=lambda _e: (0, _agy_json(10.0, 75.0)),
+                agy_usage_runner=lambda _e: (0, agy_json(10.0, 75.0)),
                 now_fn=lambda: 1_800_000_000.0,
             )
             holder["ov"] = ov

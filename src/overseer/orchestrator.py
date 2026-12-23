@@ -5,23 +5,42 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import hashlib
+import os
 import pathlib
 import re
+import shlex
+import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from typing import Callable, Deque, Dict, Iterator, List, Optional, Set, TextIO, Tuple
+from typing import Any, Callable, Deque, Dict, Iterable, Iterator, List, Optional, Set, TextIO, Tuple
 
 from .config import OverseerConfig
-from .decisions import DecisionStore, ensure_decisions_server
-from .preflight import PreflightReport, run_preflight
-from .providers import ProviderAdapter, ProviderResult, make_adapters
+from .decisions import DecisionStore, Snapshot, ensure_decisions_server
+from .preflight import PreflightReport, forbidden_marker, identity_problem, run_preflight
+from .providers import (
+    ADAPTER_REGISTRY,
+    SIGNAL_COLON,
+    SIGNAL_LEAD,
+    ProviderAdapter,
+    ProviderResult,
+    extract_suggested_commit,
+    make_adapters,
+    next_fence,
+    parse_control_signal,
+    signals_held,
+    start_process,
+    stop_process_tree,
+)
 from .quotas import ProviderQuota, collect_all_quotas
-from .router import select_provider
-from .session import SessionStore, build_prompt, read_state_excerpt
-from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction
-from .state import LockHeldError, OverseerStore, atomic_write_text
+from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, select_provider
+from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
+from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
+from .state import STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_text, make_state_dir
 from .ui import (
     LiveTerminalInput,
     LogActivityWatcher,
@@ -31,12 +50,107 @@ from .ui import (
     format_notice,
     format_prompt,
     format_response_block,
+    plain_line,
+    read_prompt,
     render_banner,
     set_terminal_title,
     supports_color,
+    write_above_typing,
 )
 
-CONTROL_RE = re.compile(r"(?im)^OVERSEER_NEXT:\s*(CONTINUE|DONE|PAUSE_FOR_USER)(?::\s*(.*))?$")
+REJECTED_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_REVIEW{SIGNAL_COLON}REJECTED(?![a-z0-9])")
+# Narrower than the others, because it releases a push: no quote, list, diff or indented code marker
+# before it, and nothing after it.
+APPROVED_RE = re.compile(rf"(?i)^ {{0,3}}(?:#+ +)?[*`_]*OVERSEER_REVIEW{SIGNAL_COLON}APPROVED[\s*`_.]*$")
+STATE_DIR_NAME = ".overseer"
+BRANCH_PREFIX = "refs/heads/"
+REMOTE_PREFIX = "refs/remotes/"
+DETACHED = "HEAD"  # stands for a branch where the checkout is on none
+# A changed file is recognised by its content up to this size, and by size and mtime above it.
+HASH_LIMIT_BYTES = 1024 * 1024
+# Hooks run inside `git commit` and `git push`, and a push also waits for the network.
+GIT_TIMEOUT_SECONDS = 300
+GIT_PUSH_TIMEOUT_SECONDS = 600
+TIMEOUT_EXIT_CODE = 124  # what timeout(1) returns
+NOT_RUN_EXIT_CODE = 127  # what a shell returns for a command that it cannot run
+VERIFY_POLL_SECONDS = 0.2  # how long a /stop typed during the verify command waits to be seen
+# What a user's git settings (an external diff, no prefixes, colors) would change in a patch.
+PATCH_OPTIONS = ("--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short")
+_TASK_NUMBER = r"#?[0-9]+(?:\.[0-9]+)*[a-z]?\b(?!%|\.[0-9])"
+_NEXT_TASK = r"[ \t]*(?:(?:,[ \t]*)?(?:(?:and|e)[ \t]+)?(?:and|or|then|to|through|until|plus|e|ou|depois|a|at[eé])\b|[,&+–-]|\.\.)[ \t]*"
+# "Task 2, 14 tests passed": the second number counts something. "Task 2/5" is the second of five.
+_COUNTED = (
+    r"[ \t]+(?:(?:new|more|other|unit|failing|mais|nov[oa]s)[ \t]+)*(?!(?:as|is|this|plus|os|d[ao]s|n[ao]s|mas|depois|antes|always)\b)"
+    r"(?:[a-z]\w*s|file|test|commit|arquivo|teste|passed|failed|skipped|added|changed)\b"
+)
+TASK_RE = re.compile(
+    rf"(?i)\b(?:(?:task|tarefa)\s+({_TASK_NUMBER}(?:{_NEXT_TASK}{_TASK_NUMBER}(?!{_COUNTED}))*)|"
+    rf"(?:tasks|tarefas)(:?)\s+({_TASK_NUMBER}(?:(?:{_NEXT_TASK}|/){_TASK_NUMBER})*))"
+)
+# A login is solved outside Overseer in a moment. Until then, each try costs a turn that fails at once.
+LOGIN_COOLDOWN_SECONDS = 60
+MAX_STEER_RESTARTS = 20  # of one turn; a person steers a few times, so this only ends a runaway caller
+# Commit id -> its parents, and who wrote it and when.
+History = Dict[str, Tuple[List[str], str]]
+
+
+class GitDidNotAnswer(Exception):
+    """Git failed at a question that decides what may be pushed. Its silence is not an answer: read as "nothing
+    waits for approval", it would let a rejected commit go up."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Command:
+    form: str
+    summary: str
+    where: str  # "prompt" (nothing is running), "run" (a turn or the loop is running) or "both"
+
+    @property
+    def usage(self) -> str:
+        """The form with the names of the providers, which may be registered after this module is imported.
+        An argument is allowed only when it shows one."""
+        return self.form.replace("<provider>", "|".join(ADAPTER_REGISTRY))
+
+
+# Every command there is. Both help texts come from here, and so does the answer to a line that starts
+# with `/` and cannot run where it was typed: such a line never goes to an agent.
+COMMANDS: Dict[str, Command] = {
+    command.usage.split()[0]: command
+    for command in (
+        Command("/continue [goal]", "start continuous autonomous loop", "prompt"),
+        Command("/steer <instruction>", "redirect the active turn now (short form: !<instruction>)", "run"),
+        Command("/pause", "pause after the current step", "run"),
+        Command("/resume", "cancel /pause", "run"),
+        Command("/stop", "stop the active turn and the loop now", "run"),
+        Command("/queue [clear]", "show or drop the prompts waiting for the next step", "both"),
+        Command("/quotas", "show 5h + weekly quotas and routing", "both"),
+        Command("/roles", "list specialist profiles", "prompt"),
+        Command("/role [name|auto]", "pin specialist role", "prompt"),
+        Command("/switch [<provider>|auto]", "pin preferred provider", "both"),
+        Command("/decisions", "list pending human decisions", "both"),
+        Command("/answer <id> <option> [note]", "record answer for a pending decision", "both"),
+        Command("/status", "show session state and cooldowns", "both"),
+        Command("/clear", "redraw header", "prompt"),
+        Command("/new", "clear session memory", "prompt"),
+        Command("/help", "list the commands", "both"),
+        Command("/exit", "exit Overseer", "prompt"),
+    )
+}
+
+
+def parse_command(line: str) -> Tuple[str, str]:
+    """Returns the name and the argument of a command line, or ("", "") when the line is a prompt."""
+    if line.lower() in ("exit", "quit"):
+        return "/exit", ""
+    if not line.startswith("/"):
+        return "", ""
+    name, *argument = line.split(maxsplit=1)
+    name = name.lower()
+    return "/exit" if name == "/quit" else name, "".join(argument)
+
+
+def _usages(*where: str) -> List[Command]:
+    return [command for command in COMMANDS.values() if command.where in where]
 
 
 @dataclasses.dataclass
@@ -45,19 +159,80 @@ class TurnOutcome:
     provider: str
     response_text: str
     status: str  # DONE | PAUSED | ERROR
-    switched_from: str = ""
+    switched_from: str = ""  # provider that hit a limit in this turn and was replaced
     pause_reason: str = ""
     control_signal: str = ""  # CONTINUE | DONE | PAUSE_FOR_USER
-    control_detail: str = ""
     recovery_patch: Optional[pathlib.Path] = None
+    # What a read-only role (review, explore) changed in the working tree: should always be empty.
+    read_only_writes: List[str] = dataclasses.field(default_factory=list)
+    steers: List[str] = dataclasses.field(default_factory=list)  # that changed the task of a finished turn
 
 
-def parse_control_signal(text: str) -> Tuple[str, str]:
-    matches = CONTROL_RE.findall(text)
-    if not matches:
-        return "", ""
-    signal, detail = matches[-1]
-    return signal.upper().strip(), detail.strip()
+def _in_code_block(lines: List[str]) -> bool:
+    """Whether a fenced code block is still open after these lines."""
+    fence = ""
+    for line in lines:
+        fence = next_fence(fence, line)
+    return bool(fence)
+
+
+def parse_review_verdict(text: str) -> str:
+    """Returns APPROVED, REJECTED or "" (no verdict).
+
+    Fails closed: a rejection line counts wherever it is, even with text after it, and an approval
+    counts only as the closing line of the reply, outside any quote or code block. Elsewhere it may be
+    a line the reviewer is only talking about.
+    """
+    if REJECTED_RE.search(text or ""):
+        return "REJECTED"
+    *body, closing = (text or "").rstrip().split("\n")
+    return "APPROVED" if APPROVED_RE.match(closing) and not _in_code_block(body) else ""
+
+
+def _name_paths(paths: List[str], limit: int = 5) -> str:
+    """A short, printable list of paths: file names may carry control or undecodable characters."""
+    shown = ", ".join("".join(c if c.isprintable() else "?" for c in path) for path in paths[:limit])
+    return f"{shown} (+{len(paths) - limit} more)" if len(paths) > limit else shown
+
+
+def _named_tasks(text: str) -> List[str]:
+    """The different task numbers a text names ("task 2", "tarefas 1 a 3"), in their order. Of a range, its ends;
+    and "…" when it speaks of several and only one number was understood."""
+    found: List[str] = []
+    for one, colon, several in TASK_RE.findall(text):
+        numbers = re.findall(_TASK_NUMBER, (one or several).lower())
+        if several and len(numbers) == 1:
+            numbers = [] if colon else [*numbers, "…"]  # "remaining tasks: 5" is how many they are
+        found += (number.lstrip("#") for number in numbers)
+    return list(dict.fromkeys(found))
+
+
+def _plan_rank(path: str) -> Tuple[bool, bool, str]:
+    """Of several markdown files, the highest is the likeliest to be the plan of the work."""
+    date = re.search(r"\d{4}-\d{2}-\d{2}", path)
+    return path.startswith(("docs/plans/", "docs/planos/")), path.lower().endswith(("plan.md", "plano.md")), date.group() if date else ""
+
+
+def _fill_placeholders(command: str, values: Dict[str, str]) -> str:
+    """Replaces each placeholder with its value, which the shell must read as plain text.
+
+    The values come from an agent's reply. Quoting alone is not enough when the command already has
+    quotes around the placeholder ('{plan}'): they would pair with the added ones and leave the value
+    outside, so the open quotes are closed before the value and opened again after it.
+    """
+    filled: List[str] = []
+    quote = ""  # the quote that is open at this point of the command
+    for part in re.split(r"(\{plan\}|\{task\}|\\[\\'\"]|['\"])", command):
+        if part in values:
+            quoted = shlex.quote(values[part])
+            part = quoted if quoted == values[part] else f"{quote}{quoted}{quote}"
+        elif quote == "'":
+            if part in ("'", "\\'"):  # a backslash escapes nothing inside single quotes
+                quote = ""
+        elif part in ("'", '"') and quote in ("", part):
+            quote = "" if quote else part
+        filled.append(part)
+    return "".join(filled)
 
 
 class Overseer:
@@ -76,8 +251,8 @@ class Overseer:
     ) -> None:
         self.config = config
         self.repo_root = config.repo_root
-        self.store = OverseerStore(self.repo_root)
-        self.session = SessionStore(self.repo_root)
+        self.store = OverseerStore(self.repo_root, on_set_aside=self._warn_set_aside)
+        self.session = SessionStore(self.repo_root, on_set_aside=self._warn_set_aside)
         self.decisions = DecisionStore(self.repo_root, decisions_dir=config.decisions_dir)
         self.out = out_stream or sys.stdout
         self.home_dir = home_dir
@@ -90,31 +265,924 @@ class Overseer:
         self._steer_queue: Deque[str] = collections.deque()
         self._immediate_steer: Deque[str] = collections.deque()
         self._cancel_event = threading.Event()
+        # True while an agent runs: only then is there something for /steer to redirect.
+        self._turn_active = False
         self._pause_requested = False
         self._stop_requested = False
+        # True when the last autonomous loop ended on a failed verify/review gate.
+        self.loop_failed = False
+        # Uncommitted paths with work of the user when the loop started; None outside a loop.
+        self._user_paths: Optional[Set[str]] = None
+        self._took_user_files = False  # a commit has some of them, which the user has to know before a push
+        self._destinations: Dict[str, List[str]] = {}  # push addresses of each remote when the loop started
+        self._start_remote = ("", "")  # the branch the loop started on, and its remote
+        self._start_refs: Optional[Set[str]] = None  # all branches there were then, of the remotes too
+        self._own_branches: Set[str] = set()  # that branch, and those the agents made and this loop published
+        self._warned_of_tracked_state = False
+        self._warned_agent_files = ""
         self._active_spinner: Optional[ThinkingSpinner] = None
         self._live_input: Optional[LiveTerminalInput] = None
         self._live_status = "idle"
+        self._quota_reader: Optional[threading.Thread] = None
 
-    def _git(self, *args: str) -> Tuple[int, str, str]:
-        proc = subprocess.run(
-            ["git", "-C", str(self.repo_root), *args],
-            capture_output=True,
-            text=True,
-            check=False,
+    def _git(self, *args: str, timeout: Optional[float] = None) -> Tuple[int, str, str]:
+        proc = self._git_bytes(*args, timeout=timeout)
+        # A diff or a hook may print bytes that are not UTF-8.
+        out, err = (raw.decode("utf-8", "replace").strip() for raw in (proc.stdout, proc.stderr))
+        return proc.returncode, out, err
+
+    def _git_bytes(
+        self, *args: str, stdin: Optional[bytes] = None, timeout: Optional[float] = None, index: Optional[pathlib.Path] = None
+    ) -> "subprocess.CompletedProcess[bytes]":
+        """Runs git with bytes in and out: file names and patches must keep their exact bytes.
+
+        It cannot wait for somebody at the keyboard: no credential prompt, no stdin, and no controlling
+        terminal (its own session), which is where ssh asks for passphrases and host keys. Past the
+        timeout, git and what it started are ended and the exit code is TIMEOUT_EXIT_CODE. When git cannot
+        be started it is NOT_RUN_EXIT_CODE: callers handle a git that failed, not an exception. `index` is
+        used in place of the repository's own.
+        """
+        limit = GIT_TIMEOUT_SECONDS if timeout is None else timeout
+        # Files instead of pipes: a process that a hook leaves in the background keeps a pipe open, and
+        # reading it to the end would wait for that process and not for git.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            command_line = ["git", "-C", str(self.repo_root), *args]
+            try:
+                proc = start_process(
+                    command_line,
+                    stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                    stdout=out,
+                    stderr=err,
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **({"GIT_INDEX_FILE": str(index)} if index else {})},
+                )
+            except (OSError, ValueError) as exc:  # no git in PATH, arguments too long, a NUL in one of them
+                message = f"git could not run: {exc}"
+                return subprocess.CompletedProcess(command_line, NOT_RUN_EXIT_CODE, b"", message.encode("utf-8", "replace"))
+            try:
+                proc.communicate(stdin, timeout=limit)
+            except subprocess.TimeoutExpired:
+                stop_process_tree(proc)
+                command = next((arg for arg in args if not arg.startswith("-")), "")
+                message = f"git {command} timed out after {limit:g} s and was ended"
+                return subprocess.CompletedProcess(proc.args, TIMEOUT_EXIT_CODE, b"", message.encode())
+            except BaseException:
+                stop_process_tree(proc)  # Ctrl-C does not reach a process in another session
+                raise
+            out.seek(0)
+            err.seek(0)
+            return subprocess.CompletedProcess(proc.args, proc.returncode, out.read(), err.read())
+
+    def _git_raw(self, *args: str) -> bytes:
+        return self._git_bytes(*args).stdout
+
+    def _git_on_paths(self, paths: Iterable[str], *args: str) -> "subprocess.CompletedProcess[bytes]":
+        """Runs a git command on exactly these paths: no globs, no pathspec magic, no argv limit."""
+        return self._git_bytes(
+            "--literal-pathspecs",
+            *args,
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            stdin=self._path_list(paths),
         )
-        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+    @staticmethod
+    def _path_list(paths: Iterable[str]) -> bytes:
+        return b"".join(os.fsencode(path) + b"\0" for path in paths)
 
     def head_sha(self) -> str:
         rc, out, _ = self._git("rev-parse", "HEAD")
         return out if rc == 0 else ""
 
     def git_status_short(self) -> str:
-        rc, out, _ = self._git("status", "--short")
+        # The short format, minus what the user's own `status.*` and color settings would change in it.
+        rc, out, _ = self._git("status", "--porcelain=v1", "--untracked-files=normal")
         return out if rc == 0 else ""
 
-    def is_working_tree_clean(self) -> bool:
-        return self.git_status_short() == ""
+    def _tree_status(self) -> Optional[Dict[str, str]]:
+        """Path -> two-letter status of everything uncommitted, or None when git cannot tell.
+
+        Every option a personal git configuration could change is given explicitly. Left out, because
+        an automatic commit must never carry them: Overseer's own files (its state, the user's
+        answers to decisions) and untracked nested repositories (worktrees, clones). `D?` is a file that
+        left the index and is on disk, not ignored: git lists it twice.
+        """
+        proc = self._git_bytes(
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+        )
+        if proc.returncode != 0:
+            return None
+        own = {STATE_DIR_NAME}
+        with contextlib.suppress(ValueError):
+            own.add(self.decisions.answers_path.relative_to(self.repo_root).as_posix())
+        status: Dict[str, str] = {}
+        for entry in os.fsdecode(proc.stdout).split("\0"):
+            code, path = entry[:2], entry[3:]
+            if not path or path.endswith("/") or path in own or path.startswith(f"{STATE_DIR_NAME}/"):
+                continue
+            status[path] = "D?" if path in status else code
+        return status
+
+    def _nested_repositories(self) -> Set[str]:
+        """The untracked directories that are git repositories of their own: git does not look into them."""
+        others = os.fsdecode(self._git_raw("ls-files", "--others", "--exclude-standard", "-z"))
+        return {path for path in others.split("\0") if path.endswith("/")}
+
+    def _changed_paths(self, base: str, tip: str) -> Optional[Set[str]]:
+        """Paths that differ between two commits ("" is the empty history), or None when git cannot tell."""
+        listing = ("diff-tree", "-r", "--name-only", "-z", "--no-renames", base) if base else ("ls-tree", "-r", "--name-only", "-z")
+        proc = self._git_bytes(*listing, tip)
+        return set(os.fsdecode(proc.stdout).split("\0")) - {""} if proc.returncode == 0 else None
+
+    def _path_signature(self, path: str) -> str:
+        """Identifies what is at `path` now, so that two snapshots tell whether a turn touched it."""
+        full = self.repo_root / path
+        try:
+            info = os.lstat(full)
+        except OSError:
+            return "D"
+        if stat.S_ISDIR(info.st_mode):  # a submodule: the commit it is at is all this repository records
+            return f"commit:{self._git('-C', path, 'rev-parse', 'HEAD')[1]}"
+        with contextlib.suppress(OSError):
+            if stat.S_ISLNK(info.st_mode):
+                return f"link:{os.readlink(full)}"
+            if stat.S_ISREG(info.st_mode) and info.st_size <= HASH_LIMIT_BYTES:
+                return f"{info.st_mode & 0o111:o}:{hashlib.sha256(full.read_bytes()).hexdigest()}"
+        return f"{info.st_mode:o}:{info.st_size}:{info.st_mtime_ns}"
+
+    def _signatures(self, status: Dict[str, str]) -> Dict[str, str]:
+        signatures = {path: self._path_signature(path) for path in status}
+        for path, code in status.items():
+            if code[0] == "D" and signatures[path] != "D":
+                signatures[path] = f"untracked:{signatures[path]}"  # the file is the same: only the index changed
+        return signatures
+
+    def _tree_snapshot(self) -> Optional[Dict[str, str]]:
+        status = self._tree_status()
+        return None if status is None else self._signatures(status)
+
+    def _user_edits(self, tree: Dict[str, str], head: str = "") -> Set[str]:
+        """Which paths of a snapshot, taken at the commit `head`, have something that no agent left there: only
+        the user changed them, or somebody did after the agents. Older versions recorded no signature: no telling."""
+        agents, left = self._dirty_agent_paths(tree, head), self.store.get_agent_signatures()
+        return {path for path, signature in tree.items() if path not in agents or left.get(path, signature) != signature}
+
+    def _dirty_agent_paths(self, status: Optional[Iterable[str]] = None, head: str = "") -> List[str]:
+        """Paths the agents changed that are still uncommitted: what the next automatic commit takes.
+
+        A path that somebody committed since it was recorded is no longer the agents': if it is dirty
+        again, that is newer work of the user. When git cannot tell what is uncommitted, all of them are
+        returned: taking them for clean would end a step as if it had changed nothing.
+        """
+        recorded, recorded_head = self.store.get_agent_paths()
+        if not recorded:
+            return []
+        if status is None:
+            status = self._tree_status()
+            if status is None:
+                return sorted(recorded)
+        dirty = set(status)
+        head = head or self.head_sha()
+        if recorded_head and head and head != recorded_head:
+            dirty.difference_update(self._changed_paths(recorded_head, head) or ())
+        return sorted(dirty.intersection(recorded))
+
+    def _restore_own_files(self, decisions: Snapshot, *, color: bool) -> None:
+        """Undoes what a turn did to Overseer's own files, usually by cleaning the repository
+        (`git clean -fdx`). `decisions` is what the user's questions and answers were before it."""
+        # The lock tells that all of the directory went: nothing else deletes it during a turn.
+        wiped = not self.store.lock_path.exists()
+        damaged = self.store.restore_gate()
+        self.session.restore()
+        notices = self.decisions.restore(decisions, wiped=wiped)
+        self._ensure_state_dir_ignored()
+        if wiped or damaged:
+            self._emit(format_notice(f"Overseer's own records in {STATE_DIR_NAME}/ were deleted or changed during the turn: put back as they were.", kind="warn", color=color))
+        for notice in notices:
+            self._emit(format_notice(plain_line(notice), kind="warn", color=color))
+
+    def _new_turn(self, authors: Iterable[str], *, tree: Optional[Dict[str, str]] = None, writes: bool = True) -> Dict[str, Any]:
+        """What tells later what a turn, or a commit of Overseer's own, changed. It is saved as the open turn
+        before that starts: when Overseer does not live to record the results, the next run does."""
+        turn = {"head": self.head_sha(), "branches": self._branch_heads(), "tree": tree, "authors": sorted(set(authors)), "writes": writes}
+        if turn["head"] and turn["branches"] is None and self._user_paths is not None:  # in a loop, which can stop here
+            raise GitDidNotAnswer("git does not list the branches")
+        still_open = self.store.get_open_turn()
+        if still_open:  # git did not tell what that one changed: the question stays where it began
+            turn.update({key: still_open[key] for key in ("head", "branches", "tree") if still_open[key] is not None})
+            turn["authors"] = sorted({*turn["authors"], *still_open["authors"]})
+        return turn
+
+    def _track_turn(self, turn: Dict[str, Any]) -> List[str]:
+        """Compares the tree, HEAD and the branches with what they were before a turn, and closes it.
+
+        What a role with write access changed joins the persisted agents' paths. What a read-only role
+        changed is only returned: nobody asked for it, so it must not travel in someone else's commit.
+        Commits made during the turn, whatever the role, wait for approval. Its authors are the provider and
+        those of what was uncommitted before it: the provider may have committed their work too.
+        """
+        head_before, before, authors, writes = turn["head"], turn["tree"], turn["authors"], turn["writes"]
+        edits = self._user_edits(before, head_before) if before else set()
+        known = set(self.store.get_agent_commits())
+        after = self._tree_snapshot()
+        try:
+            head = self._hold_new_commits(head_before, authors, turn["branches"])
+            told = bool(head) or not head_before or self._git("rev-parse", "--verify", "--quiet", "HEAD")[0] == 1  # no commit yet
+        except GitDidNotAnswer:
+            head, told = self.head_sha(), False
+        self._check_taken(edits, set(self.store.get_agent_commits()) - known, head_before, authors)
+        strayed: List[str] = []
+        if before is not None and after is not None:
+            touched = sorted(p for p in {*before, *after} if before.get(p) != after.get(p))
+            if writes:
+                left = self.store.get_agent_signatures()
+                # With edits of the user in it, a file keeps a signature that is not what is there now.
+                left.update({p: before[p] if p in edits else after[p] for p in touched if p in after})
+                self.store.set_agent_paths({*self._dirty_agent_paths(after), *(p for p in touched if p in after)}, head, left)
+            if touched if writes else set(touched).intersection(self._dirty_agent_paths(after)):
+                self.store.set_unapproved_authors(authors)
+            if not writes:
+                strayed = ["HEAD", *touched] if head != head_before else touched
+        elif before is not after and not writes:
+            strayed = ["(git status failed)"]  # a git that stopped answering proves nothing
+        if told and (after is not None or before is None):
+            self.store.set_open_turn(None)  # otherwise git did not tell, and the next turn asks again
+        return strayed
+
+    def _check_taken(self, edits: Set[str], commits: Set[str], head_before: str, authors: List[str]) -> None:
+        """Whether an agent committed what the user had left uncommitted, as `git add -A` does."""
+        if self._user_paths is not None:
+            edits = edits & self._user_paths  # in a loop, the verify command leaves files too
+        if not edits or not commits:
+            return
+        # What a commit changes, but not to what was committed before the turn: an amend or a merge has that again.
+        for parent in ("", head_before) if head_before else ("",):
+            listing = self._git_bytes(
+                "diff-tree", "--stdin", "-r", "-m", "--root", "--no-commit-id", "--name-only", "--no-renames", "-z",
+                stdin="".join(f"{sha} {parent}\n" for sha in commits).encode(),
+            )
+            if listing.returncode == 0:
+                edits = edits.intersection(os.fsdecode(listing.stdout).split("\0"))
+        self._tell_taken(", ".join(authors), edits)
+
+    def _tell_taken(self, who: str, paths: Iterable[str]) -> None:
+        taken = sorted(paths)
+        if taken:
+            self._took_user_files = True
+            self._emit(format_notice(f"a commit of {who} has files that you had not committed: {_name_paths(taken)}. They are not pushed now. Take them out of the commit if they must stay yours: the next loop goes on with them in it.", kind="warn", color=supports_color(self.out)))
+
+    def _git_is_silent(self, *, color: bool) -> bool:
+        """Whether git does not tell any more what a turn changed. The loop has to fail then: "nothing
+        changed" would end it as if the goal had been reached."""
+        if not self.store.get_open_turn() and self._tree_status() is not None:
+            return False
+        self.loop_failed = True
+        detail = plain_line(self._git("status")[2]) or "it did not say why"
+        self._emit(format_notice(f"git did not answer after the last turn ({detail}), so what it changed is not known: not approved — pausing for user. Repair the repository and run the loop again, which takes up what the turn left.", kind="error", color=color))
+        return True
+
+    def _finish_open_turn(self, *, color: bool) -> None:
+        """Records the results of a turn, or a commit, that nobody could record when it ended: Overseer was
+        killed, or git did not answer."""
+        turn = self.store.get_open_turn()
+        if not turn:
+            return
+        known = self._dirty_agent_paths()
+        self._track_turn(turn)
+        claimed = [path for path in self._dirty_agent_paths() if path not in known]
+        if claimed:
+            self._emit(format_notice(f"a turn of {', '.join(turn['authors'])} ended without a record of what it changed (Overseer was killed, or git did not answer). What changed since it began counts as the agent's, your own edits included: {_name_paths(claimed)}.", kind="warn", color=color))
+
+    # ----- What waits for approval. A push sends the whole branch, so the gate has to know of every commit
+    # in its history that no gate approved, whichever branch or run it comes from.
+
+    def _head_ref(self) -> str:
+        """Full name of the checked-out branch, or DETACHED."""
+        # Not `--short`: with a tag of the same name it answers `heads/<branch>`, which as a push target
+        # is another branch.
+        rc, out, _ = self._git("symbolic-ref", "--quiet", "HEAD")
+        return out if rc == 0 and out else DETACHED
+
+    def _branch_heads(self) -> Optional[Dict[str, str]]:
+        """The commit of each branch, local or seen on a remote, or "" for one that another worktree has
+        checked out: what moves that one is somebody else's work. None when git cannot tell."""
+        here = self._head_ref()
+        heads: Dict[str, str] = {}
+        rc, listing, _ = self._git("for-each-ref", "--format=%(refname) %(objectname) %(worktreepath)", BRANCH_PREFIX, REMOTE_PREFIX)
+        if rc != 0:
+            return None
+        for line in listing.splitlines():
+            ref, _, rest = line.partition(" ")
+            sha, _, worktree = rest.partition(" ")
+            heads[ref] = "" if worktree and ref != here else sha
+        return heads
+
+    def _known_branch_heads(self) -> Dict[str, str]:
+        heads = self._branch_heads()
+        if heads is None:
+            raise GitDidNotAnswer("git does not list the branches")
+        return heads
+
+    def _checked_out(self) -> Tuple[str, str]:
+        """The branch, or DETACHED, and the commit there, or "" before the first one."""
+        rc, ref, why = self._git("symbolic-ref", "--quiet", "HEAD")
+        if rc not in (0, 1):
+            raise GitDidNotAnswer(plain_line(why) or "git does not name the branch")
+        head = self.head_sha()
+        if not head and self._git("rev-parse", "--verify", "--quiet", "HEAD")[0] != 1:
+            raise GitDidNotAnswer(plain_line(self._git("rev-parse", "HEAD")[2]) or "git does not name the last commit")
+        return ref or DETACHED, head
+
+    def _is_ancestor(self, base: str, tip: str) -> bool:
+        """Whether `tip` was built on `base` ("" is the empty history before the first commit)."""
+        # 1 is a no and 128 an unknown commit; a git that did not answer must not count as either.
+        return not base or self._git("merge-base", "--is-ancestor", base, tip)[0] not in (1, 128)
+
+    def _is_settled(self, sha: str, tip: str) -> bool:
+        """The same question about something that takes commits out of a review: only a clear yes counts."""
+        return bool(sha) and self._git("merge-base", "--is-ancestor", sha, tip)[0] == 0
+
+    def _common_base(self, *commits: str) -> str:
+        """Best commit that all of these were built on; "", the empty history, when there is none or git cannot tell."""
+        rc, out, _ = self._git("merge-base", "--octopus", *commits) if all(commits) else (1, "", "")
+        return out if rc == 0 else ""
+
+    def _after_published(self, base: str, tip: str, published: List[str]) -> str:
+        """Where the history of `tip` leaves these published commits, when that is later than `base`; otherwise `base`."""
+        rc, later, _ = self._git("merge-base", tip, *published) if published else (1, "", "")
+        return later if rc == 0 and (not base or self._is_settled(base, later)) else base
+
+    def _list_commits(self, commits: Iterable[str], *args: str) -> List[str]:
+        """`git rev-list` from these commits. Those that no longer exist are skipped."""
+        lines = "".join(f"{sha}\n" for sha in commits)
+        if not lines:
+            return []
+        proc = self._git_bytes("rev-list", "--ignore-missing", "--stdin", *args, stdin=lines.encode())
+        if proc.returncode != 0:
+            raise GitDidNotAnswer(plain_line(proc.stderr.decode("utf-8", "replace")) or f"git rev-list ended with exit code {proc.returncode}")
+        return proc.stdout.decode("utf-8", "replace").splitlines()
+
+    def _rev_list(self, commits: Iterable[str], *args: str) -> Optional[List[str]]:
+        """The same, or None when git failed, where that has an answer of its own."""
+        try:
+            return self._list_commits(commits, *args)
+        except GitDidNotAnswer:
+            return None
+
+    def _history(self, commits: Iterable[str], *args: str) -> History:
+        """The same commits, each with its parents and with who wrote it and when."""
+        listing = self._list_commits(commits, *args, "--format=%H%x00%P%x00%an%x00%ae%x00%aI")
+        rows = (line.split("\0", 2) for line in listing if "\0" in line)
+        return {sha: (parents.split(), written) for sha, parents, written in rows}
+
+    def _rewritten(self, commits: Iterable[str], history: History) -> Dict[str, Set[str]]:
+        """What this history has of these commits, as they are or rewritten: an amend, a rebase and a cherry-pick
+        give a commit another id, and keep who wrote it and when. Each with those that it may come from."""
+        origins: Dict[str, Set[str]] = {}
+        for sha, (_parents, written) in self._history(commits, "--no-walk").items():
+            origins.setdefault(written, set()).add(sha)
+        return {sha: origins[written] for sha, (_parents, written) in history.items() if written in origins}
+
+    def _before(self, commits: Set[str], history: History) -> str:
+        """Best commit that all of these, taken from this history, were built on."""
+        return self._common_base(*{parent for sha in commits for parent in history[sha][0] or [""]}.difference(commits))
+
+    def _outside(self, commits: Iterable[str], tip: str) -> Set[str]:
+        """Which of these commits are not in the history of `tip`."""
+        asked = set(commits)
+        outside = asked.intersection(self._list_commits(asked, "--not", tip))
+        return asked - (asked - outside).intersection(self._list_commits(asked - outside, "--no-walk"))
+
+    def _in_other_branches(self, commits: Iterable[str], sha: str) -> Set[str]:
+        """Which of these commits are in a local branch that does not have `sha`; all when git cannot tell."""
+        asked = set(commits)
+        rc, heads, _ = self._git("for-each-ref", f"--no-contains={sha}", "--format=^%(objectname)", "refs/heads") if asked else (0, "", "")
+        if rc == 0 and not heads:
+            return set()
+        beyond = self._rev_list([*asked, *heads.split()]) if rc == 0 else None
+        return asked if beyond is None else asked.difference(beyond)
+
+    def _rewritten_elsewhere(self, commits: Set[str], sha: str) -> Set[str]:
+        """Which of these commits a local branch without `sha` has in a rewritten form."""
+        rc, heads, _ = self._git("for-each-ref", f"--no-contains={sha}", "--format=%(objectname)", "refs/heads") if commits else (0, "", "")
+        if rc != 0:
+            return commits
+        return set().union(*self._rewritten(commits, self._history(heads.split(), "--not", sha)).values())
+
+    def _hold_new_commits(self, head_before: str, authors: Iterable[str], branches: Optional[Dict[str, str]] = None) -> str:
+        """Records that what was committed since `head_before` has no approval yet, and returns HEAD.
+
+        With `branches`, their heads at that time, also what was committed on another branch meanwhile: a
+        turn may work on one and come back.
+        """
+        head, here = self.head_sha(), self._head_ref()
+        moved = {here: (head_before, head)} if head and head != head_before else {}
+        now: Dict[str, str] = {} if branches is None else self._known_branch_heads()
+        for ref, tip in now.items():
+            start = (branches or {}).get(ref, head_before or tip)
+            if ref.startswith(BRANCH_PREFIX) and ref != here and start and tip and start != tip:
+                moved[ref] = (start, tip)
+        if not moved:
+            return head
+        known = [f"^{sha}" for sha in {head_before, *(branches or {}).values()} if sha]
+        known += [f"^{ref}" for ref, sha in now.items() if not sha]
+        records = self.store.get_pending_reviews()
+        waiting = {sha for record in records for sha in record["commits"]}
+        made: Set[str] = set()
+        for ref, (start, tip) in moved.items():
+            new = self._list_commits([tip, *known], "--not", "--remotes")
+            made.update(new)
+            if ref != here and not new:
+                continue  # a new name, or another place, for commits that were there before
+            # Not simply `start`: an amend, a rebase or a checkout leaves it out of the new history.
+            base = self._common_base(start, tip)
+            if branches and ref not in branches:
+                # What was on a remote before the turn is no news in a branch that did not exist then. In one that
+                # did, it is: an agent may have published it itself, with no review, and merge it only now.
+                base = self._after_published(base, tip, [sha for name, sha in branches.items() if name.startswith(REMOTE_PREFIX)])
+            if base == tip:
+                continue  # it only went back, or adds nothing to what was published
+            commits = self._history([tip, *([f"^{base}"] if base else [])])
+            # Who wrote a commit that waits has a part in what was made of it.
+            wrote = {*authors, *self._authors_of(self._rewritten(waiting, commits), records)}
+            for record in records:
+                if record["ref"] == ref and self._is_ancestor(record["base"], tip):
+                    # The older base stays: moving it forward would let its commits go along unseen.
+                    record["commits"] = sorted({*record["commits"], *commits})
+                    record["authors"] = sorted({*record["authors"], *wrote})
+                    break
+            else:
+                records.append({"ref": ref, "base": base, "commits": sorted(commits), "authors": sorted(wrote)})
+        self.store.set_pending_reviews(records)
+        self.store.set_agent_commits({*self.store.get_agent_commits(), *made})
+        return head
+
+    @staticmethod
+    def _authors_of(rewritten: Dict[str, Set[str]], records: List[Dict[str, Any]]) -> Set[str]:
+        old = {sha for shas in rewritten.values() for sha in shas}
+        return {name for record in records if old.intersection(record["commits"]) for name in record["authors"]}
+
+    def _pending_records(self, tip: str, here: str) -> List[Dict[str, Any]]:
+        """The records with something in the history of `tip`, checked out as `here`: those of that branch,
+        those of others whose commits came along (a branch made on top, a merge, a reset), and one more for
+        what somebody rewrote before it came."""
+        records = self.store.get_pending_reviews()
+        if not records:
+            return []
+        if not tip:
+            self._checked_out()  # there may be a commit, and git did not tell
+            return []
+        remote, tracking = self._push_tracking(here)
+        settled = [sha for sha in set(self.store.get_approved_heads().values()) if self._is_settled(sha, tip)]
+        # Of what another branch of the remote has, only the default one is out: a pull request waits for people.
+        default = f"{REMOTE_PREFIX}{remote}/HEAD"
+        if remote and self._git("rev-parse", "--verify", "--quiet", f"{default}^{{commit}}")[0] == 0:
+            settled.append(default)
+        # By the base, not by the commits: the user may have amended or rebased them.
+        own = [record for record in records if record["ref"] == here and self._is_ancestor(record["base"], tip)]
+        carried = {sha for record in records if record not in own for sha in record["commits"]}
+        carried -= self._outside(carried, tip)
+        for sha in settled:
+            carried = self._outside(carried, sha)
+        found = [record for record in records if record in own or carried.intersection(record["commits"])]
+
+        start = self._common_base(*{record["base"] for record in records})
+        history = self._history([tip, *(f"^{known}" for known in (start, tracking, *settled) if known)])
+        rewritten = self._rewritten({sha for record in records if not record.get("exact") for sha in record["commits"]}, history)
+        if rewritten:
+            found.append({"ref": here, "base": self._before(set(rewritten), history), "commits": sorted(rewritten), "authors": sorted(self._authors_of(rewritten, records))})
+        return found
+
+    def _unknown_history(self, tip: str, ref: str) -> Tuple[bool, str]:
+        """Whether the history of `tip` has commits that a lost record leaves in doubt, and the ref of the
+        push destination of the branch `ref`, which is all there is to compare with ("" without one)."""
+        heads = self.store.get_unknown_heads()
+        if not heads or not tip:
+            return False, ""
+        remote, tracking = self._push_tracking(ref)
+        # A new branch has no destination yet: what matters there is what is nowhere on the remote.
+        known = [tracking] if tracking else [f"--remotes={remote}" if remote else "--remotes"]
+        approved = self.store.get_approved_heads().get(ref, "")
+        if self._is_settled(approved, tip):
+            known.append(approved)
+        doubtful = self._rev_list(set(heads.values()), "--count", "--not", *known)
+        elsewhere = self._rev_list(set(heads.values()), "--count", "--not", *known, tip)
+        return doubtful is None or doubtful != elsewhere, tracking
+
+    def _pending_review_base(self, tip: str) -> Optional[str]:
+        """Where what waits for approval in the history of `tip` starts, or None when nothing does."""
+        if not (self.store.get_pending_reviews() or self.store.get_unknown_heads()):
+            return None
+        here = self._head_ref()
+        bases = [record["base"] for record in self._pending_records(tip, here)]
+        unknown, tracking = self._unknown_history(tip, here)
+        if unknown and tracking:
+            bases.append(tracking)
+        if not bases:
+            return None
+        start = tip
+        for base in bases:
+            start = self._common_base(start, base)
+        approved = self.store.get_approved_heads().get(here, "")
+        if self._is_settled(approved, tip) and (not start or self._is_settled(start, approved)):
+            return approved
+        return start
+
+    def _unapproved_commits(self, tip: str) -> str:
+        """Everything up to `tip` that no gate approved, as a revision range, or "" when there is nothing."""
+        base = self._pending_review_base(tip)
+        if base is None or base == tip:
+            return ""
+        return f"{base}..{tip}" if base else tip
+
+    def _uncommitted_authors(self, status: Optional[Iterable[str]] = None) -> List[str]:
+        return self.store.get_unapproved_authors() if self._dirty_agent_paths(status) else []
+
+    def _unapproved_authors(self) -> List[str]:
+        """Who wrote what still waits for approval, committed or not, or [] when nothing does.
+
+        Not only the provider of the last turn: a fix, a failover or a later step may come from another
+        one, and the work of the first is still in what the review releases.
+        """
+        head = self.head_sha()
+        committed = self._pending_records(head, self._head_ref()) if self._unapproved_commits(head) else []
+        return sorted({*self._uncommitted_authors(), *(name for record in committed for name in record["authors"])})
+
+    def _approve(self, sha: str, ref: str, *, released: bool = False) -> None:
+        """Nothing in the history of `sha` waits any more on the branch `ref`.
+
+        Other branches keep what waits there, even the same commits: here they may be fine only because of
+        the fix on top of them. `released` is for commits that the user let through with the gates off, or
+        published: then it makes no difference what they could be compared with.
+        """
+        head, old = self.head_sha(), self.store.get_pending_reviews()
+        # Of the branch, and those that are on none any more: what was made of them may be approved here.
+        asked = {commit for record in old if record["ref"] in ("", ref) for commit in record["commits"]}
+        start = self._common_base(*{record["base"] for record in old if record["ref"] in ("", ref)}) if asked else ""
+        here = self._rewritten(asked, self._history([sha, *([f"^{start}"] if start else [])])) if asked else {}
+        settled = {commit for commits in here.values() for commit in commits}
+        # A branch made before the approval may have the rejected commits without their fix, or as they were
+        # before an amend. There only the commits themselves tell.
+        settled -= self._in_other_branches(settled - {sha}, sha) | self._rewritten_elsewhere(settled - {sha}, sha)
+        records = []
+        for record in old:
+            commits = set(record["commits"])
+            if record["ref"] == ref and self._is_ancestor(record["base"], sha):
+                left = self._outside(commits, sha)
+                ahead = left - self._outside(left, head)
+                if ahead:  # it goes on waiting
+                    records.append({**record, "base": sha, "commits": sorted(ahead)})
+                record, commits = {**record, "ref": ""}, commits - ahead
+            if not record["ref"]:
+                rewritten = (commits & settled).difference(here)
+                if rewritten:  # what was made of them is approved, and they may come back as they were
+                    records.append({**record, "commits": sorted(rewritten), "exact": True})
+                commits -= settled
+            if commits:
+                records.append({**record, "commits": sorted(commits)})
+        self.store.set_pending_reviews(records)
+
+        unknown, tracking = self._unknown_history(sha, ref)
+        if unknown and not tracking and not released:
+            return
+        heads = self.store.get_unknown_heads()
+        if ref in heads and self._is_settled(heads[ref], sha):
+            # Kept for a branch that was made on top of it since: that one is in doubt too.
+            doubtful = self._rev_list([heads[ref]], "--not", "--remotes")
+            if doubtful is not None and not self._in_other_branches(doubtful, sha):
+                del heads[ref]
+                self.store.set_unknown_heads(heads)
+        waiting = {commit for record in records for commit in record["commits"]}
+        approved = self.store.get_approved_heads()
+        if ref in approved and self._is_settled(sha, approved[ref]) and self._is_settled(approved[ref], head):
+            return  # what the user published by hand is behind what was approved already
+        if unknown or waiting or (heads and ref in approved):
+            approved[ref] = sha
+        else:
+            approved.pop(ref, None)
+        self.store.set_approved_heads(approved)
+
+    def _follow_rewrites(self) -> None:
+        """An amend or a rebase gives what waits new ids, and may leave its base out of the history. What the
+        branch has now in the place of those commits goes on waiting, also when it was made anew."""
+        records = self.store.get_pending_reviews()
+        if not records:
+            return
+        here, head = self._checked_out()
+        tips = {**self._known_branch_heads(), here: head}
+        followed: List[Dict[str, Any]] = []
+        for record in records:
+            now = self._in_their_place(record, tips.get(record["ref"], ""))
+            if now is None:
+                followed.append(record)
+                continue
+            # Another branch may still have the old ones.
+            followed.append({**record, "ref": "", "commits": sorted(set(record["commits"]).difference(now["commits"]))})
+            if now["commits"]:
+                followed.append(now)
+        self.store.set_pending_reviews(followed)
+
+    def _in_their_place(self, record: Dict[str, Any], tip: str) -> Optional[Dict[str, Any]]:
+        """The record with what its branch, now at `tip`, has instead of the commits that are gone from there, or
+        None when none is, or nothing took their place."""
+        gone = self._outside(record["commits"], tip) if tip else set()
+        if not gone:
+            return None
+        stay = set(record["commits"]) - gone
+        base = self._common_base(record["base"], tip)
+        since = [tip, *([f"^{base}"] if base else [])]
+        history = self._history(since)
+        rewritten = self._rewritten(gone, history)
+        remote, tracking = self._push_tracking(record["ref"])
+        waiting = self._outside(rewritten, tracking) if tracking else set(rewritten)
+        unseen = gone.difference(*rewritten.values())
+        if not unseen and not waiting:  # the user published them
+            return {**record, "commits": sorted(stay)}
+        waiting.update(self._list_commits(since, "--not", f"--remotes={remote}" if remote else "--remotes"))
+        if not waiting:
+            return None
+        waiting |= stay
+        # When all were recognised, what others published before them has no part in it.
+        return {**record, "base": base if unseen else self._before(waiting.intersection(history), history), "commits": sorted(waiting)}
+
+    def _review_target(self, tip: str) -> str:
+        """What the reviewer has to judge: all that an approval lets through, not only the last commit."""
+        parts: List[str] = []
+        commits = self._unapproved_commits(tip)
+        if commits:
+            look = f"`git log {commits}`, `git diff {commits}`" if ".." in commits else f"`git log -p {commits}`"
+            parts.append(f"the commits `{commits}` ({look})")
+        if self._dirty_agent_paths():
+            parts.append("the uncommitted changes in the working tree (`git status`, `git diff`)")
+        return " and ".join(parts) or f"commit `{tip}`"
+
+    def _settle_lost_records(self) -> None:
+        """Gives a branch to what has none: the single base an older version kept for the repository, and
+        the doubt that a lost state file leaves."""
+        old_base, unknown = self.store.get_old_pending_base(), self.store.review_is_unknown()
+        if old_base is None and not unknown:
+            return
+        here, head = self._checked_out()
+        rc, listing, why = self._git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+        if rc != 0:
+            raise GitDidNotAnswer(plain_line(why) or "git does not list the branches")
+        heads = {ref: sha for ref, _, sha in (line.partition(" ") for line in listing.splitlines())}
+        if head:
+            heads[here] = head
+        doubtful: Set[str] = set()
+        if old_base is not None:
+            # On which branch it was rejected is not known: on any that was built on the same commit.
+            records = self.store.get_pending_reviews()
+            for ref, sha in heads.items():
+                commits = self._list_commits([sha, *([f"^{old_base}"] if old_base else [])])
+                if commits and self._is_ancestor(old_base, sha):
+                    records.append({"ref": ref, "base": old_base, "commits": sorted(commits), "authors": self.store.get_unapproved_authors()})
+                    doubtful.update(commits)
+            self.store.set_pending_reviews(records)
+            self.store.drop_old_pending_base()
+        if unknown:
+            self.store.set_unknown_heads(heads)
+            doubtful.update(self._list_commits(set(heads.values()), "--not", "--remotes"))
+        if self._git("for-each-ref", "--count=1", "refs/remotes")[1]:
+            # Any of these may be an agent's. Without a remote there is no push that would ask.
+            self.store.set_agent_commits({*self.store.get_agent_commits(), *doubtful})
+
+    def _resume_pending_review(self, *, gated: bool, color: bool) -> None:
+        """At the start of a loop: which commits of earlier turns still wait for an approval."""
+        self._settle_lost_records()
+        self._follow_rewrites()
+        if self.store.get_pending_reviews() or self.store.get_unknown_heads():
+            here, head = self._checked_out()
+        else:  # nothing to lose, and without gates the loop also runs where there is no repository
+            here, head = self._head_ref(), self.head_sha()
+        tracking = self._push_tracking(here)[1]
+        if tracking:
+            # What the user pushed by hand is out: rejecting it again would only block every later step.
+            published = self._common_base(head, tracking)
+            if published and (self.store.get_pending_reviews() or self.store.get_unknown_heads()):
+                self._approve(published, here, released=True)
+            made = self.store.get_agent_commits()
+            beyond = self._rev_list(made, "--not", tracking)
+            if beyond is not None:
+                self.store.set_agent_commits(set(made).intersection(beyond))
+        unknown = self._unknown_history(head, here)[0]
+        if not gated:
+            if unknown:
+                self._approve(head, here, released=True)  # what the refusal of a push tells the user to do
+            return
+        records = self.store.get_pending_reviews()
+        waiting = self._pending_records(head, here)
+        lost = [record for record in records if record["ref"] == here and record not in waiting]
+        if lost:
+            for record in lost:
+                record["ref"] = ""  # still known by its commits, if they come back
+            self.store.set_pending_reviews(records)
+            self._emit(format_notice("the commits left without approval by an earlier run are not in the history of this branch (rewritten, or on another branch): they are not reviewed here.", kind="warn", color=color))
+        commits = self._unapproved_commits(head)
+        if commits:
+            base = commits.partition("..")[0] if ".." in commits else ""
+            count = self._git("rev-list", "--count", commits)[1]
+            self._emit(format_notice(f"{count} local commit(s) since {base[:7] or 'the first one'} have no approval yet: the next verify/review covers them too.", kind="info", color=color))
+            if unknown:
+                self._emit(format_notice("the record of who wrote them was lost too: the provider that reviews them may be one of the authors.", kind="warn", color=color))
+        doubt = self._nothing_to_compare_with(head, here) if self.config.auto_push else ""
+        if doubt:
+            self._emit(format_notice(f"the next push will be refused: {doubt}.", kind="warn", color=color))
+
+    # ----- The push.
+
+    def current_branch(self) -> str:
+        """Short name of the checked-out branch, or "" on a detached HEAD."""
+        ref = self._head_ref()
+        return ref[len(BRANCH_PREFIX) :] if ref.startswith(BRANCH_PREFIX) else ""
+
+    def _push_remote(self, branch: str) -> str:
+        """Where the user's git configuration sends this branch (`branch.<name>.pushRemote`,
+        `remote.pushDefault`, `branch.<name>.remote`), else `origin`; "" when there is no `origin`."""
+        _, name, _ = self._git("for-each-ref", "--format=%(push:remotename)", f"{BRANCH_PREFIX}{branch}")
+        # "." is this repository: the branch follows another local one, and pushing there publishes nothing.
+        if name and name != ".":
+            return name
+        return "origin" if "origin" in self._git("remote")[1].splitlines() else ""
+
+    def _push_tracking(self, ref: str) -> Tuple[str, str]:
+        """The remote a branch is pushed to, and the local ref that says where its destination was when it
+        was last seen; "" for what does not exist."""
+        if not ref.startswith(BRANCH_PREFIX):
+            return "", ""
+        branch = ref[len(BRANCH_PREFIX) :]
+        remote = self._push_remote(branch)
+        tracking = f"refs/remotes/{remote}/{branch}"
+        known = remote and self._git("rev-parse", "--verify", "--quiet", f"{tracking}^{{commit}}")[0] == 0
+        return remote, tracking if known else ""
+
+    def _nothing_to_compare_with(self, sha: str, ref: str) -> str:
+        """Why the commits up to `sha` cannot be pushed after the record of what was approved was lost, and
+        what to do about it, or ""."""
+        unknown, tracking = self._unknown_history(sha, ref)
+        remote = self._push_tracking(ref)[0] if unknown else ""
+        if tracking or not remote:
+            return ""  # without a remote, or a branch, there is no push to begin with
+        branch = ref[len(BRANCH_PREFIX) :]
+        return (
+            f"the record of which commits were approved was lost, and there is no {remote}/{branch} to tell which ones are new. "
+            f"If the branch is on the remote, run `git fetch {remote}`. If not, look at `git log` and publish it yourself once "
+            f"(`git push -u {remote} {branch}`), or accept what is there with one run without gates (--no-verify --no-review)"
+        )
+
+    def _push_urls(self, remote: str) -> List[str]:
+        rc, urls, _ = self._git("remote", "get-url", "--push", "--all", remote)
+        return urls.splitlines() if rc == 0 else [remote]  # git also takes an address where a name goes
+
+    def _remember_destinations(self) -> None:
+        """Where pushes go is the user's choice, made before the agents of this loop could change it."""
+        ref, branch = self._head_ref(), self.current_branch()
+        current = self._push_remote(branch) if branch else ""
+        names = {*self._git("remote")[1].splitlines(), *([current] if current else [])}
+        self._destinations = {name: self._push_urls(name) for name in names}
+        self._start_remote = (ref, current)
+        rc, listing, _ = self._git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+        self._start_refs = set(listing.splitlines()) if rc == 0 else None
+        self._own_branches = {ref}
+
+    def _destination_problem(self, ref: str, remote: str) -> str:
+        start_ref, start_remote = self._start_remote
+        if ref == start_ref and start_remote and remote != start_remote:
+            changed = f"the branch now goes to `{remote}` instead of `{start_remote}`"
+        elif self._destinations.get(remote) != self._push_urls(remote):
+            changed = f"the address of `{remote}` changed"
+        elif ref not in self._own_branches:
+            return self._other_branch_problem(ref, remote)
+        else:
+            return ""
+        return f"{changed} after the loop started. If that is what you want, run the loop again"
+
+    def _other_branch_problem(self, ref: str, remote: str) -> str:
+        """Why the branch that an agent switched to must not get the push, or "" for one that is new."""
+        branch, start = ref[len(BRANCH_PREFIX) :], self._start_remote[0]
+        if self._start_refs is None or not {ref, f"refs/remotes/{remote}/{branch}"}.isdisjoint(self._start_refs):
+            why = "which was there before the loop started"
+        else:
+            # The remote may have a branch of that name that was never fetched.
+            answers = {self._git("ls-remote", "--exit-code", "--heads", url, ref)[0] for url in self._push_urls(remote)}
+            if answers == {2}:  # there is none
+                return ""
+            why = f"which `{remote}` has already" if answers <= {0, 2} else f"and `{remote}` does not tell whether it has that branch already"
+        moved = f"the checkout moved from {start[len(BRANCH_PREFIX) :] if start != DETACHED else 'a detached HEAD'} to {branch}"
+        return f"{moved}, {why}. If it may be published there, run the loop again on {branch}"
+
+    def _identity_problem(self) -> str:
+        return identity_problem(self.config.forbidden_email_markers, self._git)
+
+    def _refusal(self, sha: str, ref: str, going: Optional[List[str]]) -> str:
+        """Why this push must not happen, or "". `going` are the commits it would publish."""
+        if self.store.get_open_turn():
+            return "git did not answer after the last turn, so what it changed is not known"
+        doubt = self._nothing_to_compare_with(sha, ref)
+        if doubt:
+            return doubt
+        markers = self.config.forbidden_email_markers
+        if not markers:
+            return ""
+        # Again, although the turn began with the same check: an agent may have changed it since.
+        problem = self._identity_problem()
+        if problem:
+            return problem
+        listing = None
+        if going is not None:
+            made = set(self.store.get_agent_commits()).intersection(going)
+            listing = self._rev_list(made, "--no-walk", "--format=%H%x00%ae%x00%ce")
+        if listing is None:
+            return "git does not list the commits to push, and their authors have to be checked"
+        for line in listing:
+            commit, *emails = line.split("\0")
+            for who, email in zip(("author", "committer"), emails):
+                marker = forbidden_marker(email, markers)
+                if marker:
+                    return f"commit {commit[:7]} has the {who} email '{email}', which matches forbidden marker '{marker}'"
+        return ""
+
+    def _push_options(self) -> List[str]:
+        """Overrides the settings that would publish more than the commit: tags, and commits of submodules,
+        of which a review sees only the id. The latter are refused instead of left out, because the commit
+        would point to something nobody else has."""
+        mode = self._git("config", "--get", "push.recurseSubmodules")[1]
+        if not mode and self._git("config", "--type=bool", "--get", "submodule.recurse")[1] == "true":
+            mode = "on-demand"
+        return ["--no-follow-tags", *(["--recurse-submodules=check"] if mode in ("on-demand", "only") else [])]
+
+    def _push(self, sha: str, branch: str, *, color: bool) -> bool:
+        """Pushes the commit to the branch of the same name, never another one: on a feature branch, its
+        upstream or the default branch as the target would publish unmerged work. It is the approved commit
+        that goes up, by its id: HEAD may have moved since."""
+        remote, ref = self._push_remote(branch), f"{BRANCH_PREFIX}{branch}"
+        if remote:
+            going = self._rev_list([sha], "--not", f"--remotes={remote}")
+            refusal = self._destination_problem(ref, remote) or self._refusal(sha, ref, going)
+            if refusal:
+                self._emit(format_notice(f"not pushed: {refusal}. {sha[:7]} stays local — pausing for user.", kind="warn", color=color))
+                return False
+            made = set(self.store.get_agent_commits())
+            others = [commit for commit in going or [] if commit not in made]
+            if others:
+                self._emit(format_notice(f"{len(others)} commit(s) that neither Overseer nor an agent made go along with this push: {_name_paths([commit[:7] for commit in others])}.", kind="info", color=color))
+            rc, _, err = self._git("push", *self._push_options(), remote, f"{sha}:{ref}", timeout=GIT_PUSH_TIMEOUT_SECONDS)
+            if rc == 0:
+                self._own_branches.add(ref)
+                self.store.set_unpushed_head(ref, "")
+                self.store.set_agent_commits(made.difference(going or []))
+                self._emit(format_notice(f"pushed: {remote} {sha[:7]}:{branch}", kind="ok", color=color))
+                return True
+        else:
+            err = f"no remote is configured for `{branch}` and there is no `origin`"
+        self._emit(format_notice(f"push failed ({err}); commit kept locally — pausing for user.", kind="warn", color=color))
+        return False
+
+    def _push_what_was_left(self, *, color: bool) -> bool:
+        """At the start of a loop: pushes the commit that an earlier run approved and could not publish.
+        False when that fails again: the next approved commit would not get through either."""
+        ref, branch, head = self._head_ref(), self.current_branch(), self.head_sha()
+        sha = self.store.get_unpushed_heads().get(ref, "")
+        if not branch or not self._is_settled(sha, head):
+            return True  # nothing, or it is not in this history any more
+        tracking = self._push_tracking(ref)[1]
+        if tracking and self._is_settled(sha, tracking):
+            self.store.set_unpushed_head(ref, "")  # the user did it
+            return True
+        left = f"{sha[:7]} was approved by an earlier run and not pushed"
+        if not self.config.auto_push:
+            self._emit(format_notice(f"{left}: auto-push is off, so it stays local.", kind="info", color=color))
+            return True
+        if head != sha or self._unapproved_commits(head):
+            self._emit(format_notice(f"{left}: there are newer commits, and it goes with the next approved push.", kind="info", color=color))
+            return True
+        self._emit(format_notice(f"{left}: pushing it before the first step (--no-push goes on without it).", kind="info", color=color))
+        return self._push(sha, branch, color=color)
+
+    def _ensure_state_dir_ignored(self) -> None:
+        with contextlib.suppress(OSError):
+            make_state_dir(self.repo_root / STATE_DIR_NAME)
+
+    def _warn_of_tracked_state(self, *, color: bool) -> None:
+        """An ignored file that git tracks already, as after the automatic commits of older versions, stays
+        tracked. Untracking it changes the user's index, so that is left to them."""
+        if self._warned_of_tracked_state:
+            return
+        self._warned_of_tracked_state = True
+        own = [f"{STATE_DIR_NAME}/{name}" for name in STATE_FILES if name != ".gitignore"]
+        if self._git_raw("ls-files", "-z", "--", *own):
+            self._emit(format_notice(f"git tracks files of {STATE_DIR_NAME}/ (prompts, answers, session memory): they show up as changes, a push publishes them, and `git stash` or `git reset --hard` puts old versions back. To stop that: git rm -r -q --cached {STATE_DIR_NAME} && git commit -m 'Stop tracking Overseer state'", kind="warn", color=color))
+
+    def _warn_of_missing_agent_files(self, pf: PreflightReport, *, color: bool) -> None:
+        detail = next((chk.detail for chk in pf.checks if chk.name == "agent_files"), "")
+        if detail and detail != self._warned_agent_files:
+            self._emit(format_notice(plain_line(detail), kind="warn", color=color))
+        self._warned_agent_files = detail
 
     def preflight(self) -> PreflightReport:
         return run_preflight(self.config, base_env=self.base_env, home_dir=self.home_dir)
@@ -128,9 +1196,9 @@ class Overseer:
                 report.provider_ok(p),
                 next((c.detail for c in report.checks if c.name == f"provider_{p}"), ""),
             )
-            for p in ("claude", "codex", "antigravity")
+            for p in report.provider_env
         }
-        return collect_all_quotas(
+        quotas = collect_all_quotas(
             self.config,
             home_dir=self.home_dir,
             cache_dir=self.store.root,
@@ -140,13 +1208,66 @@ class Overseer:
             now=now,
             agy_runner=self._agy_usage_runner,
         )
+        for name in self.store.failed_logins(now):
+            if name in quotas and quotas[name].status == "cooldown":
+                quotas[name].status = "login_failed"
+                quotas[name].reason = f"login failed, log in again with its own CLI (tried again after a minute, or at once with /switch {name})"
+        return quotas
+
+    def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
+        """Who implements and who reviews if a turn starts now, the user's pin included."""
+        pinned = str(self.session.load().get("pinned_provider") or "")
+        if pinned in quotas and quotas[pinned].eligible:
+            implement = RouteDecision(provider=pinned, reason=f"pinned by user ({pinned})")
+        else:
+            implement = select_provider("implement", quotas, now=now)
+        return implement, select_provider("review", quotas, implementer_provider=implement.provider or "", now=now)
+
+    def _show_quotas(self, pf: Optional[PreflightReport] = None, *, color: bool) -> str:
+        """Shows the usage and the route, and returns who implements."""
+        quotas, now = self.quotas(pf), self._now()
+        implement, review = self.current_route(quotas, now)
+        rows = [format_colored_quota_row(q, now, color=color) for q in quotas.values()]
+        route = f"implement: {implement.provider or 'none'} │ review: {review.provider or 'none'}"
+        self._emit("\n".join([*rows, format_notice(route, kind="info", color=color)]))
+        return implement.provider or ""
+
+    def _show_quotas_later(self, *, color: bool) -> None:
+        """/quotas while something runs. `agy usage` may take 20 s, and the thread that reads the keyboard
+        cannot wait for it: the next line may be a /stop."""
+        if self._quota_reader is not None and self._quota_reader.is_alive():
+            self._emit(format_notice("already reading the quotas.", kind="info", color=color))
+            return
+
+        def show() -> None:
+            try:
+                self._show_quotas(color=color)
+            except Exception as exc:
+                self._emit(format_notice(f"could not read the quotas: {plain_line(exc)}", kind="error", color=color))
+
+        self._quota_reader = threading.Thread(target=show, daemon=True)
+        self._quota_reader.start()
 
     def _emit(self, msg: str) -> None:
         sp = self._active_spinner
         if sp is not None:
             sp.write_above(msg)
-        else:
+        elif not write_above_typing(msg):
             print(msg, file=self.out, flush=True)
+
+    def _warn_set_aside(self, path: pathlib.Path, aside: pathlib.Path) -> None:
+        if path == self.session.session_path:
+            lost = "the conversation memory starts over"
+        elif not self.store.review_is_unknown():
+            lost = "the provider cooldowns start over"
+        else:
+            lost = "provider cooldowns, and which changes are the agents' or were approved, are not known any more: the next review covers all the unpushed commits, and what the agents left uncommitted counts as yours"
+        message = f"{path.name} was not valid and is now {aside.name}: {lost}."
+        if self.out is sys.stdout and self._live_input is None and self._active_spinner is None:
+            # Outside a turn stdout may be the JSON of `overseer status --json`.
+            print(format_notice(message, kind="warn", color=supports_color(sys.stderr)), file=sys.stderr, flush=True)
+        else:
+            self._emit(format_notice(message, kind="warn", color=supports_color(self.out)))
 
     def _redraw_spinner(self) -> None:
         sp = self._active_spinner
@@ -175,6 +1296,39 @@ class Overseer:
             self._steer_queue.clear()
             return items
 
+    def _next_queued_prompt(self) -> str:
+        with self._live_lock:
+            return self._steer_queue.popleft() if self._steer_queue else ""
+
+    def _stop_is_requested(self) -> bool:
+        with self._live_lock:
+            return self._stop_requested
+
+    def _clear_stop_and_pause(self) -> None:
+        """/stop and /pause are about what is running when they are typed, not about what comes next."""
+        with self._live_lock:
+            self._stop_requested = False
+            self._pause_requested = False
+
+    def _begin_turn(self) -> bool:
+        """Opens the window in which /stop and /steer cancel the agent. Returns False when a /stop came
+        before it: clearing the event without looking would lose that /stop."""
+        with self._live_lock:
+            if self._stop_requested:
+                return False
+            self._cancel_event.clear()
+            self._turn_active = True
+            return True
+
+    def _end_turn(self) -> List[str]:
+        """Closes that window and returns the steers typed in it. None is left behind, where it would
+        restart some later turn."""
+        with self._live_lock:
+            self._turn_active = False
+            steers = list(self._immediate_steer)
+            self._immediate_steer.clear()
+            return steers
+
     @contextlib.contextmanager
     def _spinner(self, provider: str, message: str) -> Iterator[ThinkingSpinner]:
         self._live_status = f"{provider}: {message}"
@@ -192,138 +1346,207 @@ class Overseer:
         finally:
             self._active_spinner = None
 
+    def _command_applies(self, name: str, argument: str, *, running: bool, color: bool) -> bool:
+        """Says why a command line cannot run here, when it cannot."""
+        command = COMMANDS.get(name)
+        if command is None:
+            problem = f"unknown command `{name}`: nothing was sent to an agent. /help lists the commands; a prompt cannot start with `/`."
+        elif running and command.where == "prompt":
+            problem = f"`{name}` works only at the prompt: /stop or Ctrl+C ends this run and brings the prompt back."
+        elif not running and command.where == "run":
+            problem = f"`{name}` works only while a turn or the loop is running, and nothing is running now."
+        elif argument and " " not in command.usage:
+            # Most likely a prompt that happens to start with the name of a command, as in "/new feature".
+            problem = f"`{name}` takes no argument: nothing was done. A prompt cannot start with `/`."
+        else:
+            return True
+        self._emit(format_notice(problem, kind="warn", color=color))
+        return False
+
+    def _usage(self, name: str, *, color: bool) -> None:
+        self._emit(format_notice(f"usage: {COMMANDS[name].usage}", kind="warn", color=color))
+
+    def _switch_command(self, argument: str, *, color: bool) -> None:
+        target = argument.lower() or "auto"
+        if target == "auto":
+            self.session.set_pinned_provider("")
+            self._emit(format_notice("automatic quota routing re-enabled.", kind="ok", color=color))
+        elif target in ADAPTER_REGISTRY:
+            self.session.set_pinned_provider(target)
+            self._emit(format_notice(f"preferred provider pinned to '{target}'.", kind="ok", color=color))
+            if self.store.clear_failed_login(target):
+                self._emit(format_notice(f"the next turn tries the login of '{target}' again.", kind="info", color=color))
+        else:
+            self._usage("/switch", color=color)
+
+    def _queue_command(self, argument: str, *, color: bool) -> None:
+        if argument.lower() not in ("", "clear"):
+            self._usage("/queue", color=color)
+            return
+        if argument:
+            self.drain_queued_prompts()
+            self._emit(format_notice("steering queue cleared.", kind="ok", color=color))
+            return
+        with self._live_lock:
+            items = list(self._steer_queue)
+        if not items:
+            self._emit(format_notice("steering queue is empty.", kind="info", color=color))
+        for idx, item in enumerate(items, 1):
+            self._emit(f"  [{idx}] {item}")
+
+    def _discard_queue_on_interrupt(self, *, color: bool) -> None:
+        """What was typed for the work that Ctrl+C ended must not run later."""
+        dropped = len(self.drain_queued_prompts())
+        detail = f" {dropped} queued prompt(s) discarded." if dropped else ""
+        self._emit("\n" + format_notice(f"interrupted — back at prompt.{detail}", kind="warn", color=color))
+
+    def _show_decisions_url(self, *, color: bool) -> None:
+        try:
+            url = ensure_decisions_server(
+                self.repo_root, decisions_dir=self.config.decisions_dir, port=self.config.decisions_port
+            )
+            self._emit(format_notice(f"Pending Decisions UI: {url}", kind="info", color=color))
+        except RuntimeError as exc:
+            self._emit(format_notice(str(exc), kind="warn", color=color))
+
+    def _warn_unread_answers(self, *, color: bool) -> bool:
+        warning = self.decisions.unread_warning()
+        if warning:
+            self._emit(format_notice(warning, kind="warn", color=color))
+        return bool(warning)
+
+    def _decisions_command(self, *, color: bool) -> bool:
+        """Returns whether there was any decision to list."""
+        unread = self._warn_unread_answers(color=color)
+        open_items, answered = self.decisions.open_and_answered()
+        if not open_items and not answered:
+            if not unread:
+                self._emit(format_notice("no pending decisions.", kind="ok", color=color))
+            return False
+        for item in open_items:
+            title = item.get("title") or item.get("titulo") or ""
+            self._emit("  " + plain_line(f"[open] {item.get('id')} — {title}"))
+        for pair in answered:
+            ans = pair["answer"]
+            opt = ans.get("option") or ans.get("opcao") or ans.get("escolha") or ""
+            note = ans.get("note") or ans.get("nota") or ans.get("texto") or ""
+            suffix = f" ({note})" if note else ""
+            self._emit("  " + plain_line(f"[answered] {pair['item'].get('id')} -> {opt}{suffix}"))
+        return True
+
+    def _answer_command(self, argument: str, *, color: bool) -> None:
+        parts = argument.split(maxsplit=2)
+        if len(parts) < 2:
+            self._usage("/answer", color=color)
+            return
+        try:
+            entry = self.decisions.answer_typed(*parts)
+            if entry.get("warning"):
+                self._emit(format_notice(plain_line(entry["warning"]), kind="warn", color=color))
+            self._emit(format_notice(f"answer saved: {entry['item_id']} -> {plain_line(entry['option'] or entry['note'])}", kind="ok", color=color))
+        except KeyError as exc:
+            self._emit(format_notice(plain_line(exc), kind="error", color=color))
+
     def handle_live_line(self, raw: str) -> None:
-        """Handles a user prompt or command typed while a provider turn is running."""
+        """Handles a user prompt or command typed while a turn or the loop is running."""
         text = raw.strip()
         if not text:
             return
         color = supports_color(self.out)
         self._emit(f"› {text}")
-        lower = text.lower()
+        name, argument = ("/steer", text[1:].strip()) if text.startswith("!") else parse_command(text)
+        if not name:
+            pos = self.enqueue_prompt(text)
+            self._emit(format_notice(f'queued (#{pos}): "{text}" — will steer the next step.', kind="ok", color=color))
+            self._redraw_spinner()
+            return
+        if not self._command_applies(name, argument, running=True, color=color):
+            return
 
-        if lower == "/pause":
+        if name == "/pause":
             with self._live_lock:
                 self._pause_requested = True
             self._emit(format_notice("will pause after the current step finishes.", kind="warn", color=color))
-            return
-        if lower == "/resume":
+        elif name == "/resume":
             with self._live_lock:
-                self._pause_requested = False
-            self._emit(format_notice("pause cancelled; continuing.", kind="ok", color=color))
-            return
-        if lower == "/stop":
+                stopping = self._stop_requested
+                self._pause_requested = stopping
+            if stopping:
+                self._emit(format_notice("already stopping: /stop cannot be cancelled.", kind="warn", color=color))
+            else:
+                self._emit(format_notice("pause cancelled; continuing.", kind="ok", color=color))
+        elif name == "/stop":
             with self._live_lock:
                 self._stop_requested = True
                 self._pause_requested = True
-            self._cancel_event.set()
+                # It also stops what was typed before it and has not run yet; what is typed after it is new work.
+                dropped = len(self._immediate_steer) + len(self._steer_queue)
+                self._immediate_steer.clear()
+                self._steer_queue.clear()
+                self._cancel_event.set()
             self._emit(format_notice("stopping active worker immediately...", kind="warn", color=color))
-            return
-        if lower.startswith("/steer ") or (text.startswith("!") and len(text) > 1):
-            steer_msg = text[7:].strip() if lower.startswith("/steer ") else text[1:].strip()
-            if not steer_msg:
-                self._emit(format_notice("usage: /steer <instruction>  (or !<instruction>)", kind="warn", color=color))
+            if dropped:
+                self._emit(format_notice(f"{dropped} instruction(s) typed before /stop discarded.", kind="warn", color=color))
+        elif name == "/steer":
+            if not argument:
+                self._usage("/steer", color=color)
                 return
             with self._live_lock:
-                self._immediate_steer.append(steer_msg)
-            self._cancel_event.set()
-            self._emit(format_notice(f'steering active turn immediately: "{steer_msg}"', kind="warn", color=color))
-            return
-        if lower == "/help":
-            self._emit(
-                format_notice(
-                    "live commands: /steer <msg> (or !<msg>)  /pause  /resume  /stop  /status  /quotas  /decisions  /answer <id> <opt>  /switch <prov|auto>  /queue [clear] — or type any prompt to queue for next step.",
-                    kind="info",
-                    color=color,
-                )
-            )
-            return
-        if lower == "/status":
+                steering = self._turn_active and not self._stop_requested
+                if steering:
+                    self._immediate_steer.append(argument)
+                    # Under the lock, or it could reach the turn after the one the steer was typed in.
+                    self._cancel_event.set()
+            if steering:
+                self._emit(format_notice(f'steering active turn immediately: "{argument}"', kind="warn", color=color))
+                return
+            pos = self.enqueue_prompt(argument)
+            self._emit(format_notice(f'no turn to redirect right now: queued (#{pos}): "{argument}" — goes into the next step.', kind="warn", color=color))
+            self._redraw_spinner()
+        elif name == "/help":
+            usages = "  ".join(command.usage for command in _usages("run", "both"))
+            self._emit(format_notice(f"live commands: {usages}  (!<instruction> is short for /steer) — or type any prompt to queue for next step.", kind="info", color=color))
+        elif name == "/status":
             with self._live_lock:
                 qlen = len(self._steer_queue)
                 paused = self._pause_requested
             self._emit(format_notice(f"running=({self._live_status}) │ queued={qlen} │ pause_after_step={paused}", kind="info", color=color))
-            return
-        if lower == "/quotas":
-            q = self.quotas()
-            ts = self._now()
-            for row in q.values():
-                self._emit(format_colored_quota_row(row, ts, color=color))
-            return
-        if lower == "/decisions":
-            open_items, answered = self.decisions.open_and_answered()
-            if not open_items and not answered:
-                self._emit(format_notice("no pending decisions.", kind="ok", color=color))
-                return
-            for item in open_items:
-                self._emit(f"  [open] {item.get('id')} — {item.get('title')}")
-            for pair in answered:
-                self._emit(f"  [answered] {pair['item'].get('id')} -> {pair['answer'].get('option')}")
-            return
-        if lower.startswith("/answer "):
-            parts = text.split(maxsplit=3)
-            if len(parts) < 3:
-                self._emit(format_notice("usage: /answer <id> <option> [note]", kind="warn", color=color))
-                return
-            try:
-                entry = self.decisions.answer(parts[1], parts[2], parts[3] if len(parts) > 3 else "")
-                self._emit(format_notice(f"answer saved: {entry['item_id']} -> {entry['option']}", kind="ok", color=color))
-            except KeyError as exc:
-                self._emit(format_notice(str(exc), kind="error", color=color))
-            return
-        if lower.startswith("/switch "):
-            target = text.split(maxsplit=1)[1].strip().lower()
-            if target == "auto":
-                self.session.set_pinned_provider("")
-                self._emit(format_notice("automatic quota routing re-enabled.", kind="ok", color=color))
-            elif target in ("claude", "codex", "antigravity"):
-                self.session.set_pinned_provider(target)
-                self._emit(format_notice(f"preferred provider pinned to '{target}'.", kind="ok", color=color))
-            else:
-                self._emit(format_notice("usage: /switch claude | codex | antigravity | auto", kind="warn", color=color))
-            return
-        if lower == "/queue":
-            with self._live_lock:
-                items = list(self._steer_queue)
-            if not items:
-                self._emit(format_notice("steering queue is empty.", kind="info", color=color))
-            else:
-                for idx, item in enumerate(items, 1):
-                    self._emit(f"  [{idx}] {item}")
-            return
-        if lower == "/queue clear":
-            with self._live_lock:
-                self._steer_queue.clear()
-            self._emit(format_notice("steering queue cleared.", kind="ok", color=color))
-            return
-
-        pos = self.enqueue_prompt(text)
-        self._emit(format_notice(f'queued (#{pos}): "{text}" — will steer the next step.', kind="ok", color=color))
-        self._redraw_spinner()
+        elif name == "/quotas":
+            self._show_quotas_later(color=color)
+        elif name == "/decisions":
+            if self._decisions_command(color=color):
+                self._show_decisions_url(color=color)
+        elif name == "/answer":
+            self._answer_command(argument, color=color)
+        elif name == "/switch":
+            self._switch_command(argument, color=color)
+        elif name == "/queue":
+            self._queue_command(argument, color=color)
 
     def _save_recovery_patch(self, turn_num: int, reason: str) -> Optional[pathlib.Path]:
         status = self.git_status_short()
         if not status.strip():
             return None
-        _, unstaged, _ = self._git("diff")
-        _, staged, _ = self._git("diff", "--cached")
-        self.session.turns_dir.mkdir(parents=True, exist_ok=True)
+        # One diff against HEAD (staged + unstaged, in an order `git apply` accepts), plus every
+        # untracked file as an addition: new files are usually most of an interrupted turn.
+        tracked = self._git_raw("diff", *PATCH_OPTIONS, "HEAD")
+        others = os.fsdecode(self._git_raw("ls-files", "--others", "--exclude-standard", "-z"))
+        untracked = b"".join(
+            self._git_raw("diff", *PATCH_OPTIONS, "--no-index", "--", "/dev/null", name) for name in others.split("\0") if name
+        )
+        self.session.ensure_turns_dir()
         ts_label = time.strftime("%Y%m%d-%H%M%S", time.localtime(self._now()))
         patch_path = self.session.turns_dir / f"turn-{turn_num}-recovery-{ts_label}.patch"
-        atomic_write_text(
-            patch_path,
-            "\n".join(
-                [
-                    f"# Recovery snapshot ({reason})",
-                    f"# HEAD: {self.head_sha()}",
-                    *[f"#   {line}" for line in status.splitlines()],
-                    "",
-                    unstaged,
-                    "",
-                    staged,
-                    "",
-                ]
-            ),
+        header = "\n".join(
+            [
+                f"# Recovery snapshot ({reason}) — restore with: git apply <this file>",
+                f"# HEAD: {self.head_sha()}",
+                *[f"#   {line}" for line in status.splitlines()],
+                "",
+                "",
+            ]
         )
+        atomic_write_bytes(patch_path, header.encode("utf-8") + tracked + untracked)
         return patch_path
 
     def _pick_provider(
@@ -333,14 +1556,28 @@ class Overseer:
         quotas: Dict[str, ProviderQuota],
         excluded: Set[str],
         pinned: str,
+        preferred: Iterable[str],
         now: float,
     ) -> Tuple[Optional[str], str]:
         profile = get_specialist(role)
+        # An excluded one needs no notice: its failure, or its part in the work under review, was already told.
         if pinned and pinned not in excluded:
             q = quotas.get(pinned)
-            vision_ok = (not profile.requires_vision) or (pinned in ("claude", "antigravity"))
+            vision_ok = (not profile.requires_vision) or (pinned in VISION_CAPABLE_PROVIDERS)
             if q is not None and q.eligible and vision_ok:
                 return pinned, f"pinned by user ({pinned})"
+            if q is None:
+                why = "not registered"
+            elif not q.eligible:
+                why = q.reason
+            else:
+                why = f"the {profile.role} role needs vision"
+            self._emit(format_notice(f"pinned provider '{pinned}' passed over: {plain_line(why)}.", kind="warn", color=supports_color(self.out)))
+        first = {name: quotas[name] for name in preferred if name in quotas}
+        if first:
+            decision = select_provider(role, first, exclude=excluded, now=now)
+            if decision.provider:
+                return decision.provider, f"author of the work that waits for approval, {decision.reason}"
         decision = select_provider(role, quotas, exclude=excluded, now=now)
         return decision.provider, decision.reason
 
@@ -353,18 +1590,33 @@ class Overseer:
         forced_reason: str = "",
         autonomous_step: Optional[int] = None,
         record_user_turn: bool = True,
+        exclude_providers: Iterable[str] = (),
+        prefer_providers: Iterable[str] = (),
+        gate_turn: str = "",
     ) -> TurnOutcome:
+        """Runs one turn. `exclude_providers` are never used, not even on failover: the
+        cross-review passes the authors here so none of them can end up reviewing its own work.
+        `prefer_providers` go before the others while they have quota, but not before the user's pin.
+        `gate_turn` is "review" or "fix" for the turns of the loop's gate, which are not a chat."""
+        if self._live_input is None:
+            # Called on its own. The loop and the REPL clear these themselves, once for all their turns.
+            self._clear_stop_and_pause()
+        self._ensure_state_dir_ignored()
         pf = self.preflight()
         if not pf.ok:
             reasons = "; ".join(c.detail for c in pf.checks if c.fatal and not c.ok)
             return TurnOutcome(ok=False, provider="", response_text="", status="PAUSED", pause_reason=f"preflight failed: {reasons}")
 
         adapters = self._custom_adapters or make_adapters(
-            self.repo_root, pf.provider_env, agent_files=self.config.agent_files
+            self.repo_root, pf.provider_env, agent_files=self.config.agent_files, binaries=pf.provider_binary
         )
         color = supports_color(self.out)
 
         with self.store.acquire_lock():
+            self._warn_of_tracked_state(color=color)
+            self._warn_of_missing_agent_files(pf, color=color)
+            self._finish_open_turn(color=color)
+            self.session.prune_turns_dir()
             sess_data = self.session.load()
             prev_active = str(sess_data.get("active_provider", ""))
             pinned = str(sess_data.get("pinned_provider", ""))
@@ -373,6 +1625,9 @@ class Overseer:
                 user_message, autonomous=(autonomous_step is not None)
             )
             profile = get_specialist(effective_role)
+            if profile.requires_vision and not (role or pinned_role) and not any(map(pf.provider_ok, VISION_CAPABLE_PROVIDERS)):
+                # A guess from one word, and nobody here can take that role.
+                effective_role, profile = "chat", get_specialist("chat")
             recent_before = self.session.recent_turns()
 
             if record_user_turn:
@@ -380,15 +1635,32 @@ class Overseer:
             else:
                 turn_num = int(sess_data.get("turn_count", 0)) + 1
 
-            tried: Set[str] = set()
+            tried: Set[str] = {p for p in exclude_providers if p}
             switched_from = ""
             switch_reason = ""
             last_patch: Optional[pathlib.Path] = None
+            read_only_writes: List[str] = []
             active_message = user_message
+            applied_steers: List[str] = []
             max_attempts = len(adapters) + 4
+            failovers = 0
+            steer_restarts = 0
 
-            for _ in range(max_attempts):
-                self._cancel_event.clear()
+            def interrupted(provider: str, reason: str) -> TurnOutcome:
+                return TurnOutcome(
+                    ok=True,
+                    provider=provider,
+                    response_text="",
+                    status="PAUSED",
+                    switched_from=switched_from,
+                    pause_reason=reason,
+                    recovery_patch=last_patch,
+                    read_only_writes=read_only_writes,
+                )
+
+            while failovers < max_attempts:
+                if self._stop_is_requested():
+                    return interrupted("", "stopped by user request")
                 quotas = self.quotas(pf)
                 if forced_provider and forced_provider not in tried:
                     prov, reason = forced_provider, forced_reason or f"forced provider ({forced_provider})"
@@ -398,6 +1670,7 @@ class Overseer:
                         quotas=quotas,
                         excluded=tried,
                         pinned=pinned,
+                        preferred=prefer_providers,
                         now=self._now(),
                     )
                 if not prov or prov not in adapters:
@@ -411,31 +1684,55 @@ class Overseer:
                         recovery_patch=last_patch,
                     )
 
-                if prev_active and prev_active != prov and not switched_from:
-                    switched_from = prev_active
-                    switch_reason = reason
-                    self._emit(format_notice(f"switching {prev_active} → {prov} ({reason})", kind="info", color=color))
-                elif switched_from and switched_from != prov:
-                    self._emit(format_notice(f"handover {switched_from} → {prov} ({switch_reason})", kind="warn", color=color))
+                if prev_active and prev_active != prov:
+                    if switched_from:
+                        self._emit(format_notice(f"handover {switched_from} → {prov} ({switch_reason})", kind="warn", color=color))
+                    else:
+                        self._emit(format_notice(f"switching {prev_active} → {prov} ({reason})", kind="info", color=color))
+                prev_active = prov  # a turn restarted by a steer switches nothing
 
-                prompt_text = build_prompt(
-                    project_name=self.config.project_name,
-                    user_message=active_message,
-                    provider=prov,
-                    recent_turns=recent_before,
-                    head_sha=self.head_sha(),
-                    git_status_short=self.git_status_short(),
-                    state_excerpt=read_state_excerpt(self.repo_root, self.config.state_file),
-                    decisions_excerpt=self.decisions.summary_for_prompt(),
-                    switched_from=switched_from,
-                    switch_reason=switch_reason,
-                    recovery_patch_path=last_patch,
-                    autonomous_step=autonomous_step,
-                )
-                self.session.turns_dir.mkdir(parents=True, exist_ok=True)
+                # Before the prompt tells which ones are answered: the agent may erase what comes after that.
+                decisions = self.decisions.snapshot()
+                state_excerpt = read_state_excerpt(self.repo_root, self.config.state_file)
+                if gate_turn == "review":
+                    prompt_text = build_review_prompt(
+                        project_name=self.config.project_name,
+                        provider=prov,
+                        head_sha=self.head_sha(),
+                        request=active_message,
+                        state_excerpt=state_excerpt,
+                    )
+                else:
+                    decisions_excerpt = self.decisions.summary_for_prompt()
+                    if decisions_excerpt:
+                        self._warn_unread_answers(color=color)
+                    prompt_text = build_prompt(
+                        project_name=self.config.project_name,
+                        user_message=active_message,
+                        provider=prov,
+                        recent_turns=recent_before,
+                        head_sha=self.head_sha(),
+                        git_status_short=self.git_status_short(),
+                        state_excerpt=state_excerpt,
+                        decisions_excerpt=decisions_excerpt,
+                        switched_from=switched_from,
+                        switch_reason=switch_reason,
+                        recovery_patch_path=last_patch,
+                        autonomous_step=autonomous_step,
+                        fix_turn=gate_turn == "fix",
+                        read_only=not profile.write_access,
+                        auto_commit=self.config.auto_commit,
+                        auto_push=self.config.auto_push,
+                    )
+                self.session.ensure_turns_dir()
                 prompt_path = self.session.turns_dir / f"turn-{turn_num}-{prov}-prompt.md"
                 out_path = self.session.turns_dir / f"turn-{turn_num}-{prov}-out.md"
+                log_path = pathlib.Path(f"{out_path}.log")
                 atomic_write_text(prompt_path, prompt_text)
+                # Turn numbers repeat (after /new, a crash or a steer): the activity watcher would skip
+                # as much of the new log as the old one was long.
+                with contextlib.suppress(OSError):
+                    log_path.unlink()
 
                 spec_tag = f"[{profile.role} · {profile.describe_for(prov)}]"
                 if autonomous_step is not None:
@@ -445,48 +1742,86 @@ class Overseer:
                 else:
                     spin_msg = f"{spec_tag} thinking..."
 
-                with self._spinner(prov, spin_msg) as sp:
-                    with LogActivityWatcher(pathlib.Path(f"{out_path}.log"), prov, sp, color=color):
-                        result: ProviderResult = adapters[prov].run(
-                            role=effective_role,
-                            prompt_path=prompt_path,
-                            out_path=out_path,
-                            timeout=self.config.provider_timeout_seconds,
-                            cancel_event=self._cancel_event,
-                        )
+                tree = self._tree_snapshot()
+                nested = self._nested_repositories() if profile.write_access else set()
+                turn = self._new_turn([*self._uncommitted_authors(tree), prov], tree=tree, writes=profile.write_access)
+                if not self._begin_turn():
+                    return interrupted(prov, "stopped by user request")
+                try:
+                    self.store.set_open_turn(turn)
+                    with self._spinner(prov, spin_msg) as sp:
+                        with LogActivityWatcher(log_path, prov, sp, color=color):
+                            try:
+                                # An earlier answer under this name must not pass for this one, and an
+                                # adapter with its own `run` may not remove it.
+                                out_path.unlink(missing_ok=True)
+                                result: ProviderResult = adapters[prov].run(
+                                    role=effective_role,
+                                    prompt_path=prompt_path,
+                                    out_path=out_path,
+                                    timeout=self.config.provider_timeout_seconds,
+                                    cancel_event=self._cancel_event,
+                                )
+                            except (OSError, ValueError) as exc:
+                                # The CLI is missing or not executable, or the prompt does not fit in
+                                # its arguments (too long, or with a NUL, which is a ValueError).
+                                result = ProviderResult(
+                                    prov, effective_role, "CRASH", -1, out_path, log_path, reason=f"the agent could not run: {exc}"
+                                )
+                finally:
+                    with signals_held():
+                        steers = self._end_turn()
+                        self._restore_own_files(decisions, color=color)
+                        # Also on Ctrl-C: what an interrupted agent left on disk is still the agent's.
+                        strayed = self._track_turn(turn)
+                if strayed:
+                    read_only_writes.extend(p for p in strayed if p not in read_only_writes)
+                    self._emit(format_notice(f"the working tree changed during a read-only turn ({profile.role}, {prov}): {_name_paths(strayed)}. Left as it is, out of automatic commits.", kind="warn", color=color))
+                made = sorted(self._nested_repositories() - nested) if profile.write_access else []
+                if made:
+                    self._emit(format_notice(f"the turn left a git repository of its own inside this one: {_name_paths(made)}. Left out of automatic commits, and not reviewed.", kind="warn", color=color))
                 set_terminal_title(f"Overseer · {prov}", self.out)
 
                 if result.status == "STEERED":
-                    with self._live_lock:
-                        steers = list(self._immediate_steer)
-                        self._immediate_steer.clear()
-                        stop_req = self._stop_requested
-                    if stop_req and not steers:
-                        return TurnOutcome(
-                            ok=True,
-                            provider=prov,
-                            response_text="",
-                            status="PAUSED",
-                            pause_reason="stopped by user request",
-                        )
-                    if steers:
+                    if self._stop_is_requested():
+                        return interrupted(prov, "stopped by user request")
+                    if steers and steer_restarts < MAX_STEER_RESTARTS:
+                        steer_restarts += 1
                         steer_text = "\n".join(f"- {s}" for s in steers)
+                        applied_steers.append(steer_text)
+                        if not (role or pinned_role) and autonomous_step is None:
+                            # What the agent may do was a guess from the first prompt: the newest word counts.
+                            for steer in steers:
+                                effective_role = role_after_steer(effective_role, steer)
+                            profile = get_specialist(effective_role)
                         last_patch = self._save_recovery_patch(turn_num, "live user steer")
                         self.session.append_turn(role="user", content=steer_text, head_sha=self.head_sha())
                         recent_before = self.session.recent_turns()
+                        # All of them: a review turn has no conversation memory to find the earlier ones in.
+                        all_steers = "\n".join(applied_steers)
                         active_message = (
                             "Live mid-turn steer from the user (highest priority — pivot immediately, keeping any useful work already on disk):\n"
-                            f"{steer_text}\n\n"
+                            f"{all_steers}\n\n"
                             f"Previous task context: {user_message}"
                         )
                         self._emit(format_notice("restarting turn with live steer instruction...", kind="ok", color=color))
                         continue
+                if steers:
+                    for steer in steers:
+                        self.enqueue_prompt(steer)
+                    self._emit(format_notice("the turn ended before the steer could change it: queued for the next step.", kind="warn", color=color))
+                if result.status == "STEERED":
+                    return interrupted(prov, f"{prov} was interrupted before it finished")
 
                 if result.status in ("RATE_LIMIT", "AUTH_ERROR"):
+                    login = result.status == "AUTH_ERROR"
                     cooldown = result.retry_after_seconds or self.config.rate_limit_cooldown_seconds
-                    self.store.set_cooldown(prov, self._now() + cooldown)
+                    if login:
+                        cooldown = min(cooldown, LOGIN_COOLDOWN_SECONDS)
+                    self.store.set_cooldown(prov, self._now() + cooldown, login=login)
                     last_patch = self._save_recovery_patch(turn_num, f"failover {prov} ({result.status})")
                     tried.add(prov)
+                    failovers += 1
                     switched_from = prov
                     switch_reason = result.reason
                     self._emit(format_notice(f"{prov} hit {result.status}; failing over to next provider...", kind="warn", color=color))
@@ -514,17 +1849,20 @@ class Overseer:
                         head_sha=self.head_sha(),
                         provider_session_id=result.session_id,
                     )
-                if signal == "PAUSE_FOR_USER" or result.status in ("BLOCKED", "NEEDS_CONTEXT"):
+                blocked = result.status in ("BLOCKED", "NEEDS_CONTEXT")
+                if signal == "PAUSE_FOR_USER" or blocked:
+                    question = detail if signal == "PAUSE_FOR_USER" else ""
+                    status_reason = f"{prov}: {result.reason}" if blocked and result.reason else f"{prov} returned {result.status}"
                     return TurnOutcome(
                         ok=True,
                         provider=prov,
                         response_text=response_text,
                         status="PAUSED",
                         switched_from=switched_from,
-                        pause_reason=detail or f"{prov} returned {result.status}",
+                        pause_reason=question or status_reason,
                         control_signal=signal or "PAUSE_FOR_USER",
-                        control_detail=detail,
                         recovery_patch=last_patch,
+                        read_only_writes=read_only_writes,
                     )
                 return TurnOutcome(
                     ok=True,
@@ -533,8 +1871,9 @@ class Overseer:
                     status="DONE",
                     switched_from=switched_from,
                     control_signal=signal,
-                    control_detail=detail,
                     recovery_patch=last_patch,
+                    read_only_writes=read_only_writes,
+                    steers=applied_steers,
                 )
 
             return TurnOutcome(
@@ -547,82 +1886,222 @@ class Overseer:
                 recovery_patch=last_patch,
             )
 
-    def _commit_tree(self, response_text: str, step: int, *, color: bool) -> str:
-        if not self.config.auto_commit or self.is_working_tree_clean():
+    def _commit_tree(self, response_text: str, step: int, *, color: bool) -> Optional[str]:
+        """Commits the paths the agents changed and nothing else: whatever else is uncommitted, staged
+        or not, stays as it is. Returns HEAD, "" when auto-commit is off, or None when the commit failed, or
+        one has files of the user: nothing may be reviewed or pushed then, and the caller has to pause."""
+        if self._took_user_files:
+            return None
+        if not self.config.auto_commit:
+            return ""
+        self._ensure_state_dir_ignored()
+        self._finish_open_turn(color=color)
+
+        def failed(what: str, detail: str) -> None:
+            self._emit(format_notice(f"{what} failed: {detail}", kind="error", color=color))
+            self._emit(format_notice("pausing for user: the step's changes stay uncommitted in the working tree, for the next automatic commit.", kind="warn", color=color))
+
+        status = self._tree_status()
+        if status is None:
+            failed("git commit", "git status does not work in this repository")
+            return None
+        paths = self._dirty_agent_paths(status)
+        if not paths:
             return self.head_sha()
-        m_commit = re.search(
-            r"(?im)^(?:\*{0,2})?(?:suggested\s+commit|commit(?:\s+message|\s+sugerido)?)(?:\*{0,2})?\s*:\s*`?([^\n`]+)`?",
-            response_text,
-        )
-        msg = m_commit.group(1).strip() if m_commit else f"chore(overseer): autonomous step {step}"
-        rc_a, _, err_a = self._git("add", "-A")
-        if rc_a != 0:
-            self._emit(format_notice(f"git add failed: {err_a}", kind="warn", color=color))
-            return ""
-        rc_c, _, err_c = self._git("commit", "-m", msg)
-        if rc_c != 0:
-            self._emit(format_notice(f"git commit failed: {err_c}", kind="warn", color=color))
-            return ""
+        # One line without control characters: git takes it as an argument, which cannot carry a NUL.
+        msg = plain_line(extract_suggested_commit(response_text)) or f"chore(overseer): autonomous step {step}"
+        authors, base = self._uncommitted_authors(status), self.head_sha()
+        edits = self._user_edits(self._signatures({path: status[path] for path in paths}))
+        # `commit --only` reads tracked paths straight from the working tree, but it needs git to know
+        # the new ones, and `add` refuses a deletion that is already staged: so only the new ones.
+        untracked = [path for path in paths if status[path] == "??"]
+        if untracked:
+            added = self._git_on_paths(untracked, "add", "-A")
+            if added.returncode != 0:
+                failed("git add", added.stderr.decode("utf-8", "replace").strip())
+                return None
+        # The turn began with the same check, but an agent may have changed the configuration since.
+        problem = self._identity_problem()
+        if problem:
+            failed("git commit", problem)
+            return None
+        dropped = self._only_left_the_index([path for path in paths if status[path] == "D?"], set(paths))
+        unlisted = [path for path in paths if "D" in status[path] and (status[path] != "D?" or path in dropped)]
+        # Found on disk although it is deleted: one that only left the index, one seen through a link that took
+        # the place of its directory, or the old name of a rename where the file system ignores case.
+        if not any(os.path.lexists(self.repo_root / path) for path in unlisted):
+            unlisted = []
+        turn = self._new_turn(authors)
+        self.store.set_open_turn(turn)
+        try:
+            if unlisted:
+                commit = self._commit_unlisted(unlisted, [path for path in paths if path not in unlisted], msg)
+            else:
+                commit = self._git_on_paths(paths, "commit", "--only", "-m", msg)
+        finally:
+            with signals_held():
+                # Also on Ctrl-C: the commit may be made already, and only a hook running.
+                self._track_turn(turn)
+        if commit.returncode != 0:
+            dry_run = None if unlisted else self._git_on_paths(paths, "commit", "--only", "--dry-run")
+            if dry_run and dry_run.returncode == 1 and not dry_run.stderr.strip():
+                # Nothing to commit: these paths differ from HEAD in the index only.
+                self.store.set_agent_paths([], self.head_sha())
+                return self.head_sha()
+            # What a hook did to the files before it refused them is no edit of the user.
+            now = self._signatures({path: status[path] for path in paths if path not in edits})
+            self.store.set_agent_paths(paths, base, {**self.store.get_agent_signatures(), **now})
+            detail = (commit.stderr.strip() or commit.stdout.strip()).decode("utf-8", "replace")
+            failed("git commit", detail)
+            return None
         sha = self.head_sha()
+        # A pre-commit hook adds files, rewritten or new ones, to the temporary index of the commit; without
+        # this the real one would keep what it had, staged as a reversal of the commit.
+        added = (self._changed_paths(base, sha) or set()).difference(paths)
+        self._git_on_paths([*paths, *(p for p in added if status.get(p, " ")[0] in " ?")], "reset", "-q")
+        self.store.set_agent_paths([], sha)
         self._emit(format_notice(f"local commit created: {sha[:7]} ({msg})", kind="ok", color=color))
-        return sha
+        if edits:
+            self._emit(format_notice(f"this commit also carries edits you had not committed, in files the agents changed too: {_name_paths(sorted(edits))}.", kind="warn", color=color))
+        if dropped:
+            self._emit(format_notice(f"this commit takes files out of the repository that stay on disk, where Git does not ignore them: {_name_paths(dropped)}.", kind="warn", color=color))
+        self._tell_taken("a hook", added.intersection(self._user_paths or ()))
+        return None if self._took_user_files else sha
 
-    def _detect_plan_and_task(self, *texts: str) -> Tuple[str, str]:
-        """Detects the most recent active plan file and task number for parameterized verify commands."""
-        plan_re = re.compile(r"(docs/(?:plans|planos)/[^\s`\"'()]+?\.md)")
-        task_re = re.compile(r"(?i)\b(?:task|tarefa)\s+([0-9]+[a-z]?)\b")
+    def _only_left_the_index(self, paths: List[str], step: Set[str]) -> List[str]:
+        """Which of these files, on disk and staged for deletion, the commit of the paths of a step has to take
+        out of the repository. Not one with other content than before, nor one that the step adds under
+        another name: that was moved, and somebody put a file in its old place."""
+        if not paths:
+            return []
+        fields = os.fsdecode(self._git_raw("diff-index", "--cached", "--diff-filter=A", "--no-renames", "-z", "HEAD")).split("\0")
+        moved = collections.Counter(entry.split()[3] for entry, path in zip(fields[::2], fields[1::2]) if path in step)
+        dropped = []
+        for path in paths:
+            full = self.repo_root / path
+            if full.is_symlink():
+                blob = self._git_bytes("hash-object", "--stdin", stdin=os.fsencode(os.readlink(full))).stdout
+            else:
+                blob = self._git_raw("hash-object", "--", path)
+            if blob != self._git_raw("rev-parse", f"HEAD:{path}"):
+                continue
+            content = blob.decode().strip()
+            if moved[content] and full.lstat().st_size:  # any two empty files are the same
+                moved[content] -= 1  # each new name is that of one file
+            else:
+                dropped.append(path)
+        return dropped
 
-        def _existing(blob: str) -> List[str]:
-            found: List[str] = []
-            for m in plan_re.findall(blob):
-                if (self.repo_root / m).is_file() and m not in found:
-                    found.append(m)
-            return found
+    def _commit_unlisted(self, unlisted: List[str], others: List[str], msg: str) -> "subprocess.CompletedProcess[bytes]":
+        """Commits that these files left the index, although they are on disk, together with the other paths.
 
-        def _pick(cands: List[str]) -> str:
-            if not cands:
-                return ""
-            plans = [p for p in cands if p.endswith(("-plan.md", "-plano.md"))]
-            pool = plans or cands
+        `commit --only` cannot: it takes every path as it is on disk. This does the same with an index of
+        its own, and like `--only` it neither concludes a merge or a cherry-pick nor goes on while the real
+        index, which has to follow the commit, is locked.
+        """
+        unfinished = [name for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD") if self._git("rev-parse", "--verify", "--quiet", name)[0] != 1]
+        lock = self.repo_root / self._git("rev-parse", "--git-path", "index.lock")[1]
+        if unfinished or lock.exists():
+            what = f"{lock} exists: another git command is running, or one was killed" if lock.exists() else f"{unfinished[0]} exists: finish or abort that first"
+            return subprocess.CompletedProcess([], 1, b"", what.encode("utf-8", "replace"))
+        with tempfile.TemporaryDirectory() as td:
+            index = pathlib.Path(td) / "index"
+            for run in (
+                lambda: self._git_bytes("read-tree", "HEAD", index=index),
+                lambda: self._git_bytes("update-index", "--force-remove", "-z", "--stdin", stdin=self._path_list(unlisted), index=index),
+                lambda: self._git_bytes("update-index", "--add", "--remove", "--replace", "-z", "--stdin", stdin=self._path_list(others), index=index),
+                lambda: self._git_bytes("commit", "-m", msg, index=index),
+            ):
+                done = run()
+                if done.returncode != 0:
+                    break
+        return done
 
-            def _key(path: str) -> Tuple[str, int]:
-                m_dt = re.search(r"(\d{4}-\d{2}-\d{2})", path)
-                return (m_dt.group(1) if m_dt else "", 1 if path.endswith(("-plan.md", "-plano.md")) else 0)
+    def _named_plan(self, text: str) -> str:
+        """The markdown file of the repository that a text names, the likeliest plan when it names several.
+        The state file says where the work is, and is not a plan of it."""
+        root, found = self.repo_root.resolve(), []
+        state_file = os.path.realpath(root / self.config.state_file)
+        for word in re.split(r"[\s\0`\"'()]+|(?<=\.md)(?!\w)", text):
+            word = word[-1024:] if word.endswith(".md") else ""
+            # What stands before the path may be glued to it: `@docs/plan.md`, `**docs/plan.md**`.
+            for start in re.finditer(r"(?<![\w./-])[\w./]", word):
+                path = os.path.realpath(root / word[start.start() :])
+                if path != state_file and os.path.isfile(path) and root in pathlib.Path(path).parents:
+                    found.append(pathlib.Path(path).relative_to(root).as_posix())
+                    break
+        return max(found, key=_plan_rank, default="")
 
-            return max(pool, key=_key)
+    def _verify_values(self, asked: List[str], reply: str, *, color: bool) -> Tuple[str, str]:
+        """What {plan} and {task} stand for in this step, "" for what is not known.
 
-        ordered = list(reversed(texts))
-        plan_file = ""
-        for blob in ordered:
-            cands = _existing(blob)
-            if cands:
-                plan_file = _pick(cands)
-                break
-        state_excerpt = read_state_excerpt(self.repo_root, self.config.state_file)
-        if not plan_file:
-            plan_file = _pick(_existing(state_excerpt))
+        `asked` is what the user asked for, the newest first, and it decides: an agent that mentions another
+        task would have that one verified. The reply counts only for a task that the goal leaves to the
+        agent ("task by task"), and neither counts when it names several.
+        """
+        plan = next(filter(None, map(self._named_plan, asked)), "")
+        tasks, source = next(filter(None, map(_named_tasks, asked)), []), "the goal"
+        if not tasks:
+            tasks, source = _named_tasks(reply), "the agent's reply"
+        if self.config.run_verify and "{task}" in self.config.verify_command and tasks:
+            if len(tasks) > 1:
+                self._emit(format_notice(f"{source} names more than one task ({', '.join(tasks)}): which one to verify is not known.", kind="warn", color=color))
+            else:
+                self._emit(format_notice(f"{{task}} is {tasks[0]}, from {source}.", kind="info", color=color))
+        return plan, tasks[0] if len(tasks) == 1 else ""
 
-        task_id = ""
-        for blob in [*ordered, state_excerpt]:
-            m_t = task_re.search(blob)
-            if m_t:
-                task_id = m_t.group(1)
-                break
-        return plan_file, task_id
+    def _run_verify(self, *, plan_file: str = "", task_id: str = "", color: bool) -> Tuple[str, str]:
+        """Runs `verify_command` and returns its state and the end of its output.
 
-    def _run_verify(self, *, plan_file: str = "", task_id: str = "", color: bool) -> Tuple[bool, str]:
+        PASSED is the only state that opens the gate. FAILED, which includes the timeout, is something an
+        agent can fix. NO_RESULT is not: the command could not run, or /stop ended it.
+        """
         raw_cmd = self.config.verify_command.strip()
         if not self.config.run_verify or not raw_cmd:
-            return True, ""
-        if ("{plan}" in raw_cmd and not plan_file) or ("{task}" in raw_cmd and not task_id):
-            return True, ""
-        cmd = raw_cmd.replace("{plan}", plan_file).replace("{task}", task_id)
+            return "PASSED", ""
+        values = {"{plan}": plan_file, "{task}": task_id}
+        missing = " and ".join(name for name, value in values.items() if name in raw_cmd and not value)
+        if missing:
+            self._emit(format_notice(f"verify could not run: no {missing} detected for `{raw_cmd}`; not approved — pausing for user. Name it in the goal, or use --no-verify.", kind="warn", color=color))
+            return "NO_RESULT", ""
+        cmd = _fill_placeholders(raw_cmd, values)
+        limit = self.config.verify_timeout_seconds
+        timed_out = False
         self._emit(format_notice(f"running verify command: {cmd}", kind="info", color=color))
-        with self._spinner("overseer", "running verify command..."):
-            proc = subprocess.run(cmd, shell=True, cwd=str(self.repo_root), capture_output=True, text=True, check=False)
-        ok = proc.returncode == 0
-        self._emit(format_notice(f"verify: {'PASS' if ok else f'FAIL (exit {proc.returncode})'}", kind="ok" if ok else "error", color=color))
-        return ok, (proc.stdout + "\n" + proc.stderr).strip()[-2000:]
+        # Files instead of pipes, as for git: a process left in the background must not hold the loop.
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, tempfile.TemporaryFile(
+            "w+", encoding="utf-8", errors="replace"
+        ) as err:
+            with self._spinner("overseer", "running verify command..."):
+                try:
+                    proc = start_process(
+                        cmd, shell=True, cwd=str(self.repo_root), stdin=subprocess.DEVNULL, stdout=out, stderr=err
+                    )
+                except OSError as exc:
+                    self._emit(format_notice(f"verify could not run: {exc}; not approved — pausing for user.", kind="error", color=color))
+                    return "NO_RESULT", ""
+                deadline = time.monotonic() + limit
+                try:
+                    while proc.poll() is None and not timed_out and not self._stop_is_requested():
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=VERIFY_POLL_SECONDS)
+                        timed_out = proc.returncode is None and time.monotonic() >= deadline
+                finally:
+                    if proc.returncode is None:  # /stop, the timeout, or Ctrl-C, which does not reach another session
+                        stop_process_tree(proc)
+            out.seek(0)
+            err.seek(0)
+            tail = (out.read() + "\n" + err.read()).strip()
+        if self._stop_is_requested():
+            self._emit(format_notice("verify stopped by user request; not approved.", kind="warn", color=color))
+            return "NO_RESULT", tail[-2000:]
+        if timed_out:
+            failure = f"timed out after {limit} s and was ended"
+            tail += f"\n[the command {failure}]"
+        else:
+            failure = f"exit {proc.returncode}" if proc.returncode else ""
+        self._emit(format_notice(f"verify: FAIL ({failure})" if failure else "verify: PASS", kind="error" if failure else "ok", color=color))
+        return "FAILED" if failure else "PASSED", tail[-2000:]
 
     def run_autonomous_loop(
         self,
@@ -632,19 +2111,80 @@ class Overseer:
         draw_header: bool = True,
         auto_cross_review: Optional[bool] = None,
     ) -> List[TurnOutcome]:
+        """Runs steps until the goal is done or something needs the user. The repository stays locked for
+        the whole run: commits, verify and push happen between turns, and another Overseer that got in
+        there would work in the same tree."""
+        self.loop_failed = False
+        try:
+            with self.store.acquire_lock():
+                try:
+                    return self._run_locked_loop(
+                        goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review
+                    )
+                finally:
+                    self._user_paths = None
+        except LockHeldError as exc:
+            self.loop_failed = True
+            self._emit(format_notice(str(exc), kind="warn", color=supports_color(self.out)))
+            return []
+        except GitDidNotAnswer as exc:
+            self.loop_failed = True
+            self._emit(format_notice(f"git did not answer ({exc}), so what waits for approval is not known: nothing more is run or pushed — pausing for user. Repair the repository and run the loop again.", kind="error", color=supports_color(self.out)))
+            return []
+
+    def _run_locked_loop(
+        self, goal: str, *, max_steps: int, draw_header: bool, auto_cross_review: Optional[bool]
+    ) -> List[TurnOutcome]:
         outcomes: List[TurnOutcome] = []
         consecutive_errors = 0
         color = supports_color(self.out)
         cross_review = self.config.cross_review if auto_cross_review is None else auto_cross_review
 
-        if draw_header and color:
-            pf = self.preflight()
-            if pf.ok:
-                self._draw_header(pf)
+        with_header = draw_header and color
+        pf = self.preflight() if with_header or cross_review else None
+        if pf is not None and with_header and pf.ok:
+            self._draw_header(pf)
 
-        with self._live_lock:
-            self._pause_requested = False
-            self._stop_requested = False
+        self._clear_stop_and_pause()
+
+        self._ensure_state_dir_ignored()
+        verify_on = self.config.run_verify and bool(self.config.verify_command.strip())
+        tree = self._tree_status()
+        if tree is None and (cross_review or verify_on):
+            self.loop_failed = True
+            self._emit(format_notice(f"no agent was run: `git status` does not work in {self.repo_root}, and without it the loop cannot tell what an agent changed, so verify and review would be skipped. Run it inside a git repository, or turn both off (--no-verify --no-review).", kind="error", color=color))
+            return outcomes
+        for chk in pf.checks if pf is not None and cross_review else ():
+            if chk.name == "cross_review" and not chk.ok:
+                self._emit(format_notice(plain_line(chk.detail), kind="warn", color=color))
+        self._warn_of_tracked_state(color=color)
+        self._took_user_files = False
+        self._finish_open_turn(color=color)
+        if self._took_user_files:
+            self.loop_failed = True
+            return outcomes
+        dirty = self._signatures(tree or {})
+        left_by_agents = self._dirty_agent_paths(dirty)
+        self._user_paths = self._user_edits(dirty)
+        if self.config.auto_commit:
+            untouched = self._user_paths.difference(left_by_agents)
+            if untouched:
+                self._emit(format_notice(f"{len(untouched)} uncommitted path(s) that no agent touched stay as they are, out of automatic commits.", kind="warn", color=color))
+            if left_by_agents:
+                self._emit(format_notice(f"{len(left_by_agents)} uncommitted path(s) left by earlier agent turns go into the next automatic commit.", kind="info", color=color))
+            edited = sorted(self._user_paths.intersection(left_by_agents))
+            if edited:
+                self._emit(format_notice(f"{len(edited)} of them changed since, and go in whole with your edits: {_name_paths(edited)}.", kind="warn", color=color))
+        self._resume_pending_review(gated=cross_review or verify_on, color=color)
+        self._remember_destinations()
+        if not self._push_what_was_left(color=color):
+            self.loop_failed = True
+            return outcomes
+
+        def writers() -> List[str]:
+            # Work that waits for approval goes on with its authors while they have quota: each provider
+            # that writes in it is one less that may review it, and with two providers none would be left.
+            return self._unapproved_authors() if cross_review else []
 
         live = LiveTerminalInput(self.handle_live_line, on_buffer_change=self._redraw_spinner)
         with live:
@@ -659,6 +2199,7 @@ class Overseer:
                             break
 
                     queued = self.drain_queued_prompts()
+                    asked = ["\n".join(queued), goal]
                     if queued:
                         joined = "\n".join(f"- {q}" for q in queued)
                         self._emit(format_notice(f"applying {len(queued)} queued prompt(s) before step {step}.", kind="ok", color=color))
@@ -668,20 +2209,20 @@ class Overseer:
                         step_goal = goal
                         record_turn = step == 1
 
-                    before_sha = self.head_sha()
-                    before_status = self.git_status_short()
                     self._emit("")
                     self._emit(format_notice(f"autonomous step {step}/{max_steps}", kind="info", color=color))
-                    try:
-                        outcome = self.ask(step_goal, autonomous_step=step, record_user_turn=record_turn)
-                    except LockHeldError as exc:
-                        self._emit(format_notice(str(exc), kind="warn", color=color))
-                        break
+                    outcome = self.ask(
+                        step_goal, autonomous_step=step, record_user_turn=record_turn, prefer_providers=writers()
+                    )
                     outcomes.append(outcome)
 
                     if outcome.response_text:
                         self._emit(format_response_block(outcome.provider, outcome.response_text, color=color))
 
+                    if self._took_user_files:
+                        self.loop_failed = True
+                    if tree is not None:
+                        self._git_is_silent(color=color)
                     if not outcome.ok:
                         if outcome.status == "PAUSED":
                             self._emit(format_notice(f"paused: {outcome.pause_reason}", kind="warn", color=color))
@@ -691,98 +2232,214 @@ class Overseer:
                         if consecutive_errors >= self.config.max_consecutive_failures:
                             self._emit(format_notice("stopped after consecutive failures.", kind="error", color=color))
                             break
+                        if self.loop_failed:
+                            break
                         continue
 
+                    if self.loop_failed:
+                        break
                     consecutive_errors = 0
-                    changed = (
-                        self.head_sha() != before_sha
-                        or self.git_status_short() != before_status
-                        or not self.is_working_tree_clean()
-                    )
-                    committed_sha = self._commit_tree(outcome.response_text, step, color=color) if changed else ""
-                    review_rejected = False
+                    # Also what earlier turns left without approval, as commits or in the tree.
+                    changed = bool(self._dirty_agent_paths() or self._unapproved_commits(self.head_sha()))
                     impl_provider = outcome.provider
 
-                    with self._live_lock:
-                        stop_now = self._stop_requested
+                    # A step that was stopped, or that waits for the user, is not finished work: its
+                    # changes stay in the tree and go into the commit of the step that finishes them.
+                    finished = (
+                        not self._stop_is_requested()
+                        and outcome.status == "DONE"
+                        and outcome.control_signal != "PAUSE_FOR_USER"
+                    )
+                    committed_sha = ""
+                    commit_branch = ""
+                    if changed and finished:
+                        new_sha = self._commit_tree(outcome.response_text, step, color=color)
+                        if new_sha is None:
+                            self.loop_failed = True
+                            break
+                        if new_sha and not self._unapproved_commits(new_sha):
+                            changed = False  # only the index differed: nothing to review
+                        else:
+                            committed_sha = new_sha
+                            commit_branch = self.current_branch()
+                    elif self.config.auto_commit and self._dirty_agent_paths():
+                        self._emit(format_notice("the step did not finish: its changes stay uncommitted in the working tree, for the next step's commit.", kind="warn", color=color))
 
-                    if not stop_now and cross_review and changed and impl_provider and outcome.control_signal != "PAUSE_FOR_USER":
-                        plan_file, task_id = self._detect_plan_and_task(step_goal, outcome.response_text)
-                        for review_round in range(1, self.config.max_consecutive_failures + 1):
-                            ver_ok, ver_tail = self._run_verify(plan_file=plan_file, task_id=task_id, color=color)
-                            if not ver_ok:
-                                if review_round >= self.config.max_consecutive_failures:
-                                    review_rejected = True
-                                    self._emit(format_notice("verification failed twice; pausing for user.", kind="error", color=color))
+                    # The gate: verify (when configured) and cross-review (when enabled) must both
+                    # pass before a push. `gate_ok` starts False whenever something changed, so
+                    # every path that leaves the gate early (stop, pause, crash, no verdict) is a
+                    # non-approval.
+                    gate_ok = not changed
+                    gate_ran = False
+                    # The commit the gates look at, and its branch.
+                    judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
+
+                    if changed and finished:
+                        if not (cross_review or verify_on):
+                            gate_ok = True  # the user turned both gates off
+                        elif not impl_provider:
+                            gate_ran = True
+                        else:
+                            gate_ran = True
+                            plan_file, task_id = self._verify_values([*reversed(outcome.steers), *asked], outcome.response_text, color=color)
+                            # The reviewer may also be told of a plan that only the agent named.
+                            reviewed_plan = plan_file or self._named_plan(outcome.response_text)
+                            if not any(_plan_rank(reviewed_plan)[:2]):
+                                reviewed_plan = ""
+                            rounds = max(1, self.config.max_consecutive_failures)
+                            rejections = 0  # the other rounds ended in a failed verify
+                            findings = ""  # of the last rejection
+                            for review_round in range(1, rounds + 1):
+                                judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
+                                if self._stop_is_requested():
+                                    self._emit(format_notice("stopped by user request before verify/review; not approved.", kind="warn", color=color))
                                     break
-                                fix_out = self.ask(
-                                    f"Verification command `{self.config.verify_command}` failed:\n```\n{ver_tail}\n```\nFix the root cause, leave edits in the working tree (do NOT run git commit/push), and return with `Suggested commit: <message>`.",
-                                    role="implement_strong",
+                                ver_state, ver_tail = self._run_verify(plan_file=plan_file, task_id=task_id, color=color)
+                                if ver_state == "NO_RESULT":
+                                    break  # nothing for an agent to fix
+                                if ver_state != "PASSED":
+                                    if review_round >= rounds:
+                                        self._emit(format_notice(f"verification failed {review_round - rejections}x; pausing for user.", kind="error", color=color))
+                                        break
+                                    fix_out = self.ask(
+                                        f"Verification command `{self.config.verify_command}` failed:\n```\n{ver_tail}\n```\nFix the root cause, leave edits in the working tree (do NOT run git commit/push), and return with `Suggested commit: <message>`.",
+                                        role="implement_strong",
+                                        record_user_turn=False,
+                                        prefer_providers=writers(),
+                                        gate_turn="fix",
+                                    )
+                                    if fix_out.response_text:
+                                        self._emit(format_response_block(fix_out.provider, fix_out.response_text, color=color))
+                                    if not fix_out.ok or fix_out.status != "DONE" or self._stop_is_requested():
+                                        self._emit(format_notice(f"fix attempt did not complete ({fix_out.pause_reason or 'stopped'}); pausing for user.", kind="warn", color=color))
+                                        break
+                                    # `outcome` stays the step's own turn: its control signal says whether the
+                                    # loop goes on, and a fix turn is not asked for one.
+                                    impl_provider = fix_out.provider or impl_provider
+                                    new_sha = self._commit_tree(fix_out.response_text, step, color=color)
+                                    if new_sha is None:
+                                        break  # the last commit is the one that was not approved: it must not pass for the fix
+                                    committed_sha = new_sha or committed_sha
+                                    continue
+
+                                if not cross_review:
+                                    gate_ok = True
+                                    break
+
+                                rev_role = "re_review" if rejections else "review"
+                                authors = self._unapproved_authors() or [impl_provider]
+                                implementers = ", ".join(authors)
+                                rev_dec = select_provider(rev_role, self.quotas(), exclude=authors[1:], implementer_provider=authors[0], now=self._now())
+                                if not rev_dec.provider:
+                                    reason = rev_dec.reason
+                                    if len(authors) > 1:
+                                        reason = f"mandatory cross-review: {implementers} all wrote part of what waits for approval, and no other provider has quota. Wait for one, or review it yourself and push it, or run again with --no-review"
+                                    self._emit(format_notice(f"paused: {reason}", kind="warn", color=color))
+                                    break
+                                self._emit(format_notice(f"starting {rev_role} (cross-review) with {rev_dec.provider} (implementer: {implementers})", kind="info", color=color))
+                                rev_out = self.ask(
+                                    build_review_request(
+                                        task=step_goal,
+                                        target=self._review_target(judged_sha),
+                                        task_done=outcome.control_signal != "CONTINUE",
+                                        plan_file=reviewed_plan,
+                                        previous_findings=findings,
+                                    ),
+                                    role=rev_role,
+                                    forced_provider=rev_dec.provider,
+                                    forced_reason=f"mandatory cross-review (implementer: {implementers})",
                                     record_user_turn=False,
+                                    exclude_providers=authors,
+                                    gate_turn="review",
+                                )
+                                if rev_out.response_text:
+                                    self._emit(format_response_block(rev_out.provider, rev_out.response_text, color=color))
+                                if not rev_out.ok or rev_out.status != "DONE" or rev_out.provider in authors:
+                                    self._emit(format_notice(f"review did not complete ({rev_out.pause_reason or rev_out.status}); not approved — pausing for user.", kind="warn", color=color))
+                                    break
+                                if rev_out.read_only_writes:
+                                    # What it judged is not what is on disk now, and it was asked to change nothing.
+                                    self._emit(format_notice("review discarded: the working tree changed while it ran; not approved — pausing for user.", kind="warn", color=color))
+                                    break
+                                verdict = parse_review_verdict(rev_out.response_text)
+                                if verdict == "APPROVED":
+                                    gate_ok = True
+                                    break
+                                if not verdict:
+                                    # Neither an approval nor a list of findings: nothing for an agent to fix.
+                                    self._emit(format_notice("review did not end with an `OVERSEER_REVIEW:` verdict line; not approved — pausing for user.", kind="warn", color=color))
+                                    break
+                                rejections += 1
+                                # Without its verdict line: a reviewer that repeats it would reject by quoting.
+                                findings = REJECTED_RE.sub("", rev_out.response_text)
+                                if review_round >= rounds:
+                                    self._emit(format_notice(f"review rejected {rejections}x; pausing for user.", kind="warn", color=color))
+                                    break
+
+                                fix_role = "implement_strong" if review_round >= 2 else "implement"
+                                self._emit(format_notice(f"review ({rev_out.provider}) requested fixes — dispatching {fix_role}...", kind="warn", color=color))
+                                fix_out = self.ask(
+                                    f"The cross-review did not approve your commit. Its findings:\n\n{rev_out.response_text.strip()}\n\n"
+                                    "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`.",
+                                    role=fix_role,
+                                    record_user_turn=False,
+                                    prefer_providers=writers(),
+                                    gate_turn="fix",
                                 )
                                 if fix_out.response_text:
                                     self._emit(format_response_block(fix_out.provider, fix_out.response_text, color=color))
-                                if not fix_out.ok or fix_out.status == "PAUSED":
-                                    review_rejected = True
+                                if not fix_out.ok or fix_out.status != "DONE" or self._stop_is_requested():
+                                    self._emit(format_notice(f"fix attempt did not complete ({fix_out.pause_reason or 'stopped'}); pausing for user.", kind="warn", color=color))
                                     break
-                                outcome = fix_out
                                 impl_provider = fix_out.provider or impl_provider
-                                committed_sha = self._commit_tree(fix_out.response_text, step, color=color) or committed_sha
-                                continue
+                                new_sha = self._commit_tree(fix_out.response_text, step, color=color)
+                                if new_sha is None:
+                                    break  # the last commit is the one that was not approved: it must not pass for the fix
+                                committed_sha = new_sha or committed_sha
 
-                            rev_role = "review" if review_round == 1 else "re_review"
-                            rev_dec = select_provider(rev_role, self.quotas(), implementer_provider=impl_provider, now=self._now())
-                            if not rev_dec.provider:
-                                self._emit(format_notice(f"paused: {rev_dec.reason}", kind="warn", color=color))
-                                review_rejected = True
-                                break
-                            self._emit(format_notice(f"starting {rev_role} (cross-review) with {rev_dec.provider} (implementer: {impl_provider})", kind="info", color=color))
-                            rev_out = self.ask(
-                                f"Review commit `{committed_sha or self.head_sha()}` implemented by `{impl_provider}`.\n"
-                                "Check spec compliance, edge cases, and test quality. Reply with `Spec ✅/❌`, `Approved` or `Rejected`, and any Critical/Important issues.",
-                                role=rev_role,
-                                forced_provider=rev_dec.provider,
-                                forced_reason=f"mandatory cross-review (implementer: {impl_provider})",
-                                record_user_turn=False,
-                            )
-                            if rev_out.response_text:
-                                self._emit(format_response_block(rev_out.provider, rev_out.response_text, color=color))
-                            rejected = bool(re.search(r"\bREJECTED\b|Não aprovado|Spec\s*❌|Needs fixes", rev_out.response_text, re.I))
-                            if not rejected:
-                                review_rejected = False
-                                break
+                    if gate_ran and gate_ok and self._git_is_silent(color=color):
+                        gate_ok = False
+                    if changed and finished and gate_ok:
+                        with signals_held():
+                            self._approve(judged_sha, judged_ref, released=not gate_ran)
+                            self.store.set_unapproved_authors([])
+                            # Not when a fix went to another branch: the user has to look at that one first.
+                            if committed_sha and commit_branch and judged_ref == f"{BRANCH_PREFIX}{commit_branch}":
+                                if self.config.auto_push or judged_ref in self.store.get_unpushed_heads():
+                                    self.store.set_unpushed_head(judged_ref, judged_sha)  # until the push below, or a later one
+                            if self._head_ref() == judged_ref:
+                                # A commit that appeared while the gates ran (the verify command, the user) was not judged.
+                                try:
+                                    self._hold_new_commits(judged_sha, [])
+                                except GitDidNotAnswer:  # the next run asks again
+                                    self.store.set_open_turn({"head": judged_sha, "branches": None, "tree": None, "authors": [], "writes": False})
+                                    raise
 
-                            review_rejected = True
-                            if review_round >= self.config.max_consecutive_failures:
-                                self._emit(format_notice(f"review rejected {review_round}x; pausing for user.", kind="warn", color=color))
-                                break
-
-                            fix_role = "implement_strong" if review_round >= 2 else "implement"
-                            self._emit(format_notice(f"review ({rev_out.provider}) requested fixes — dispatching {fix_role}...", kind="warn", color=color))
-                            fix_out = self.ask(
-                                f"The cross-review rejected your commit with these findings:\n\n{rev_out.response_text.strip()}\n\n"
-                                "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`.",
-                                role=fix_role,
-                                record_user_turn=False,
-                            )
-                            if fix_out.response_text:
-                                self._emit(format_response_block(fix_out.provider, fix_out.response_text, color=color))
-                            if not fix_out.ok or fix_out.status == "PAUSED":
-                                break
-                            outcome = fix_out
-                            impl_provider = fix_out.provider or impl_provider
-                            committed_sha = self._commit_tree(fix_out.response_text, step, color=color) or committed_sha
-
-                    if review_rejected:
+                    if gate_ran and not gate_ok:
+                        self.loop_failed = True
+                        if committed_sha and self.config.auto_push:
+                            self._emit(format_notice(f"not pushed: {committed_sha[:7]} did not pass verify/review and stays local.", kind="warn", color=color))
                         break
 
                     if committed_sha and self.config.auto_push:
-                        branch = self.config.default_branch
-                        rc_p, _, err_p = self._git("push", "origin", f"{committed_sha}:{branch}")
-                        if rc_p == 0:
-                            self._emit(format_notice(f"pushed: origin {committed_sha[:7]}:{branch}", kind="ok", color=color))
-                        else:
-                            self._emit(format_notice(f"push failed ({err_p}); commit kept locally.", kind="warn", color=color))
+                        branch = self.current_branch()
+                        if not gate_ok:
+                            self._emit(format_notice(f"not pushed: {committed_sha[:7]} was not verified/reviewed (turn stopped or paused).", kind="warn", color=color))
+                        elif branch != commit_branch:
+                            # The verify command or an agent switched branches during the gate. A fix may
+                            # sit on either one, and the next step would go on from the wrong one.
+                            self.loop_failed = True
+                            self._emit(format_notice(f"not pushed: the checkout moved from {commit_branch or 'a detached HEAD'} to {branch or 'a detached HEAD'} after the step's commit; {committed_sha[:7]} stays local — pausing for user.", kind="warn", color=color))
+                            break
+                        elif not branch:
+                            self.loop_failed = True
+                            self._emit(format_notice(f"not pushed: HEAD is detached, so there is no branch to push to; {committed_sha[:7]} stays local. `git switch -c <name>` makes one — pausing for user.", kind="warn", color=color))
+                            break
+                        elif self._stop_is_requested():
+                            self._emit(format_notice(f"not pushed: stopped by user request; {committed_sha[:7]} stays local and goes with the next push.", kind="warn", color=color))
+                        elif not self._push(committed_sha, branch, color=color):
+                            self.loop_failed = True
+                            break
 
                     with self._live_lock:
                         should_pause = self._pause_requested or self._stop_requested
@@ -799,11 +2456,17 @@ class Overseer:
                         self._emit(format_notice("goal completed.", kind="ok", color=color))
                         break
                     if outcome.control_signal != "CONTINUE":
+                        self._emit(format_notice("no `OVERSEER_NEXT:` signal in the reply; stopping here.", kind="warn", color=color))
                         break
+                else:
+                    self._emit(format_notice(f"reached max steps ({max_steps}); stopping.", kind="warn", color=color))
             finally:
                 self._live_input = None
                 self._live_status = "idle"
 
+        kept = self.queued_prompt_count()
+        if kept:
+            self._emit(format_notice(f"{kept} queued prompt(s) not used by this run stay for the next one: /queue shows them.", kind="info", color=color))
         return outcomes
 
     def _draw_header(self, pf: PreflightReport) -> Optional[str]:
@@ -811,8 +2474,7 @@ class Overseer:
         clear_screen(self.out)
         quotas = self.quotas(pf)
         now = self._now()
-        d_impl = select_provider("implement", quotas, now=now)
-        d_rev = select_provider("review", quotas, implementer_provider=d_impl.provider or "", now=now)
+        d_impl, d_rev = self.current_route(quotas, now)
         set_terminal_title(f"Overseer · {d_impl.provider or 'waiting'}", self.out)
         self._emit(
             render_banner(
@@ -827,27 +2489,23 @@ class Overseer:
         self._emit("")
         return d_impl.provider
 
-    def run_repl(self, input_fn: Callable[[str], str] = input, *, draw_initial_header: bool = True) -> int:
+    def run_repl(self, input_fn: Callable[[str], str] = read_prompt, *, draw_initial_header: bool = True) -> int:
         color = supports_color(self.out)
         pf = self.preflight()
         if not pf.ok:
             self._emit(format_notice("blocked by preflight:", kind="error", color=color))
             for chk in pf.checks:
                 if not chk.ok:
-                    self._emit(f"  [ERR] {chk.name}: {chk.detail}")
+                    self._emit(f"  [ERR] {chk.name}: {plain_line(chk.detail)}")
             return 1
 
         if draw_initial_header:
             active_provider = self._draw_header(pf) or ""
             if self.config.decisions_dir:
-                ensure_decisions_server(
-                    self.repo_root,
-                    decisions_dir=self.config.decisions_dir,
-                    port=self.config.decisions_port,
-                )
+                self._show_decisions_url(color=color)
         else:
             q_now = self.quotas(pf)
-            active_provider = select_provider("implement", q_now, now=self._now()).provider or ""
+            active_provider = self.current_route(q_now, self._now())[0].provider or ""
 
         while True:
             try:
@@ -857,139 +2515,94 @@ class Overseer:
                 return 0
             if not raw:
                 continue
-            if raw.lower() in ("/exit", "/quit", "exit", "quit"):
+            name, argument = parse_command(raw)
+            if name and not self._command_applies(name, argument, running=False, color=color):
+                continue
+            if name == "/exit":
                 self._emit(format_notice("closed.", kind="info", color=color))
                 return 0
-            if raw == "/clear":
+            if name == "/clear":
                 active_provider = self._draw_header(pf) or active_provider
                 continue
-            if raw == "/help":
-                self._emit(
-                    "Commands:\n"
-                    "  /continue [goal]              start continuous autonomous loop\n"
-                    "  /quotas                       show 5h + weekly quotas and routing\n"
-                    "  /roles                        list specialist profiles\n"
-                    "  /role [name|auto]             pin specialist role\n"
-                    "  /switch [claude|codex|antigravity|auto]  pin preferred provider\n"
-                    "  /decisions                    list pending human decisions\n"
-                    "  /answer <id> <option> [note]  record answer for a pending decision\n"
-                    "  /status                       show session state and cooldowns\n"
-                    "  /clear                        redraw header\n"
-                    "  /new                          clear session memory\n"
-                    "  /exit                         exit Overseer"
-                )
+            if name == "/help":
+                sections = (("Commands:", _usages("prompt", "both")), ("While a turn or the loop is running:", _usages("run")))
+                for title, commands in sections:
+                    self._emit("\n".join([title, *(f"  {c.usage:<41} {c.summary}" for c in commands)]))
                 continue
-            if raw == "/quotas":
-                q = self.quotas(pf)
-                ts = self._now()
-                for row in q.values():
-                    self._emit(format_colored_quota_row(row, ts, color=color))
-                d_impl = select_provider("implement", q, now=ts)
-                d_rev = select_provider("review", q, implementer_provider=d_impl.provider or "", now=ts)
-                active_provider = d_impl.provider or active_provider
-                self._emit(format_notice(f"implement: {d_impl.provider or 'none'} │ review: {d_rev.provider or 'none'}", kind="info", color=color))
+            if name == "/queue":
+                self._queue_command(argument, color=color)
                 continue
-            if raw == "/roles":
+            if name == "/quotas":
+                active_provider = self._show_quotas(pf, color=color) or active_provider
+                continue
+            if name == "/roles":
                 for p in SPECIALISTS.values():
                     self._emit(f"  {p.role:<18s} claude={p.claude_model}/{p.claude_effort:<6s} codex={p.codex_effort:<6s} agy={p.agy_model}")
                 continue
-            if raw.startswith("/role"):
-                parts = raw.split(maxsplit=1)
-                target = parts[1].strip().lower() if len(parts) > 1 else "auto"
-                sdata = self.session.load()
+            if name == "/role":
+                target = argument.lower() or "auto"
                 if target == "auto":
-                    sdata["pinned_role"] = ""
-                    self.session.save(sdata)
+                    self.session.set_pinned_role("")
                     self._emit(format_notice("automatic specialist inference re-enabled.", kind="ok", color=color))
                 elif target in SPECIALISTS:
-                    sdata["pinned_role"] = target
-                    self.session.save(sdata)
+                    self.session.set_pinned_role(target)
                     self._emit(format_notice(f"specialist pinned to '{target}'.", kind="ok", color=color))
                 else:
                     self._emit(format_notice(f"valid roles: auto, {', '.join(SPECIALISTS.keys())}", kind="warn", color=color))
                 continue
-            if raw.startswith("/switch"):
-                parts = raw.split(maxsplit=1)
-                target = parts[1].strip().lower() if len(parts) > 1 else "auto"
-                if target == "auto":
-                    self.session.set_pinned_provider("")
-                    self._emit(format_notice("automatic quota routing re-enabled.", kind="ok", color=color))
-                elif target in ("claude", "codex", "antigravity"):
-                    self.session.set_pinned_provider(target)
-                    active_provider = target
-                    self._emit(format_notice(f"preferred provider pinned to '{target}'.", kind="ok", color=color))
-                else:
-                    self._emit(format_notice("usage: /switch claude | codex | antigravity | auto", kind="warn", color=color))
+            if name == "/switch":
+                self._switch_command(argument, color=color)
+                active_provider = self.session.load().get("pinned_provider") or active_provider
                 continue
-            if raw == "/decisions":
-                open_items, answered = self.decisions.open_and_answered()
-                if not open_items and not answered:
-                    self._emit(format_notice("no pending decisions.", kind="ok", color=color))
-                    continue
-                for item in open_items:
-                    self._emit(f"  [open] {item.get('id')} — {item.get('title') or item.get('titulo')}")
-                for pair in answered:
-                    ans = pair["answer"]
-                    opt = ans.get("option") or ans.get("opcao") or ans.get("escolha")
-                    self._emit(f"  [answered] {pair['item'].get('id')} -> {opt}")
-                url = ensure_decisions_server(
-                    self.repo_root,
-                    decisions_dir=self.config.decisions_dir,
-                    port=self.config.decisions_port,
-                )
-                self._emit(format_notice(f"Pending Decisions UI: {url}", kind="info", color=color))
+            if name == "/decisions":
+                if self._decisions_command(color=color):
+                    self._show_decisions_url(color=color)
                 continue
-            if raw.startswith("/answer"):
-                parts = raw.split(maxsplit=3)
-                if len(parts) < 3:
-                    self._emit(format_notice("usage: /answer <id> <option> [note]", kind="warn", color=color))
-                    continue
-                try:
-                    entry = self.decisions.answer(parts[1], parts[2], parts[3] if len(parts) > 3 else "")
-                    self._emit(format_notice(f"answer saved: {entry['item_id']} -> {entry['option']}", kind="ok", color=color))
-                except KeyError as exc:
-                    self._emit(format_notice(str(exc), kind="error", color=color))
+            if name == "/answer":
+                self._answer_command(argument, color=color)
                 continue
-            if raw == "/new":
+            if name == "/new":
                 self.session.reset()
                 active_provider = self._draw_header(pf) or active_provider
                 self._emit(format_notice("session memory cleared.", kind="ok", color=color))
                 continue
-            if raw == "/status":
+            if name == "/status":
                 sdata = self.session.load()
+                logins = ", ".join(sorted(self.store.failed_logins(self._now())))
                 self._emit(
                     format_notice(
                         f"turns={sdata.get('turn_count', 0)}, active={sdata.get('active_provider') or '-'}, "
-                        f"pinned={sdata.get('pinned_provider') or 'auto'}, cooldowns={self.store.get_cooldowns()}",
+                        f"pinned={sdata.get('pinned_provider') or 'auto'}, cooldowns={self.store.get_cooldowns()}"
+                        + (f", login failed={logins}" if logins else ""),
                         kind="info",
                         color=color,
                     )
                 )
                 continue
-            if raw.startswith("/continue"):
-                goal = raw[len("/continue"):].strip() or "Continue the project following the current plan."
+            if name == "/continue":
+                if argument.lower() == "help":
+                    self._usage("/continue", color=color)
+                    continue
+                goal = argument or "Continue the project following the current plan."
                 try:
                     outcomes = self.run_autonomous_loop(goal, draw_header=False)
                 except KeyboardInterrupt:
-                    self.drain_queued_prompts()
-                    self._emit("\n" + format_notice("interrupted — back at prompt.", kind="warn", color=color))
+                    self._discard_queue_on_interrupt(color=color)
                     continue
                 if outcomes and outcomes[-1].provider:
                     active_provider = outcomes[-1].provider
                 continue
 
-            pending_prompts: List[str] = [raw]
-            while pending_prompts:
-                current_prompt = pending_prompts.pop(0)
+            current_prompt = raw
+            while current_prompt:
+                self._clear_stop_and_pause()
                 live = LiveTerminalInput(self.handle_live_line, on_buffer_change=self._redraw_spinner)
                 with live:
                     self._live_input = live
                     try:
                         outcome = self.ask(current_prompt)
                     except KeyboardInterrupt:
-                        self.drain_queued_prompts()
-                        pending_prompts.clear()
-                        self._emit("\n" + format_notice("interrupted — back at prompt.", kind="warn", color=color))
+                        self._discard_queue_on_interrupt(color=color)
                         outcome = None
                         break
                     except LockHeldError as exc:
@@ -1007,7 +2620,13 @@ class Overseer:
                     self._emit(format_response_block(outcome.provider, outcome.response_text, color=color))
                 if not outcome.ok or outcome.status == "PAUSED":
                     self._emit(format_notice(outcome.pause_reason, kind="warn", color=color))
-                queued = self.drain_queued_prompts()
-                if queued:
-                    self._emit(format_notice(f"processing {len(queued)} queued prompt(s)...", kind="ok", color=color))
-                    pending_prompts.extend(queued)
+                with self._live_lock:
+                    # /stop has already dropped what was typed before it: what is left came after.
+                    pause = self._pause_requested and not self._stop_requested
+                    waiting = len(self._steer_queue)
+                if pause and waiting:
+                    self._emit(format_notice(f"paused by user request: {waiting} queued prompt(s) run after your next prompt; /queue shows them.", kind="warn", color=color))
+                    break
+                current_prompt = self._next_queued_prompt()
+                if current_prompt:
+                    self._emit(format_notice(f"processing {waiting} queued prompt(s)...", kind="ok", color=color))
