@@ -2,35 +2,82 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import os
 import pathlib
 import re
+import signal
 import subprocess
 import threading
 import time
-from typing import Dict, List, Optional, Type
+from typing import Any, Dict, Iterator, List, Optional, Set, TextIO, Tuple, Type, Union
 
-from .specialists import get_specialist
+from .specialists import ROLE_ALIASES, get_specialist
+from .state import atomic_write_text
 
+# A phrase such as "rate limit" only reads as an error when the message stops there or says what
+# happened to it: "rate limit exceeded", but not "rate limit middleware".
+_PHRASE_END = r"(?=[\s_-]*(?:$|[^\w\s]|exceeded|reached|hit|error|has\b|for\b|resets?\b|until\b))"
+
+# Messages a CLI prints in place of an answer, addressed to the account owner. They are specific
+# enough to be recognised without an "error:" prefix, even as the whole output of a run that exited 0.
+LIMIT_BANNERS = (
+    rf"you(?:['’]ve| have) (?:hit|reached) your (?:[\w'’-]+ ){{0,4}}limit{_PHRASE_END}",
+    rf"you(?:['’]re| are) (?:now )?out of (?:[\w-]+ ){{0,2}}(?:usage|credits){_PHRASE_END}",
+    rf"your (?:org|organization|workspace|account) is out of (?:[\w-]+ ){{0,2}}(?:usage|credits){_PHRASE_END}",
+    rf"(?:claude (?:ai |code )?usage limit|(?:individual|third-party) quota) reached{_PHRASE_END}",
+)
+AUTH_BANNERS = (
+    r"(?:not logged in|(?:session|login) expired|login reached its time limit|invalid api key|(?:oauth|access|refresh) token)\b"
+    r"[^\n]{0,200}(?:run /login|sign in again|log in again)",
+    r"failed to authenticate: (?:oauth|your claude\.ai login|this login)\b",
+    r"your (?:(?:access |refresh )?token|authentication session) could not be refreshed",
+)
+
+# Technical wording, also common in code and prose: only looked for in a provider's own error message.
 RATE_LIMIT_PATTERNS = (
-    r"\b429\b",
-    r"rate[\s_-]*limit",
-    r"too many requests",
-    r"usage limit",
-    r"quota exceeded",
-    r"hit your limit",
-    r"resource_exhausted",
+    r"\b(?:http(?:/[\d.]+)?|status|code|error|rejected)\W{0,3}(?:code\W{0,3})?429\b",
+    rf"(?:\b429\W{{1,3}})?too many requests{_PHRASE_END}",
+    rf"(?<!\w)rate[\s_-]*limit(?:s|ed)?{_PHRASE_END}",
+    rf"usage limit{_PHRASE_END}",
+    rf"quota (?:has been )?(?:exceeded|reached|exhausted){_PHRASE_END}",
+    rf"exceeded your (?:current )?quota{_PHRASE_END}",
+    rf"hit your limit{_PHRASE_END}",
+    rf"resource(?:_| has been )exhausted{_PHRASE_END}",
 )
-
 AUTH_ERROR_PATTERNS = (
-    r"not logged in",
-    r"authentication failed",
-    r"invalid api key",
-    r"unauthorized",
-    r"re-?authenticate",
+    rf"not logged in{_PHRASE_END}",
+    rf"authentication[\s_](?:failed|error){_PHRASE_END}",
+    rf"failed to authenticate{_PHRASE_END}",
+    rf"invalid api key{_PHRASE_END}",
+    rf"(?<!\w)unauthorized{_PHRASE_END}",
+    r"(?:please |(?<=\S ))re-?authenticate",
 )
 
-STATUS_TOKENS = ("DONE_WITH_CONCERNS", "NEEDS_CONTEXT", "BLOCKED", "DONE")
+# (status, reason, banner regex, regex for the text of an error message)
+_ERROR_KINDS = tuple(
+    (status, reason, re.compile("|".join(banners), re.I), re.compile("|".join(banners + patterns), re.I))
+    for status, reason, banners, patterns in (
+        ("RATE_LIMIT", "rate limit / quota reached", LIMIT_BANNERS, RATE_LIMIT_PATTERNS),
+        ("AUTH_ERROR", "provider authentication error", AUTH_BANNERS, AUTH_ERROR_PATTERNS),
+    )
+)
+
+# Where a message starts, past icons, quotes and a `program:` prefix. Diff lines never qualify.
+_MESSAGE_START = re.compile(r"[^\w+@-]*(?:[\w.-]+:\s+)?")
+_ERROR_LINE = re.compile(
+    r"(?![+@-])(?:[EF]\d{4} "
+    r"|.{0,60}?(?:\b\w*(?i:error|failed|fatal)\s*(?::\s+\S|\(\d{3}\b)|\b(?:ERROR|FATAL|AGY_ERROR)\b))"
+)
+# glog info/warning lines: routine noise (agy logs "not logged into Antigravity" on every run).
+_ROUTINE_LOG_LINE = re.compile(r"[IWD]\d{4} \d\d:")
+# The message that explains why a CLI stopped is at the end of its log; what comes before it is the
+# transcript of the work (diffs, sources, test output).
+_ERROR_TAIL_LINES = 20
+
+# In the order in which they count when a reply reports several.
+STATUS_TOKENS = ("NEEDS_CONTEXT", "BLOCKED", "DONE_WITH_CONCERNS", "DONE")
 
 
 @dataclasses.dataclass
@@ -47,23 +94,234 @@ class ProviderResult:
     retry_after_seconds: Optional[float] = None
 
 
-def _extract_session_id(text: str) -> str:
-    for pat in (
-        r"session[_\s-]*id\s*[:=]\s*([a-zA-Z0-9._-]{6,})",
-        r"conversation[_\s-]*id\s*[:=]\s*([a-zA-Z0-9._-]{6,})",
-    ):
-        m = re.search(pat, text, re.I)
-        if m:
-            return m.group(1).strip()
+def _extract_session_id(log_text: str) -> str:
+    """The id a CLI prints on a line of its own (`session id: 0199...`) in its log.
+
+    The answer is never searched: it is model output, where `session_id = ...` is just code.
+    """
+    m = re.search(
+        r"(?im)^[ \t]*(?:session|conversation)[ _-]*id[ \t]*[:=][ \t]*(?=[a-z._-]*\d)([a-z0-9][a-z0-9._-]{5,})[ \t]*$",
+        log_text,
+    )
+    return m.group(1) if m else ""
+
+
+# Models decorate signal lines (backticks, bold, indentation, a trailing period); tolerate that
+# around the label and the token, but still require the signal to start its line. `\b` does not end a
+# token here: the underscore of _italics_ counts as part of the word.
+SIGNAL_LEAD = r"^[ \t>#*`_-]*"
+SIGNAL_COLON = r"[ \t*`_]*:[ \t*`_]*"
+_CONTROL_RE = re.compile(
+    rf"(?im){SIGNAL_LEAD}OVERSEER_NEXT{SIGNAL_COLON}(CONTINUE|DONE|PAUSE_FOR_USER)(?![a-z0-9])[ \t*`_]*(.*)$"
+)
+
+
+def parse_control_signal(text: str) -> Tuple[str, str]:
+    """Returns the last control signal of the reply and the note written after it, if any.
+
+    CONTINUE and DONE take a note only behind punctuation, as in `DONE (goal completed)`: a sentence
+    such as "DONE when the tests pass" is not a signal. PAUSE_FOR_USER takes any text, because missing
+    it would publish work that waits for the user.
+    """
+    found = "", ""
+    for match in _CONTROL_RE.finditer(text):
+        signal, note = match.group(1).upper(), match.group(2)
+        if signal == "PAUSE_FOR_USER" or not note.strip() or note[0] in ":.(-–—":
+            found = signal, re.sub(r"^[:.–—-]", "", note).strip().rstrip("*`_. ")
+    return found
+
+
+_CONTROL_LINE = re.compile(r"[\s>*_`-]*OVERSEER_[A-Z]+\s*:")
+_LIST_MARKER = r"(?:[-*+•]|\d+[.)])\s+"
+_COMMIT_LABEL = re.compile(
+    rf"\s*(?:#{{1,6}}\s+|{_LIST_MARKER})?(?P<open>[*_`]*)"
+    r"(?P<label>suggested\s+commit(?:\s+message)?|commit(?:\s+message|\s+sugerido)?)"
+    r"(?P<close>[*_`]*)\s*:(?P<value>.*)",
+    re.I,
+)
+_CONVENTIONAL_HEADER = re.compile(r"[a-z]+(?:\([^)]*\))?!?:\s*\S")
+
+
+def _message_below(lines: List[str]) -> str:
+    """The message when the label stands alone and the text comes under it, maybe in a code block."""
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith(("```", "~~~")):
+            return "" if _CONTROL_LINE.match(stripped) else re.sub(rf"^{_LIST_MARKER}", "", stripped)
     return ""
 
 
-def _extract_suggested_commit(text: str) -> str:
-    m = re.search(
-        r"(?im)^(?:\*{0,2})?(?:suggested\s+commit|commit(?:\s+message|\s+sugerido)?)(?:\*{0,2})?\s*:\s*`?([^\n`]+)`?",
-        text,
-    )
-    return m.group(1).strip() if m else ""
+def _strip_markdown_wrapping(value: str) -> str:
+    """Removes decoration around the whole message; inline code inside it is part of the message."""
+    while True:
+        value = value.strip()
+        code = re.match(r"(`{1,2})(.+?)\1", value)
+        if code and _CONVENTIONAL_HEADER.match(code.group(2).strip()):
+            return code.group(2).strip()  # `feat: add x` (a remark after it is not the message)
+        wrapped = re.fullmatch(r"(`{1,2}|\*\*|__|[*_\"'])(.+)\1", value)
+        if not wrapped or wrapped.group(1) in wrapped.group(2):
+            return value
+        value = wrapped.group(2)
+
+
+def extract_suggested_commit(text: str) -> str:
+    """The message of the first `Suggested commit: <message>` line, without markdown decoration.
+
+    Accepts a list marker or heading, and bold or code around the label, the message or both.
+    Returns "" when no line carries a message.
+    """
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        m = _COMMIT_LABEL.match(line)
+        if not m:
+            continue
+        value = m.group("value").strip()
+        if m.group("open") and not m.group("close"):
+            # Decoration opened before the label closes right after the colon or at the end of the line.
+            closing = m.group("open")[::-1]
+            if value.startswith(closing):
+                value = value[len(closing) :]
+            elif value.endswith(closing):
+                value = value[: -len(closing)]
+        value = _strip_markdown_wrapping(value) or _strip_markdown_wrapping(_message_below(lines[idx + 1 :]))
+        # A bare "Commit:" also introduces a sha or a remark ("Commit: left to Overseer").
+        if value and (m.group("label").lower() != "commit" or _CONVENTIONAL_HEADER.match(value)):
+            return value
+    return ""
+
+
+def _banner_kind(line: str) -> Tuple[str, str]:
+    start = _MESSAGE_START.match(line).end()  # type: ignore[union-attr]
+    for status, reason, banner, _ in _ERROR_KINDS:
+        if banner.match(line, start):
+            return status, reason
+    return "", ""
+
+
+def _error_kind(lines: List[str]) -> Tuple[str, str]:
+    """(status, reason) of the last provider error in `lines`, or two empty strings.
+
+    Technical wording counts only in a line that is itself an error message: one with an error prefix,
+    or the final line when it starts with that wording.
+    """
+    for idx, line in enumerate(reversed(lines)):
+        kind = _banner_kind(line)
+        if kind[0]:
+            return kind
+        is_error = _ERROR_LINE.match(line)
+        if not is_error and idx > 0:
+            continue
+        start = _MESSAGE_START.match(line).end()  # type: ignore[union-attr]
+        for status, reason, _, message in _ERROR_KINDS:
+            if message.search(line) if is_error else message.match(line, start):
+                return status, reason
+    return "", ""
+
+
+def _provider_error(*, answer: str, log_text: str, failed: bool) -> Tuple[str, str]:
+    """Limit or authentication error reported by the CLI itself, as (status, reason).
+
+    The answer is model output and may legitimately talk about "429", "rate limit" or "unauthorized",
+    so in it only a banner that replaces the answer counts or, when the run failed, its closing line.
+    """
+    answer_lines = [ln.strip() for ln in answer.splitlines() if ln.strip()]
+    if 0 < len(answer_lines) <= 3:
+        kind = _banner_kind(answer_lines[0])
+        if kind[0]:
+            return kind
+    if not failed:
+        return "", ""
+    kind = _error_kind(answer_lines[-1:])
+    if kind[0]:
+        return kind
+    log_lines = [ln.strip() for ln in log_text.splitlines() if ln.strip()]
+    return _error_kind([ln for ln in log_lines if not _ROUTINE_LOG_LINE.match(ln)][-_ERROR_TAIL_LINES:])
+
+
+_STATUS_NAMES = "|".join(STATUS_TOKENS)
+# What may stand between the token and the reason. Without it ("STATUS: BLOCKED pauses the loop") the line
+# is prose, and "STATUS: BLOCKED | DONE" lists the possible states.
+_REASON_SEPARATOR = (
+    r"(?:[:;\u2013\u2014\u2192]|(?<=\s)-+>?|-+>?(?=\s)|\.(?=[\s*`_])|(?=[(\[])"
+    rf"|[,|](?![\s*`_]*(?:or\s+[*`_]*)?(?:{_STATUS_NAMES})))"
+)
+_STATUS_LABEL = r"[\s>#*`_-]*(?i:status)[*`_]*\s*:[\s*`_]*"
+_LABELLED_STATUS = re.compile(
+    rf"{_STATUS_LABEL}(?P<token>{_STATUS_NAMES})[\s*`_]*(?:(?:\.[\s*`_.]*)?|{_REASON_SEPARATOR}(?P<reason>.*))"
+)
+# In the opening and the closing line, where a report stands, these two need no separator: missing one would
+# publish work that waits for the user.
+_STOPPING_STATUS = re.compile(
+    rf"{_STATUS_LABEL}(?P<token>NEEDS_CONTEXT|BLOCKED)(?!\w)"
+    rf"(?![\s*`_]*(?:[/|,]|or\s)[\s*`_]*(?:or\s+[*`_]*)?(?:{_STATUS_NAMES}))(?P<reason>.*)"
+)
+# "`STATUS: BLOCKED` - pauses the loop" explains the marker instead of using it.
+_EXPLAINED_STATUS = re.compile(rf"[^`\w]*`(?i:status)\s*:\s*(?:{_STATUS_NAMES})`[\s*`_.]*[^\s*`_.]")
+_BARE_STATUS = re.compile(rf" {{0,3}}(?:#+ +)?[*`_]*({_STATUS_NAMES})[*`_.]*\s*")
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})([^`]*)")
+
+
+def next_fence(fence: str, line: str) -> str:
+    """The code fence that is open after `line`, when `fence` ("" for none) was open before it."""
+    match = _FENCE.fullmatch(line)
+    if match and not fence:
+        return match.group(1)
+    return "" if match and match.group(1).startswith(fence) and not match.group(2).strip() else fence
+
+
+def _lines_outside_code_blocks(text: str) -> List[str]:
+    kept: List[str] = []
+    block: List[str] = []
+    fence = ""
+    for line in text.splitlines():
+        before, fence = fence, next_fence(fence, line)
+        if fence and not before:
+            block = []
+        elif fence:
+            block.append(line)
+        elif not before:
+            kept.append(line)
+    # A block that never closes would hide the rest of the report, status line included.
+    return kept + block if fence else kept
+
+
+def _clean_reason(text: str) -> str:
+    """The reason without the brackets around it or the end of a decoration that began before it."""
+    text = text.strip()
+    for mark in ("**", "`", "*"):  # not "_", which is part of names such as API_KEY
+        if text.count(mark) % 2 == 0:
+            continue
+        if text.endswith(mark):
+            text = text[: -len(mark)].rstrip()
+        elif text.startswith(mark):
+            text = text[len(mark) :].lstrip()
+    bracketed = re.fullmatch(r"[(\[]([^()\[\]]*)[)\]]\.?", text)
+    return bracketed.group(1).strip() if bracketed else text
+
+
+def _reported_status(answer: str) -> Tuple[str, str]:
+    """The status the agent reported and the reason it gave on the same line, or two empty strings.
+
+    `STATUS: <token>` counts on any line, alone or followed by a separator and the reason. A bare token,
+    or a reason without a separator, is a report only in the opening or the closing line; elsewhere (a
+    list of state names, quoted output) it is content, like a word inside prose.
+    """
+    lines = [ln for ln in _lines_outside_code_blocks(answer) if ln.strip()]
+    body = [ln for ln in lines if not _CONTROL_LINE.match(ln) and not _COMMIT_LABEL.match(ln)]
+    ends = body[:1] + body[-1:]
+    labelled = [
+        _LABELLED_STATUS.fullmatch(ln) or (_STOPPING_STATUS.fullmatch(ln) if ln in ends else None)
+        for ln in lines
+        if not _EXPLAINED_STATUS.match(ln)
+    ]
+    bare = [_BARE_STATUS.fullmatch(ln) for ln in ends]
+    reported = [(m.group("token"), _clean_reason(m.group("reason") or "")) for m in labelled if m]
+    reported += [(m.group(1), "") for m in bare if m]
+    for token in STATUS_TOKENS:
+        reasons = [reason for name, reason in reported if name == token]
+        if reasons:
+            return token, next(filter(None, reasons), "")
+    return "", ""
 
 
 def classify_output(
@@ -77,9 +335,8 @@ def classify_output(
     log_path: pathlib.Path,
     timed_out: bool = False,
 ) -> ProviderResult:
-    combined = f"{out_text}\n{log_text}"
-    session_id = _extract_session_id(combined)
-    suggested_commit = _extract_suggested_commit(out_text)
+    session_id = _extract_session_id(log_text)
+    suggested_commit = extract_suggested_commit(out_text)
 
     if timed_out:
         return ProviderResult(
@@ -93,35 +350,23 @@ def classify_output(
             reason="execution timed out",
         )
 
-    # Ignore transient startup noise in debug logs when the CLI succeeded and produced output.
-    error_scan = combined if (exit_code != 0 or not out_text.strip()) else out_text
-
-    if any(re.search(pat, error_scan, re.I) for pat in RATE_LIMIT_PATTERNS):
+    answered = bool(out_text.strip())
+    error_status, error_reason = _provider_error(
+        answer=out_text, log_text=log_text, failed=exit_code != 0 or not answered
+    )
+    if error_status:
         return ProviderResult(
             provider=provider,
             role=role,
-            status="RATE_LIMIT",
+            status=error_status,
             exit_code=exit_code,
             out_path=out_path,
             log_path=log_path,
             session_id=session_id,
-            reason="rate limit / quota reached",
-            retry_after_seconds=1800.0,
+            reason=error_reason,
         )
 
-    if any(re.search(pat, error_scan, re.I) for pat in AUTH_ERROR_PATTERNS):
-        return ProviderResult(
-            provider=provider,
-            role=role,
-            status="AUTH_ERROR",
-            exit_code=exit_code,
-            out_path=out_path,
-            log_path=log_path,
-            session_id=session_id,
-            reason="provider authentication error",
-        )
-
-    if exit_code != 0:
+    if exit_code != 0 or not answered:
         return ProviderResult(
             provider=provider,
             role=role,
@@ -130,22 +375,22 @@ def classify_output(
             out_path=out_path,
             log_path=log_path,
             session_id=session_id,
-            reason=f"provider exited with code {exit_code}",
+            reason=f"provider exited with code {exit_code}" + ("" if answered else " without an answer"),
         )
 
-    for token in STATUS_TOKENS:
-        if re.search(rf"\b{token}\b", out_text):
-            return ProviderResult(
-                provider=provider,
-                role=role,
-                status=token,
-                exit_code=0,
-                out_path=out_path,
-                log_path=log_path,
-                session_id=session_id,
-                suggested_commit=suggested_commit,
-                reason=f"report indicated {token}",
-            )
+    token, token_reason = _reported_status(out_text)
+    if token:
+        return ProviderResult(
+            provider=provider,
+            role=role,
+            status=token,
+            exit_code=0,
+            out_path=out_path,
+            log_path=log_path,
+            session_id=session_id,
+            suggested_commit=suggested_commit,
+            reason=f"report indicated {token}" + (f": {token_reason}" if token_reason else ""),
+        )
 
     return ProviderResult(
         provider=provider,
@@ -160,10 +405,222 @@ def classify_output(
     )
 
 
+# Roles the loop derives on its own use the spec of the role they come from.
+_BASE_ROLES = {"implement_strong": "implement", "re_review": "review", "final_review": "review"}
+
+
+# How long a cancelled CLI has to exit on its own before it is killed.
+_STOP_GRACE_SECONDS = 3.0
+_KILL_WAIT_SECONDS = 2.0
+SIGNAL_HOLD_SECONDS = 5  # how long the records of a turn, which take a moment, may keep a Ctrl+C waiting
+_PS = "/bin/ps"  # not whatever has that name in PATH
+_PS_TIMEOUT_SECONDS = 2.0
+
+
+def _open_private(path: pathlib.Path) -> TextIO:
+    """Opens an empty file that only the owner can read. A file left by an earlier run is removed
+    instead of truncated, because it would keep its old mode."""
+    path.unlink(missing_ok=True)
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8")
+
+
+def _open_to_read(path: pathlib.Path) -> TextIO:
+    """Opened before the CLI starts, it can still be read after an agent that cleans ignored files
+    (`git clean -fdx`) removed it. It has a position of its own: the CLI keeps writing at the end."""
+    return path.open("r", encoding="utf-8", errors="ignore")
+
+
+def _read_text(path: pathlib.Path) -> str:
+    """Empty when the file is gone: an agent can clean ignored files, this turn's included."""
+    return path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
+
+
+def _append_private(path: pathlib.Path, text: str) -> None:
+    """Creates the file, and its directory, again when the agent removed them during the turn."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+@contextlib.contextmanager
+def _removed_on_exit(*paths: pathlib.Path) -> Iterator[None]:
+    try:
+        yield
+    finally:
+        for path in paths:
+            with contextlib.suppress(OSError):  # must not replace the exception that is on its way out
+                path.unlink(missing_ok=True)
+
+
+def _record_output(
+    log_path: pathlib.Path, stdout: TextIO, stderr: TextIO, note: str = "", *, stderr_in_log: bool
+) -> Tuple[str, str]:
+    """Adds what the CLI printed to the log, then `note`. Returns its stdout and the log as it was
+    before stdout was copied there: stdout is the answer, not a provider message."""
+    stdout_text = stdout.read()
+    if not stderr_in_log or not log_path.is_file():
+        _append_private(log_path, stderr.read())
+    log_text = _read_text(log_path)
+    added = ("\n" + stdout_text if stdout_text else "") + note
+    if added:
+        _append_private(log_path, added)
+    return stdout_text, log_text
+
+
+def _with_descendants(groups: List[int]) -> List[int]:
+    """These process groups, then those of everything that descends from their members: an agent CLI
+    gives the commands it runs a group or a session of their own. When `ps` cannot tell, only the first."""
+    try:
+        listing = subprocess.run(
+            [_PS, "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_PS_TIMEOUT_SECONDS,
+            check=True,
+        )
+        rows = [(int(pid), int(parent), int(group)) for pid, parent, group in map(str.split, listing.stdout.splitlines())]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return groups
+    found = dict.fromkeys(groups)
+    members: Set[int] = set()
+    grew = True
+    while grew:
+        new = [(pid, group) for pid, parent, group in rows if pid not in members and (group in found or parent in members)]
+        members.update(pid for pid, _ in new)
+        found.update(dict.fromkeys(group for _, group in new))
+        grew = bool(new)
+    found.pop(os.getpgrp(), None)  # they are in other sessions, so it cannot be there: never to be risked
+    return list(found)
+
+
+def _group_alive(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except (ProcessLookupError, PermissionError):  # macOS answers EPERM when only zombies are left
+        return False
+    return True
+
+
+def stop_process_tree(proc: "subprocess.Popen[Any]") -> None:
+    """Ends a process started in a session of its own and whatever it started (tests, dev servers).
+    Waits for all of them, so nothing is still writing to the repository when the next turn begins.
+
+    SIGTERM goes first because git removes its lock files on it: a leftover `index.lock` would block
+    every later git command in the repository.
+    """
+    if os.name != "posix":
+        proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(_KILL_WAIT_SECONDS)
+        return
+    groups = [proc.pid]
+
+    def send(signum: int) -> None:
+        for group in groups:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signum)
+
+    def alive() -> bool:
+        running = proc.poll() is None
+        # One that is gone is forgotten: its number may be given to a process that is not ours.
+        groups[:] = filter(_group_alive, groups)
+        return running or bool(groups)
+
+    def wait(seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    try:
+        groups = _with_descendants(groups)  # before the signal: what loses its parent cannot be found any more
+        send(signal.SIGTERM)
+        wait(_STOP_GRACE_SECONDS)
+    finally:  # one more Ctrl+C must not spare a process that ignores SIGTERM
+        if alive():
+            try:
+                groups = _with_descendants(groups)
+            finally:
+                send(signal.SIGKILL)
+                wait(_KILL_WAIT_SECONDS)
+
+
+@contextlib.contextmanager
+def signals_held() -> Iterator[None]:
+    """Makes what would end Overseer wait until the block is done: cut short, it would leave commits or files
+    of an agent without a record. When the block hangs, one more signal after SIGNAL_HOLD_SECONDS ends it;
+    the next run then finds the open turn."""
+    if threading.current_thread() is not threading.main_thread():  # the only one that gets signals
+        yield
+        return
+    held: List[Tuple[int, float]] = []
+    previous: Dict[int, Any] = {}
+
+    def release() -> None:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+    def hold(signum: int, _frame: object) -> None:
+        held.append((signum, time.monotonic()))
+        if len(held) > 1 and held[-1][1] - held[0][1] >= SIGNAL_HOLD_SECONDS:
+            release()
+            signal.raise_signal(signum)
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):  # Windows has only the first two
+        signum = getattr(signal, name, None)
+        if signum is not None and signal.getsignal(signum) not in (None, signal.SIG_IGN):
+            previous[signum] = signal.signal(signum, hold)
+    try:
+        yield
+    finally:
+        release()
+        for signum in sorted({signum for signum, _ in held}, key=signal.SIGINT.__eq__):
+            signal.raise_signal(signum)  # Ctrl+C last: at the prompt it does not end Overseer, the others do
+
+
+def start_process(command: Union[str, List[str]], **options: Any) -> "subprocess.Popen[Any]":
+    """Popen in a session of its own. A signal that comes while the process starts waits until there is
+    something to stop: an exception inside Popen would leave it running."""
+    proc = None
+    try:
+        with signals_held():
+            proc = subprocess.Popen(command, start_new_session=os.name == "posix", **options)
+        return proc
+    except BaseException:
+        if proc is not None:
+            stop_process_tree(proc)
+        raise
+
+
+@contextlib.contextmanager
+def _exit_on_termination() -> Iterator[None]:
+    """The CLI runs in its own session, so closing the terminal does not reach it. While it runs, the
+    signals that would kill Overseer on the spot raise SystemExit instead, and the CLI is stopped on
+    the way out."""
+    previous = {}
+    if os.name == "posix" and threading.current_thread() is threading.main_thread():
+
+        def leave(signum: int, _frame: object) -> None:
+            raise SystemExit(128 + signum)
+
+        for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT):
+            if signal.getsignal(signum) is signal.SIG_DFL:  # `nohup` and custom handlers stay in charge
+                previous[signum] = signal.signal(signum, leave)
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 class ProviderAdapter:
     """Base adapter for plugging any subscription CLI agent into Overseer."""
 
     name: str = ""
+    # Executable to launch: a name looked up in PATH, or the path that make_adapters() received.
+    binary: str = ""
+    # True when the CLI itself writes to the `log_path` it receives in build_command.
+    cli_writes_log: bool = False
 
     def __init__(
         self,
@@ -177,7 +634,9 @@ class ProviderAdapter:
         self.agent_files = dict(agent_files or {})
 
     def _prepare_role_prompt(self, role: str, prompt_path: pathlib.Path, out_path: pathlib.Path) -> pathlib.Path:
-        rel = self.agent_files.get(role, "")
+        canonical = ROLE_ALIASES.get(role, role)
+        candidates = (role, canonical, _BASE_ROLES.get(canonical, ""))
+        rel = next((self.agent_files[r] for r in candidates if self.agent_files.get(r)), "")
         if not rel:
             return prompt_path
         spec_path = self.repo_root / rel
@@ -194,7 +653,7 @@ class ProviderAdapter:
         profile = get_specialist(role)
         combined = f"Overseer · {profile.label} ({profile.describe_for(self.name)})\n\n{spec_text}\n\n---\n\n{orig}"
         enriched = out_path.with_name(f"{out_path.stem}.role-prompt.md")
-        enriched.write_text(combined, encoding="utf-8")
+        atomic_write_text(enriched, combined)
         return enriched
 
     def build_env_for_role(self, role: str) -> Dict[str, str]:
@@ -220,6 +679,10 @@ class ProviderAdapter:
         cancel_event: Optional[threading.Event] = None,
     ) -> ProviderResult:
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        # Turn numbers repeat (after /new, or when a turn recorded no answer): never let a stale
+        # answer file from an earlier run be read back as this run's output. The empty file is there
+        # for the CLIs that write their answer themselves: they keep its private mode.
+        _open_private(out_path).close()
         log_path = pathlib.Path(f"{out_path}.log")
         effective_prompt = self._prepare_role_prompt(role, prompt_path, out_path)
         cmd = self.build_command(role, effective_prompt, out_path, log_path, resume_id=resume_id)
@@ -227,55 +690,76 @@ class ProviderAdapter:
 
         timed_out = False
         steered = False
+        launch_error = ""
         exit_code = 0
-        stdout_chunks: List[str] = []
         stdout_path = out_path.with_name(f"{out_path.stem}.stdout.tmp")
+        # Two writers with their own offsets in one file overwrite each other, so stderr goes to the log
+        # only when the CLI does not write there; otherwise it is appended after the process ends.
+        stderr_path = log_path
+        if self.cli_writes_log:
+            _open_private(log_path).close()
+            stderr_path = out_path.with_name(f"{out_path.stem}.stderr.tmp")
+        temporaries = [path for path in (stdout_path, stderr_path) if path != log_path]
         deadline = time.monotonic() + timeout
 
-        with log_path.open("w", encoding="utf-8") as log_fh, stdout_path.open("w", encoding="utf-8") as out_fh:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(self.repo_root),
-                env=run_env,
-                stdout=out_fh,
-                stderr=log_fh,
-                text=True,
-            )
+        with (
+            _exit_on_termination(),
+            _removed_on_exit(*temporaries),
+            _open_private(stderr_path) as err_fh,
+            _open_private(stdout_path) as out_fh,
+            _open_to_read(stderr_path) as err_reader,
+            _open_to_read(stdout_path) as out_reader,
+        ):
             try:
-                while proc.poll() is None:
-                    if cancel_event is not None and cancel_event.is_set():
-                        steered = True
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait(timeout=2)
-                        break
-                    if time.monotonic() >= deadline:
-                        timed_out = True
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait(timeout=2)
-                        break
-                    time.sleep(0.15)
-                exit_code = proc.returncode if proc.returncode is not None else 0
-            except KeyboardInterrupt:
-                proc.terminate()
+                proc = start_process(
+                    cmd,
+                    cwd=str(self.repo_root),
+                    env=run_env,
+                    # The terminal belongs to Overseer's live input, and a CLI that reads an open pipe
+                    # to its end would hang.
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    text=True,
+                )
+            except (OSError, ValueError) as exc:  # ValueError: NUL byte in the prompt or in a variable
+                launch_error = f"could not start the {self.name} CLI: {exc}"
+            else:
                 try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise
+                    while proc.poll() is None:
+                        steered = cancel_event is not None and cancel_event.is_set()
+                        timed_out = not steered and time.monotonic() >= deadline
+                        if steered or timed_out:
+                            stop_process_tree(proc)
+                            break
+                        time.sleep(0.15)
+                except BaseException:
+                    stop_process_tree(proc)
+                    with contextlib.suppress(OSError):
+                        _record_output(log_path, out_reader, err_reader, stderr_in_log=not self.cli_writes_log)
+                    raise
+                exit_code = proc.returncode if proc.returncode is not None else 0
 
-        if stdout_path.is_file():
-            stdout_text = stdout_path.read_text(encoding="utf-8", errors="ignore")
-            stdout_path.unlink(missing_ok=True)
-            stdout_chunks.append(stdout_text)
-        stdout_full = "".join(stdout_chunks)
+            note = ""
+            if timed_out:
+                note = f"\n[OVERSEER TIMEOUT after {timeout}s]\n"
+            if launch_error:
+                note = f"\n[OVERSEER {launch_error}]\n"
+            # An interrupted run keeps its partial output in the log only: the answer file holds finished answers.
+            stdout_full, log_text = _record_output(
+                log_path, out_reader, err_reader, note, stderr_in_log=not self.cli_writes_log
+            )
+
+        if launch_error:
+            return ProviderResult(
+                provider=self.name,
+                role=role,
+                status="CRASH",
+                exit_code=127,
+                out_path=out_path,
+                log_path=log_path,
+                reason=launch_error,
+            )
 
         if steered:
             return ProviderResult(
@@ -288,18 +772,10 @@ class ProviderAdapter:
                 reason="interrupted by live user steer",
             )
 
-        if timed_out:
-            with log_path.open("a", encoding="utf-8") as log_fh:
-                log_fh.write(f"\n[OVERSEER TIMEOUT after {timeout}s]\n")
-        else:
-            if not out_path.exists() or out_path.stat().st_size == 0:
-                out_path.write_text(stdout_full, encoding="utf-8")
-            if stdout_full:
-                with log_path.open("a", encoding="utf-8") as log_fh:
-                    log_fh.write("\n" + stdout_full)
+        if not timed_out and (not out_path.exists() or out_path.stat().st_size == 0):
+            _append_private(out_path, stdout_full)
 
-        out_text = out_path.read_text(encoding="utf-8", errors="ignore") if out_path.exists() else ""
-        log_text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.exists() else ""
+        out_text = _read_text(out_path)
         return classify_output(
             provider=self.name,
             role=role,
@@ -314,6 +790,7 @@ class ProviderAdapter:
 
 class ClaudeAdapter(ProviderAdapter):
     name = "claude"
+    binary = "claude"
 
     def build_command(
         self,
@@ -328,7 +805,7 @@ class ClaudeAdapter(ProviderAdapter):
         model = self.env.get("OVERSEER_CLAUDE_MODEL", profile.claude_model)
         effort = self.env.get("OVERSEER_CLAUDE_EFFORT", profile.claude_effort)
         cmd = [
-            "claude",
+            self.binary,
             "-p",
             prompt_text,
             "--model",
@@ -345,6 +822,7 @@ class ClaudeAdapter(ProviderAdapter):
 
 class CodexAdapter(ProviderAdapter):
     name = "codex"
+    binary = "codex"
 
     def build_command(
         self,
@@ -359,7 +837,7 @@ class CodexAdapter(ProviderAdapter):
         effort = self.env.get("OVERSEER_CODEX_EFFORT", profile.codex_effort)
         sandbox = self.env.get("OVERSEER_CODEX_SANDBOX", profile.codex_sandbox)
         cmd = [
-            "codex",
+            self.binary,
             "exec",
             "-C",
             str(self.repo_root),
@@ -372,12 +850,14 @@ class CodexAdapter(ProviderAdapter):
             prompt_text,
         ]
         if resume_id:
-            cmd = ["codex", "exec", "resume", resume_id, "-o", str(out_path), prompt_text]
+            cmd = [self.binary, "exec", "resume", resume_id, "-o", str(out_path), prompt_text]
         return cmd
 
 
 class AntigravityAdapter(ProviderAdapter):
     name = "antigravity"
+    binary = "agy"
+    cli_writes_log = True
 
     def build_command(
         self,
@@ -391,7 +871,7 @@ class AntigravityAdapter(ProviderAdapter):
         prompt_text = prompt_path.read_text(encoding="utf-8")
         model = self.env.get("OVERSEER_AGY_MODEL", profile.agy_model)
         cmd = [
-            "agy",
+            self.binary,
             "-p",
             prompt_text,
             "--dangerously-skip-permissions",
@@ -422,8 +902,16 @@ def make_adapters(
     provider_envs: Dict[str, Dict[str, str]],
     *,
     agent_files: Optional[Dict[str, str]] = None,
+    binaries: Optional[Dict[str, str]] = None,
 ) -> Dict[str, ProviderAdapter]:
-    return {
+    """Builds one adapter per registered provider. `binaries` maps a provider to the executable its
+    adapter must launch (the one preflight approved); the others keep their default name."""
+    adapters = {
         name: cls(repo_root, provider_envs.get(name, {}), agent_files=agent_files)
         for name, cls in ADAPTER_REGISTRY.items()
     }
+    # Set from outside the constructor so custom adapters with their own __init__ keep working.
+    for name, path in (binaries or {}).items():
+        if path and name in adapters:
+            adapters[name].binary = path
+    return adapters
