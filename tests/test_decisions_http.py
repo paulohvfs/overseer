@@ -112,8 +112,9 @@ class DecisionsHttpCase(unittest.TestCase):
         barrier = threading.Barrier(CONCURRENT_ITEMS)
         statuses: List[int] = []
 
-        # Connected one at a time: eight connections at once can overflow the listen backlog, which
-        # is not what is being tested.
+        # Room for all of them until the server takes them: a full queue refuses the next one, also when they
+        # come one at a time, and that is not what is being tested.
+        self.server.socket.listen(CONCURRENT_ITEMS)
         conns = [http.client.HTTPConnection("127.0.0.1", self.port, timeout=5) for _ in range(CONCURRENT_ITEMS)]
         for conn in conns:
             self.addCleanup(conn.close)
