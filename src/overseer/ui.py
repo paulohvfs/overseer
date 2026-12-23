@@ -1461,15 +1461,18 @@ class _LogTail:
     def read(self, limit: int) -> tuple[str, bool]:
         """Returns the new text and whether it comes from a rewritten log."""
         try:
-            with self.path.open("rb") as fh:
+            with self.path.open("rb", buffering=0) as fh:
                 fh.seek(self._offset - len(self._anchor))
-                rewritten = fh.read(len(self._anchor)) != self._anchor
+                # In one read: between two of them the log may be written anew.
+                raw = fh.read(len(self._anchor) + limit) or b""
+                rewritten = not raw.startswith(self._anchor)
                 if rewritten:
                     fh.seek(0)
                     self._offset = 0
                     self._anchor = b""
                     self._decoder.reset()
-                raw = fh.read(limit)
+                    raw = fh.read(limit) or b""
+                raw = raw[len(self._anchor) :]
         except OSError:
             return "", False
         self._offset += len(raw)

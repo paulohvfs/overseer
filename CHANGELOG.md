@@ -15,6 +15,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 - With `decisions_dir`, an answer that the agent had to apply disappeared without a word when it deleted the questions file. Overseer now tells you which one it was and what you had answered.
 - An answer given while an agent worked, or changed after the agent had got it, disappeared without a word when the agent deleted the questions file. The question and the new answer now come back for the next turn. When the agent only took the question out of the file, Overseer tells you that it may not have seen your answer.
+- What an agent was doing could be shown twice when its log was started again at the moment Overseer read it.
 
 ### Known limits
 

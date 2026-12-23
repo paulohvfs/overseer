@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import pathlib
 import tempfile
 import time
 import unittest
 from typing import List
+from unittest import mock
 
 from overseer.quotas import ProviderQuota
 from overseer.ui import (
@@ -142,6 +144,31 @@ class TestLogActivityWatcher(unittest.TestCase):
         with self._watch():
             self.log.write_text("codex\nnew thought\ncodex\nanother new thought\n", encoding="utf-8")
         self.assertEqual(self.recorder.above, ["◦ new thought", "◦ another new thought"])
+
+    def test_log_rewritten_while_it_is_being_read_is_not_shown_twice(self) -> None:
+        self.log.write_text("codex\nold\n", encoding="utf-8")
+        log, text = str(self.log), "codex\nnew thought\ncodex\nanother new thought\n"
+        tail = _LogTail(self.log, skip_existing=True)
+
+        class RewrittenAfterEachRead(io.FileIO):
+            def read(self, size: int = -1) -> bytes:  # type: ignore[override]
+                return self._rewrite(super().read(size))
+
+            def readinto(self, buffer: object) -> int:  # type: ignore[override]
+                return self._rewrite(super().readinto(buffer))  # type: ignore[arg-type]
+
+            def _rewrite(self, result):  # type: ignore[no-untyped-def]
+                with open(log, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                return result
+
+        def opened(_path: pathlib.Path, _mode: str, buffering: int = -1) -> object:
+            raw = RewrittenAfterEachRead(log)
+            return io.BufferedReader(raw) if buffering else raw
+
+        with mock.patch.object(pathlib.Path, "open", opened):
+            self.assertEqual(tail.read(1000), ("", False))
+        self.assertEqual(tail.read(1000), (text, True))
 
     def test_activity_of_an_earlier_attempt_is_not_repeated(self) -> None:
         self.log.write_text("codex\nold\n", encoding="utf-8")
