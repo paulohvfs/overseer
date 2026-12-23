@@ -1748,7 +1748,7 @@ class Overseer:
 
                 if not (told_read_only or profile.write_access):
                     told_read_only = True
-                    self._emit(format_notice(f"this turn cannot edit files: its role, {profile.role}, was guessed from your text. To let it edit, /steer it, or pin another role with /role before you ask.", kind="info", color=color))
+                    self._emit(format_notice(f"this turn is read-only: its role, {profile.role}, was guessed from your text. To let it edit, /steer it, or pin another role with /role before you ask.", kind="info", color=color))
                 tree = self._tree_snapshot()
                 nested = self._nested_repositories() if profile.write_access else set()
                 turn = self._new_turn([*self._uncommitted_authors(tree), prov], tree=tree, writes=profile.write_access)
@@ -1932,7 +1932,9 @@ class Overseer:
         if problem:
             failed("git commit", problem)
             return None
-        dropped, kept = self._only_left_the_index([path for path in paths if status[path] == "D?"], set(paths))
+        left_index = [path for path in paths if status[path] == "D?"]
+        dropped = self._only_left_the_index(left_index, set(paths))
+        kept = [path for path in left_index if path not in dropped]
         unlisted = [path for path in paths if "D" in status[path] and (status[path] != "D?" or path in dropped)]
         # Found on disk although it is deleted: one that only left the index, one seen through a link that took
         # the place of its directory, or the old name of a rename where the file system ignores case.
@@ -1973,25 +1975,20 @@ class Overseer:
         if dropped:
             self._emit(format_notice(f"this commit takes files out of the repository that stay on disk, where Git does not ignore them: {_name_paths(dropped)}.", kind="warn", color=color))
         if kept:
-            self._emit(format_notice(f"still in the repository, although the step took them out of the index: {_name_paths(kept)}. The commit adds the same content under another name, which looks like a rename with a file put back in the old place. `git rm --cached` takes them out.", kind="warn", color=color))
+            self._emit(format_notice(f"still in the repository, although the step took them out of the index: {_name_paths(kept)}. Their content changed, or the commit adds it under another name too: they may have been moved, and put back. To take them out, run `git rm --cached` and commit.", kind="warn", color=color))
         self._tell_taken("a hook", added.intersection(self._user_paths or ()))
         return None if self._took_user_files else sha
 
-    def _only_left_the_index(self, paths: List[str], step: Set[str]) -> Tuple[List[str], List[str]]:
+    def _only_left_the_index(self, paths: List[str], step: Set[str]) -> List[str]:
         """Which of these files, on disk and staged for deletion, the commit of the paths of a step has to take
-        out of the repository, and which ones it keeps although they did not change: those that the step adds
-        under another name were moved, and somebody put a file in their old place."""
+        out of the repository. Not one with other content than before, nor one that the step adds under
+        another name: that may have been moved, and somebody put a file in its old place. The index is the same
+        when a third file with that content was moved, so in doubt the file stays."""
         if not paths:
-            return [], []
-
-        def blobs(column: int, *which: str) -> Iterator[Tuple[str, str]]:
-            fields = os.fsdecode(self._git_raw("diff-index", *which, "--no-renames", "-z", "HEAD")).split("\0")
-            return ((path, entry.split()[column]) for entry, path in zip(fields[::2], fields[1::2]) if path in step)
-
-        moved = collections.Counter(blob for _, blob in blobs(3, "--cached", "--diff-filter=A"))
-        # A new name is that of one file, and first of one that is gone from its old place.
-        moved -= collections.Counter(blob for path, blob in blobs(2, "--diff-filter=D") if not os.path.lexists(self.repo_root / path))
-        dropped, kept = [], []
+            return []
+        fields = os.fsdecode(self._git_raw("diff-index", "--cached", "--diff-filter=A", "--no-renames", "-z", "HEAD")).split("\0")
+        moved = collections.Counter(entry.split()[3] for entry, path in zip(fields[::2], fields[1::2]) if path in step)
+        dropped = []
         for path in paths:
             full = self.repo_root / path
             if full.is_symlink():
@@ -2002,11 +1999,10 @@ class Overseer:
                 continue
             content = blob.decode().strip()
             if moved[content] and full.lstat().st_size:  # any two empty files are the same
-                moved[content] -= 1
-                kept.append(path)
+                moved[content] -= 1  # each new name is that of one file
             else:
                 dropped.append(path)
-        return dropped, kept
+        return dropped
 
     def _commit_unlisted(self, unlisted: List[str], others: List[str], msg: str) -> "subprocess.CompletedProcess[bytes]":
         """Commits that these files left the index, although they are on disk, together with the other paths.

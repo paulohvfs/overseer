@@ -503,31 +503,31 @@ class TestCommitMechanics(TrackingCase):
                 self.assertEqual(len(kept), len(old) - 1)
                 self.assertEqual(re.findall(r"still in the repository, although the step took them out of the index: (\S+)\. ", h.out.getvalue()), sorted(kept))
 
-    def test_the_new_name_of_a_file_that_is_gone_does_not_keep_another_with_the_same_content(self) -> None:
+    def test_a_file_that_may_have_been_moved_and_put_back_stays_and_is_named(self) -> None:
+        """Git keeps the same index for `git mv a b` with `a` put back, whatever else has that content and is
+        gone: nothing tells which of them became `b`."""
+
         def pre(repo: pathlib.Path) -> None:
-            for name in ("a.txt", "b.txt"):
+            for name in ("a.txt", "c.txt"):
                 commit_file(repo, name, "same\n")
 
-        for gone in ("a.txt", "b.txt"):
-            for moves_in_the_index in (True, False):
-                with self.subTest(gone=gone, moves_in_the_index=moves_in_the_index):
-                    left = "b.txt" if gone == "a.txt" else "a.txt"
+        def moved_and_put_back(repo: pathlib.Path) -> None:
+            git(repo, "mv", "a.txt", "b.txt")
+            (repo / "a.txt").write_text("same\n", encoding="utf-8")
+            (repo / "c.txt").unlink()
 
-                    def turn(h: LoopHarness, _n: int, gone: str = gone, left: str = left, in_index: bool = moves_in_the_index) -> Optional[str]:
-                        if in_index:
-                            git(h.repo, "mv", gone, "c.txt")
-                        else:
-                            (h.repo / gone).rename(h.repo / "c.txt")
-                            git(h.repo, "add", "c.txt")
-                        git(h.repo, "rm", "-q", "--cached", left)
-                        return None
+        def edited(repo: pathlib.Path) -> None:
+            git(repo, "rm", "-q", "--cached", "a.txt")
+            (repo / "a.txt").write_text("other\n", encoding="utf-8")
 
-                    h = self.loop(turn, root=f"{gone}-{moves_in_the_index}", pre=pre)
-                    h.ov.run_autonomous_loop("Move one and stop tracking the other", max_steps=1)
-                    self.assertFalse(h.ov.loop_failed, h.out.getvalue())
-                    self.assertEqual(self.committed(h), ["a.txt", "b.txt", "c.txt"])
-                    self.assertEqual(self.status(h), [f"?? {left}"])
-                    self.assertNotIn("still in the repository", h.out.getvalue())
+        for name, act, tracked in (("moved", moved_and_put_back, {"a.txt", "b.txt"}), ("edited", edited, {"a.txt", "c.txt"})):
+            with self.subTest(name):
+                h = self.loop(lambda h, _n, act=act: act(h.repo), root=name, pre=pre)
+                h.ov.run_autonomous_loop("Move it", max_steps=1)
+                self.assertFalse(h.ov.loop_failed, h.out.getvalue())
+                self.assertEqual(set(git(h.repo, "ls-tree", "--name-only", "HEAD").splitlines()).intersection(("a.txt", "b.txt", "c.txt")), tracked)
+                self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "other" if name == "edited" else "same")
+                self.assertIn("still in the repository, although the step took them out of the index: a.txt. ", h.out.getvalue())
 
     def test_link_that_only_left_the_index_and_file_that_became_a_directory(self) -> None:
         def pre(repo: pathlib.Path) -> None:

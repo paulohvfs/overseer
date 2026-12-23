@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 from .config import OverseerConfig
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
-from .providers import start_process, stop_process_tree
+from .providers import signals_held, start_process, stop_process_tree
 from .state import finite_number, make_state_dir
 
 DEFAULT_FIVE_HOUR_LIMIT_PCT = 80.0
@@ -320,11 +320,13 @@ _leaving = False
 def _end_agy_queries() -> None:
     """In sessions of their own, they would outlive Overseer. What a query that is cut short answers is no reading."""
     global _leaving
-    with _agy_lock:
-        _leaving = True
-        running = list(_agy_running)
-    for proc in running:
-        stop_process_tree(proc)
+    # One more Ctrl+C has nothing left to end but this, and would leave them running.
+    with contextlib.suppress(KeyboardInterrupt), signals_held():
+        with _agy_lock:
+            _leaving = True
+            running = list(_agy_running)
+        for proc in running:
+            stop_process_tree(proc)
 
 
 def _default_agy_usage_runner(env: Dict[str, str], binary: str) -> Tuple[int, str]:
@@ -384,12 +386,14 @@ def _cached_agy_usage(path: pathlib.Path, account: str, now: float) -> Dict[str,
     """What the last query for this account left, or {}: `error` when it failed, and the last reading in `raw`,
     of `raw_at`. A negative age means that the clock went back since it was written."""
     try:
+        if not path.is_file():  # a named pipe would never end
+            return {}
         entry = json.loads(path.read_text(encoding="utf-8"))
         fetched_at = float(entry["fetched_at"])
         if entry["home"] != account or not fetched_at <= now:
             return {}
         return {**entry, "fetched_at": fetched_at, "raw_at": float(entry.get("raw_at", fetched_at))}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return {}
 
 
@@ -413,7 +417,9 @@ def _query_agy_usage(
             entry["error"] = f"failed to parse agy usage: {exc}"
     if cache_path:
         with _agy_lock, contextlib.suppress(OSError, ValueError):
-            if not _leaving:
+            # One that began later may have been faster: this one says less of the usage of now.
+            latest = _cached_agy_usage(cache_path, entry["home"], max(time.time(), now + AGY_TIMEOUT_SECONDS))
+            if not _leaving and latest.get("fetched_at", now) <= now:
                 make_state_dir(cache_path.parent)
                 tmp = cache_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(entry), encoding="utf-8")
@@ -432,7 +438,8 @@ def _refresh_agy_usage(cache_path: pathlib.Path, query: Callable[[], object]) ->
         running = _agy_refreshes.get(cache_path)
         if running is None or not running.is_alive():
             _agy_refreshes[cache_path] = threading.Thread(target=run, name="overseer-agy-usage", daemon=True)
-            _agy_refreshes[cache_path].start()
+            with contextlib.suppress(RuntimeError):  # no more threads: the next turn tries again
+                _agy_refreshes[cache_path].start()
 
 
 def read_antigravity_quota(

@@ -6,12 +6,15 @@ import io
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from typing import Dict, List, Tuple
+from unittest import mock
 
 from overseer import quotas
 from overseer.config import OverseerConfig
@@ -239,6 +242,73 @@ print(q.status, os.getpgid(pid) == pid)
         self.assertEqual((done.stdout, done.stderr), ("available True\n", ""))
         self.assertTrue(wait_for(lambda: not is_running(int(told.read_text(encoding="utf-8")))))
         self.assertEqual(self.cache.read_text(encoding="utf-8"), entry)  # cut short, it is no reading
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_signal_while_overseer_closes_does_not_spare_the_query(self) -> None:
+        root = self.cache.parent.parent
+        agy, told, asked = root / "agy", root / "pid", root / "asked"
+        agy.write_text(f"#!/bin/sh\ntrap 'echo > {asked}' TERM\necho $$ > '{told}.new'\nmv '{told}.new' '{told}'\nwhile :; do sleep 0.1; done\n", encoding="utf-8")
+        agy.chmod(0o755)
+        self.read(NOW, (0, agy_json(5.0, 10.0)))
+        script = f"""
+import os, pathlib, signal, time
+from overseer.quotas import read_antigravity_quota
+signal.signal(signal.SIGINT, signal.default_int_handler)  # ignored in what a shell runs in the background
+read_antigravity_quota(env={{"HOME": "/home/me", "PATH": os.environ["PATH"]}}, cache_path=pathlib.Path({str(self.cache)!r}), now={NOW + 300}, binary={str(agy)!r}, wait=False)
+while not pathlib.Path({str(told)!r}).exists():
+    time.sleep(0.01)
+"""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
+        with subprocess.Popen([sys.executable, "-c", script], env=env, stderr=subprocess.PIPE, text=True) as overseer:
+            self.assertTrue(wait_for(asked.exists))
+            overseer.send_signal(signal.SIGINT)
+            _, err = overseer.communicate(timeout=60)
+        pid = int(told.read_text(encoding="utf-8"))
+        self.addCleanup(lambda: is_running(pid) and os.kill(pid, signal.SIGKILL))
+        self.assertEqual((err, overseer.returncode), ("", 0))
+        self.assertTrue(wait_for(lambda: not is_running(pid)))
+
+    def test_a_late_answer_does_not_replace_a_newer_reading(self) -> None:
+        now = time.time()
+        self.read(now - 300, (0, agy_json(5.0, 10.0)))
+        answer = threading.Event()
+        self.addCleanup(answer.set)
+
+        def hangs(_env: Dict[str, str]) -> Tuple[int, str]:
+            answer.wait(30)
+            raise subprocess.TimeoutExpired("agy", 20)
+
+        read_antigravity_quota(env={"HOME": "/home/me"}, cache_path=self.cache, now=now, runner=hangs, wait=False)
+        self.assertEqual(self.used(self.read(now + 5, (0, agy_json(95.0, 10.0)))), 95)
+        answer.set()
+        self.renewed()
+        self.assertEqual(self.used(self.read(now + 25, AssertionError("asked again"))), 95)
+
+    def test_a_cache_that_is_no_reading_is_asked_again(self) -> None:
+        self.cache.parent.mkdir()
+        entry = json.dumps({"home": "/home/me", "raw": agy_json(95.0, 95.0), "fetched_at": 1})
+        for name, text in (("an integer that is no float", entry[:-1] + "0" * 400 + "}"), ("a list", "[1]"), ("a nested one", "[" * 100000), ("empty", "")):
+            with self.subTest(name):
+                self.cache.write_text(text, encoding="utf-8")
+                self.assertEqual(self.used(self.read(NOW, (0, agy_json(5.0, 10.0)))), 5)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes")
+    def test_a_named_pipe_in_the_place_of_the_cache_does_not_hang(self) -> None:
+        self.cache.parent.mkdir()
+        os.mkfifo(self.cache)
+        reading = threading.Thread(target=self.read, args=(NOW, (0, agy_json(5.0, 10.0))), daemon=True)
+        reading.start()
+        reading.join(15)
+        self.assertFalse(reading.is_alive())
+        self.assertTrue(self.cache.is_file())
+
+    def test_a_turn_goes_on_when_no_thread_can_start(self) -> None:
+        self.read(NOW, (0, agy_json(5.0, 10.0)))
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertEqual(self.used(self.read(NOW + 300, (0, agy_json(50.0, 10.0)), wait=False)), 5)
+        self.read(NOW + 301, (0, agy_json(50.0, 10.0)), wait=False)
+        self.renewed()
+        self.assertEqual(self.used(self.read(NOW + 302, AssertionError("asked again"))), 50)
 
     def test_a_reading_is_of_one_account(self) -> None:
         self.read(NOW, (0, agy_json(95.0, 95.0)), home="/home/work")

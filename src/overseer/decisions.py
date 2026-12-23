@@ -262,7 +262,8 @@ class DecisionStore:
         else:
             self.items_path = self.root / "decisions.json"
             self.answers_path = self.root / "answers.json"
-        self._handed: Dict[str, str] = {}  # the answers that this turn's prompt has, by the digest of the question
+        # The answers that this turn's prompt has, each with its `item`, by the digest of the question.
+        self._handed: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
     def _read_items(self) -> Tuple[List[Dict[str, Any]], bool]:
         """The decisions, and whether the file could be understood."""
@@ -333,16 +334,23 @@ class DecisionStore:
         """
         files, recorded = before
         notices: List[str] = []
+        # The answers that the prompt of the turn does not have. The user may have changed one that it has.
+        late = {
+            item_id: answer
+            for item_id, answer in self._read_answers(self._record_path)[0].items()
+            if answer != recorded.get(item_id) and answer != self._handed.get(str(answer.get("question")), {}).get("answer")
+        }
         state_dir = self.repo_root / ".overseer"
-        # Git ignores `.overseer`: without the rest of it, a file is missing there because an agent deleted it.
-        cleanable = wiped or state_dir not in (self.root, *self.root.parents)
+        # Git ignores `.overseer`: without the rest of it, a file is missing there because an agent deleted it,
+        # which it should not have done to a question that was answered in the meantime.
+        cleanable = wiped or state_dir not in (self.root, *self.root.parents) or bool(late and not self.items_path.exists())
         back: List[str] = []
         applied: List[str] = []
         for path, content in files.items() if cleanable else ():
             if path.exists():
                 continue
             if path == self.items_path and not wiped:
-                content, applied = self._without_handed(content)
+                content, applied = self._without_applied(content, late)
             if content and (path == self.items_path or self._still_answers(content)):
                 atomic_write_bytes(path, content)
                 back.append(path.relative_to(self.repo_root).as_posix())
@@ -351,13 +359,10 @@ class DecisionStore:
             notices.append(f"{' and '.join(back)} deleted during the turn: put back{f', without {handed}' if applied else ''}.")
         elif applied:  # nothing was left to put back
             notices.append(f"{self.items_path.relative_to(self.repo_root).as_posix()} deleted during the turn, with {handed}.")
-        asked = {_question_digest(item) for item in self.load_items()}
+        items, understood = self._read_items()
+        asked = {_question_digest(item) for item in items}
         answers = self.load_answers()
-        lost = {
-            item_id: answer
-            for item_id, answer in self._read_answers(self._record_path)[0].items()
-            if answer != recorded.get(item_id) and answer != answers.get(item_id) and answer.get("question") in asked
-        }
+        lost = {item_id: answer for item_id, answer in late.items() if answer != answers.get(item_id) and answer.get("question") in asked}
         if lost:
             names = ", ".join(sorted(lost))
             try:
@@ -365,21 +370,25 @@ class DecisionStore:
                 notices += [f"your answer to {names}, given during the turn, was erased by the agent: put back.", *filter(None, [warning])]
             except (AnswerRefused, OSError) as exc:
                 notices.append(f"your answer to {names}, given during the turn, was lost ({exc}). Answer again.")
+        unasked = sorted(_named_answer({"id": item_id}, answer) for item_id, answer in late.items() if answer.get("question") not in asked)
+        if unasked and understood:
+            notices.append(f"you answered {', '.join(unasked)} during the turn, in which the agent took the question out. It may not have seen your answer: if it did not apply it, ask for it again.")
         return notices
 
-    def _without_handed(self, content: bytes) -> Tuple[bytes, List[str]]:
+    def _without_applied(self, content: bytes, late: Dict[str, Dict[str, Any]]) -> Tuple[bytes, List[str]]:
         """A questions file without those whose answers the agent got in this turn, b"" when that leaves none;
-        and those answers."""
+        and those answers. A question with a `late` answer stays: the agent did not get that one."""
         try:
             items = json.loads(content)
         except ValueError:
             return content, []
         if not isinstance(items, list):
             return content, []
-        left = [i for i in items if not (isinstance(i, dict) and _question_digest(i) in self._handed)]
+        applied = {question: pair for question, pair in self._handed.items() if question not in {answer.get("question") for answer in late.values()}}
+        left = [i for i in items if not (isinstance(i, dict) and _question_digest(i) in applied)]
         if len(left) < len(items):
             content = encodable(json.dumps(left, ensure_ascii=False, indent=2)).encode("utf-8")
-        return content if left else b"", list(self._handed.values())
+        return content if left else b"", [_named_answer(**pair) for pair in applied.values()]
 
     def _still_answers(self, content: bytes) -> bool:
         """Whether these answers have one to a question that is still there. An agent may delete the file once
@@ -473,7 +482,7 @@ class DecisionStore:
 
     def summary_for_prompt(self) -> str:
         open_items, answered = self.open_and_answered()
-        self._handed = {_question_digest(pair["item"]): _named_answer(**pair) for pair in answered}
+        self._handed = {_question_digest(pair["item"]): pair for pair in answered}
         lines: List[str] = []
         if not self._read_items()[1]:
             lines.append(f"### `{self.items_path.name}` is not valid (expected: a JSON list of objects)\nThe user cannot see the decisions in it. Repair the file without losing or answering any of them.")

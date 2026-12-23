@@ -94,6 +94,38 @@ class TestAnswerGivenDuringTheTurn(DecisionsCase):
                 self.assertNotIn("user chose", self.run_loop(h))
                 self.assertNotIn("put back", h.out.getvalue())
 
+    def test_an_answer_that_the_agent_did_not_get_brings_back_the_question_it_deleted(self) -> None:
+        """D1 was answered before the turn, and D2, or D1 again, during it."""
+        for decisions_dir in ("", "docs/decisions"):
+            for late, option, not_told in (("D2", "no", "D1"), ("D1", "no", "user chose `yes`")):
+                with self.subTest(decisions_dir=decisions_dir, late=late):
+
+                    def turn(_h: LoopHarness, store: DecisionStore, late: str = late, option: str = option) -> None:
+                        store.answer(late, option, "I thought it over")
+                        store.items_path.unlink()
+                        store.answers_path.unlink()
+
+                    h = self.start(turn, [D1, D2] if late == "D2" else [D1], root=f"{late}-{len(decisions_dir)}", decisions_dir=decisions_dir)
+                    h.ov.decisions.answer("D1", "yes")
+                    told = self.run_loop(h)
+                    self.assertIn(f"user chose `{option}` (note: I thought it over)", told)
+                    self.assertNotIn(not_told, told)
+                    self.assertRegex(h.out.getvalue(), rf"decisions\.json .*deleted during the turn: put back.*\n.*your answer to {late}, given during the turn, was erased by the agent: put back")
+                    self.assertEqual("without D1 (`yes`)" in h.out.getvalue(), late == "D2")
+
+    def test_the_user_is_told_of_an_answer_to_a_question_that_the_agent_took_out(self) -> None:
+        for name, left in (("changed", json.dumps([D2])), ("not readable", "[")):
+            with self.subTest(name):
+
+                def turn(_h: LoopHarness, store: DecisionStore, left: str = left) -> None:
+                    store.answer("D1", "no", "after all")
+                    store.items_path.write_text(left, encoding="utf-8")
+
+                h = self.start(turn, [D1, D2], root=name)
+                h.ov.decisions.answer("D1", "yes")
+                self.run_loop(h)
+                self.assertEqual("you answered D1 (`no`, after all) during the turn, in which the agent took the question out" in h.out.getvalue(), name == "changed")
+
     def test_an_answer_from_before_the_turn_that_the_agent_cleared_stays_cleared(self) -> None:
         h = self.start(lambda h, store: store.answers_path.write_text("{}", encoding="utf-8"), [D1])
         h.ov.decisions.answer("D1", "yes")
