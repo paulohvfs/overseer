@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">Overseer: an eye with four agents around it, one of them an open place</title>
+  <defs>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/></filter>
+    <g id="eye" fill="none" stroke-width="6">
+      <path d="M133 256L202 186H310L379 256L310 326H202Z" stroke="#30d4c1"/>
+      <rect x="191" y="216" width="130" height="79" rx="38" stroke="#3abff2"/>
+      <circle cx="256" cy="256" r="19" fill="#44c6f4"/>
+      <circle cx="256" cy="256" r="9.5" fill="#cdfeff"/>
+    </g>
+  </defs>
+  <rect width="512" height="512" fill="#0c1117"/>
+  <circle cx="256" cy="256" r="154" fill="none" stroke="#404a53" stroke-width="1.5"/>
+  <g fill="none" stroke-width="5" stroke-linecap="round">
+    <!-- Claude Code, Codex, Antigravity, and the place of any other CLI -->
+    <path d="M125.4 174.4A154 154 0 0 1 174.4 125.4" stroke="#fd9238"/>
+    <circle cx="147.1" cy="147.1" r="9" fill="#fd9238" stroke="none"/>
+    <path d="M386.6 337.6A154 154 0 0 1 337.6 386.6" stroke="#4bdc87"/>
+    <circle cx="364.9" cy="364.9" r="9" fill="#4bdc87" stroke="none"/>
+    <path d="M174.4 386.6A154 154 0 0 1 125.4 337.6" stroke="#37bbf4"/>
+    <circle cx="147.1" cy="364.9" r="9" fill="#37bbf4" stroke="none"/>
+    <path d="M337.6 125.4A154 154 0 0 1 352.9 136.3M375.7 159.1A154 154 0 0 1 386.6 174.4" stroke="#9aa7b4"/>
+    <circle cx="364.9" cy="147.1" r="8.5" fill="#0c1117" stroke="#9aa7b4" stroke-width="3.5"/>
+  </g>
+  <use href="#eye" filter="url(#glow)" opacity=".55"/>
+  <use href="#eye"/>
+</svg>
