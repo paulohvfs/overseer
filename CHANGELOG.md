@@ -2,6 +2,52 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.4.0] - 2026-12-23
+
+The gate recognises rejected work by what it changes, in every worktree, and asks before it commits a file that you changed too.
+
+### Before you upgrade
+
+- **The loop pauses on a file that both you and an agent changed.** It used to commit the file whole, with a warning. Now nothing is committed until you take your edits out, or run the loop again to let them go in. A plan that you wrote and did not commit, in which the agent marks its tasks as done, pauses it once. So does a file that you go on editing after you committed the agent's version of it with changes of your own.
+- **What you commit yourself of an agent's work is reviewed too,** when nobody approved that work yet. The next loop on that branch covers your commit, which used to go up with the next approved push.
+
+### Added
+
+- What was rejected in one worktree of a repository is reviewed when it comes to another. When a worktree is removed, what was waiting there is taken over by the next loop in another one. That includes what an agent committed there in a turn that has not ended, or that was cut short when Overseer was killed.
+- When Overseer was killed (`kill -9`) and its agent went on working, the next run stops the agent, with what it started.
+- After a plain prompt that changed files, Overseer says that they are not committed, and which command goes on from there. A prompt of one word that is almost a command, such as `continuar`, goes to the agent with a hint, and `overseer cotas` asks whether you meant `quotas`.
+
+### Changed
+
+- What the verify command or a Git hook changes in the files of the agents, as a formatter does, is recorded as such. When an agent changes one of those files again, the commit that takes it says so, and the loop does not pause.
+
+### Fixed
+
+- While Claude Code worked, Overseer showed only `thinking...` and a clock, because the CLI prints nothing in its text format until it is done. It is now run with `--output-format stream-json`, and each file that it reads or edits, each command and each remark is shown as it happens, as with the other agents.
+- A rejected commit that was squashed, amended with `--reset-author`, committed anew, or taken only in part on another branch counted as your own and could be pushed without a review. Overseer now recognises it by its files too, even when Git no longer has the first commit.
+- An agent that you plugged in had another color in each place, and at the prompt and while it worked those of Antigravity and the icon of Codex. It now has its own everywhere.
+- After you amended a rejected commit and the result was approved, the version that had been rejected could come back, whole or file by file, and be pushed without a review. So could a second commit that an agent made in the same second as an approved one.
+- What an agent committed in a worktree that it made during its turn, and left there, could be pushed without a review.
+- A rejected change of a submodule with `ignore = all` could be pushed without a review.
+- When you commit only a part of what an agent left in a file (`git add -p`), the rest is still the agent's. It used to count as yours, and stayed uncommitted.
+- A rejected commit was forgotten when both `.overseer/` and `.git/overseer-gate.json` were deleted.
+- A file of yours that you had not committed was committed and pushed when an agent moved it. The loop now pauses and names it.
+- What you committed yourself of an agent's new file, under another name or in the place of another file, could be pushed without a review.
+- What people had merged into the default branch of the remote was reviewed again on the branch it came from.
+
+### Known limits
+
+- On another branch, a rejected change with other content in every file, or under other file names, counts as your own.
+- A rejected commit is forgotten once it is approved together with a later commit that fixes it. If you then take only the first of the two to another branch, it goes up without a review.
+- What an agent commits in a worktree that was there before its turn counts as your own.
+- An edit that you make while an agent works, in any file, counts as the agent's. So does a file of yours that you had not committed, when an agent gives it both another name and other content.
+- What you commit yourself of an agent's work with a date from before that work, as `git rebase --committer-date-is-author-date` gives it, waits for a review only when it has a file exactly as the agent left it, or deletes one that the agent deleted.
+- What you commit yourself of an agent's work waits for a review only if you run the next loop on the same branch. Uncommitted work of an agent that you put aside, with `git stash` for example, counts as yours if a loop runs before you bring it back.
+- After Overseer is killed in a worktree, run the loop there once or remove the worktree. Until then, what you commit on a branch that no other worktree had checked out counts as the agent's elsewhere, and on any branch when you deleted the one of that turn.
+- When two loops run at the same time, what the agent of one commits in a worktree that it made itself may count as the work of both. With only two providers, nobody is left to review it, and the loop pauses.
+- An Overseer older than 0.4 does not look at what waits in other worktrees.
+- Tested on macOS, with Python 3.10 to 3.15. Linux should work, but the test suite has not run there yet. Windows is not supported: use WSL.
+
 ## [0.3.1] - 2026-12-23
 
 ### Changed
@@ -98,6 +144,7 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.4.0]: https://github.com/paulohvfs/overseer/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/paulohvfs/overseer/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/paulohvfs/overseer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/paulohvfs/overseer/compare/v0.1.0...v0.2.0
