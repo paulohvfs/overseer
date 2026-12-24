@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import io
 import pathlib
+import re
 import tempfile
 import time
 import unittest
-from typing import List
+from typing import List, Set, Tuple
 from unittest import mock
 
 from overseer.quotas import ProviderQuota
@@ -17,6 +18,9 @@ from overseer.ui import (
     _LogTail,
     format_activity_line,
     format_notice,
+    format_prompt,
+    format_response_block,
+    format_spinner_line,
     plain_line,
     render_banner,
     render_markdown_ansi,
@@ -107,6 +111,23 @@ class TestDisplayWidth(unittest.TestCase):
         self.assertEqual(visible_len(row), 94)
         self.assertIn("…\x1b[0m", row)
         self.assertRegex(row, r"\x1b\[1m\x1b\[38;5;\d+m❖ antigravity")
+
+
+class TestAgentThatTheUserPluggedIn(unittest.TestCase):
+    def test_it_looks_the_same_everywhere_and_like_no_other(self) -> None:
+        def looks(name: str) -> Set[Tuple[str, str]]:
+            quotas = {name: ProviderQuota(name, "no_data")}
+            screens = [render_banner(quotas, impl_provider=name, rev_provider=name, now=0.0, max_cols=cols) for cols in (50, 120)]
+            screens += [format_prompt(name), format_response_block(name, "hello"), format_spinner_line("⠋", name, "working", 3)]
+            shown = [re.findall(rf"(\x1b\[38;5;\d+m)(?:⠋ )?(\S) (?:{name}|agy)", screen) for screen in screens]
+            self.assertTrue(all(shown), shown)
+            self.assertIn(shown[0][0][0] + "┃", screens[3])
+            return {look for found in shown for look in found}
+
+        own = [looks(name) for name in ("my-agent", "claude", "codex", "antigravity")]
+        self.assertEqual([len(found) for found in own], [1, 1, 1, 1], own)
+        self.assertEqual(len({color for found in own for color, _icon in found}), 4)
+        self.assertEqual(len({icon for found in own for _color, icon in found}), 4)
 
 
 class _Recorder:

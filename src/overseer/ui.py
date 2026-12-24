@@ -179,9 +179,15 @@ def set_terminal_title(title: str, stream: Optional[TextIO] = None) -> None:
         target.flush()
 
 
+def _provider_look(provider: str) -> Tuple[str, str]:
+    """Icon and color. An agent that the user plugged in has its own too, not those of another one."""
+    if provider in ("", APP_SLUG):
+        return "◈", FG_CYAN
+    return PROVIDER_ICONS.get(provider, "●"), PROVIDER_COLORS.get(provider, FG_MAGENTA)
+
+
 def provider_badge(provider: str, *, color: bool = True) -> str:
-    icon = PROVIDER_ICONS.get(provider, "●")
-    col = PROVIDER_COLORS.get(provider, FG_MAGENTA)
+    icon, col = _provider_look(provider)
     return style(f"{icon} {provider}", BOLD, col, enabled=color)
 
 
@@ -211,8 +217,7 @@ def _short_status(status: str) -> str:
 
 
 def format_colored_quota_row(q: ProviderQuota, now: float, *, color: bool = True) -> str:
-    icon = PROVIDER_ICONS.get(q.provider, "●")
-    pcol = PROVIDER_COLORS.get(q.provider, FG_WHITE)
+    icon, pcol = _provider_look(q.provider)
     name_col = style(f"{icon} {q.provider:<11s}", BOLD, pcol, enabled=color)
 
     if q.five_hour is None or q.weekly is None:
@@ -244,8 +249,7 @@ def format_colored_quota_row(q: ProviderQuota, now: float, *, color: bool = True
 
 
 def format_compact_quota_row(q: ProviderQuota, now: float, *, color: bool = True) -> str:
-    icon = PROVIDER_ICONS.get(q.provider, "●")
-    pcol = PROVIDER_COLORS.get(q.provider, FG_WHITE)
+    icon, pcol = _provider_look(q.provider)
     short_name = {"antigravity": "agy"}.get(q.provider, q.provider)
     name_col = style(f"{icon} {short_name:<6s}", BOLD, pcol, enabled=color)
 
@@ -313,12 +317,12 @@ def render_banner(
         impl_short = {"antigravity": "agy"}.get(impl_provider or "", impl_provider or "none")
         rev_short = {"antigravity": "agy"}.get(rev_provider or "", rev_provider or "pause")
         impl_badge = (
-            style(f"{PROVIDER_ICONS.get(impl_provider, '●')} {impl_short}", BOLD, PROVIDER_COLORS.get(impl_provider, FG_WHITE), enabled=color)
+            style(f"{_provider_look(impl_provider)[0]} {impl_short}", BOLD, _provider_look(impl_provider)[1], enabled=color)
             if impl_provider
             else style("none", FG_RED, enabled=color)
         )
         rev_badge = (
-            style(f"{PROVIDER_ICONS.get(rev_provider, '●')} {rev_short}", BOLD, PROVIDER_COLORS.get(rev_provider, FG_WHITE), enabled=color)
+            style(f"{_provider_look(rev_provider)[0]} {rev_short}", BOLD, _provider_look(rev_provider)[1], enabled=color)
             if rev_provider
             else style("pause", FG_YELLOW, enabled=color)
         )
@@ -379,8 +383,7 @@ def format_prompt(active_provider: str, *, color: bool = True) -> str:
     if not color:
         tag = f"[{active_provider}]" if active_provider else ""
         return f"{APP_SLUG}{tag}> "
-    col = PROVIDER_COLORS.get(active_provider, FG_CYAN)
-    icon = PROVIDER_ICONS.get(active_provider, "◈")
+    icon, col = _provider_look(active_provider)
     prov_part = f" {style(f'{icon} {active_provider}', col, enabled=True)}" if active_provider else ""
     return f"{style(APP_SLUG, BOLD, FG_WHITE, enabled=True)}{prov_part} {style('›', BOLD, FG_CYAN, enabled=True)} "
 
@@ -581,7 +584,7 @@ def format_response_block(
     max_cols: Optional[int] = None,
 ) -> str:
     badge = provider_badge(provider or APP_SLUG, color=color)
-    col = PROVIDER_COLORS.get(provider, FG_CYAN)
+    col = _provider_look(provider)[1]
     bar = style("┃", col, enabled=color)
     term_cols = max_cols if max_cols is not None else shutil.get_terminal_size((80, 24)).columns
     content_width = max(24, term_cols - 3)
@@ -625,8 +628,7 @@ def format_spinner_line(
         shown = _typed_end(input_preview, max(4, budget - 2))
         return f"{style('›', BOLD, FG_CYAN, enabled=color)} {style(shown, FG_WHITE, enabled=color)}"
 
-    col = PROVIDER_COLORS.get(provider, FG_CYAN)
-    icon = PROVIDER_ICONS.get(provider, "◈")
+    icon, col = _provider_look(provider)
     suffix_plain = f" ({elapsed}s)" + (f" [+{queued}]" if queued > 0 else "")
     head_plain = f"{frame} {icon} {provider}"
 
