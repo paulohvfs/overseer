@@ -2,6 +2,24 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.5.0] - 2026-12-23
+
+Solo mode: one provider may do all the work and review it, when you say so.
+
+### Added
+
+- `/solo <provider>` at the prompt, or `--solo <provider>` in the shell, lets only that provider work. A new, read-only session of it reviews what it wrote, and an approved commit goes up as after a cross-review. Overseer says when a provider reviews its own work, and when that is all the review a commit had. No other provider takes over when it hits a limit: the turn pauses.
+- Solo mode lasts until `/solo off`, `/new`, or the end of that Overseer. It is written to no file, so neither `overseer.json` nor an agent can turn it on. `/solo` alone and `/status` show whether it is on.
+
+### Changed
+
+- Without solo mode nothing changes in who reviews. When the loop pauses because nobody else can review, it now also says how to turn solo mode on, and so does `overseer doctor` when only one provider is ready.
+
+### Known limits
+
+- A review by the provider that wrote the work is weaker than a cross-review: a model tends to miss its own mistakes.
+- What another provider rejected in an earlier run is reviewed again by the one that works alone, which is not told what was found then.
+
 ## [0.4.0] - 2026-12-23
 
 The gate recognises rejected work by what it changes, in every worktree, and asks before it commits a file that you changed too.
@@ -144,6 +162,7 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.5.0]: https://github.com/paulohvfs/overseer/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/paulohvfs/overseer/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/paulohvfs/overseer/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/paulohvfs/overseer/compare/v0.2.0...v0.3.0
