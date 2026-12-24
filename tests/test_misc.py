@@ -108,16 +108,16 @@ class TestActivityPanelWithStaleLog(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         box = ScriptedClis(pathlib.Path(td.name))
-        box.install("claude", stderr="Reading fresh-file.py\n", sleep=1.5, stdout="the answer\n")
+        box.install("codex", stderr="exec\ncat src/fresh-file.py\n", sleep=1.5, stdout="the answer\n")
         ov = box.overseer()
         if stale_log:
             # An earlier turn with the same number (after /new, or one that recorded no answer) left its log
             # there.
             runs = box.repo / ".overseer" / "runs"
             runs.mkdir(parents=True)
-            (runs / "turn-1-claude-out.md.log").write_text("Reading old-file.py\n" + "x" * 4000 + "\n", encoding="utf-8")
-        outcome = ov.ask("hello", forced_provider="claude")
-        self.assertEqual((outcome.provider, outcome.status), ("claude", "DONE"))
+            (runs / "turn-1-codex-out.md.log").write_text("exec\ncat src/old-file.py\n" + "x" * 4000 + "\n", encoding="utf-8")
+        outcome = ov.ask("hello", forced_provider="codex")
+        self.assertEqual((outcome.provider, outcome.status), ("codex", "DONE"))
         return box.out.getvalue()
 
     def test_activity_is_shown_on_a_first_run(self) -> None:

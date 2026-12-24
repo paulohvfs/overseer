@@ -137,7 +137,7 @@ class TestLogOfAnEarlierTurn(unittest.TestCase):
                         {"err": "noise line from the first session\n" * 200, "out": "first answer"},
                         # The new session, with the same turn-N-claude-out.md.log: a short log, and a
                         # process that lives for over 1 s.
-                        {"err": "Reading NEW-SESSION-FILE.py\n", "sleep": 1.3, "out": "second answer"},
+                        {"err": "▸ Reading NEW-SESSION-FILE.py\n", "sleep": 1.3, "out": "second answer"},
                     ]
                 },
             )
@@ -156,7 +156,7 @@ class TestLogOfAnEarlierTurn(unittest.TestCase):
         """The control case: a log that did not exist."""
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            adapters = _scripted(root, {"claude": [{"err": "Reading NEW-SESSION-FILE.py\n", "sleep": 1.3, "out": "second answer"}]})
+            adapters = _scripted(root, {"claude": [{"err": "▸ Reading NEW-SESSION-FILE.py\n", "sleep": 1.3, "out": "second answer"}]})
             ov, _repo, _origin, out = make_overseer(root, adapters)
             ov.ask("q2", forced_provider="claude")
             self.assertIn("NEW-SESSION-FILE.py", out.getvalue())

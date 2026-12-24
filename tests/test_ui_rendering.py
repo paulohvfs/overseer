@@ -223,11 +223,11 @@ class TestLogActivityWatcher(unittest.TestCase):
         self.assertEqual(self.recorder.above, ["◦ cut short"])
 
     def test_answer_copied_to_the_end_of_the_log_is_not_activity(self) -> None:
-        answer = "Done.\nRunning the suite confirmed it.\n"
+        answer = "Done.\n▸ Running the suite confirmed it.\n"
         watcher = self._watch("claude")
         watcher._log = _LogTail(self.log)
         self.log.with_suffix("").write_text(answer, encoding="utf-8")
-        self.log.write_text("Reading app.py\n\n" + answer, encoding="utf-8")
+        self.log.write_text("▸ Reading app.py\n\n" + answer, encoding="utf-8")
         watcher._poll_once(last=True)  # not through `with`: its first read could already find the answer
         self.assertEqual(self.recorder.above, ["• Reading app.py"])
 

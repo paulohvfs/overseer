@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-from .providers import next_fence, parse_control_signal
+from .providers import SAID_MARK, TOOL_MARK, next_fence, parse_control_signal
 from .quotas import ProviderQuota, window_tag
 
 APP_NAME = "OVERSEER"
@@ -1344,9 +1344,11 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
                 step = int(state.get("agy_turns", 0)) + 1
                 state["agy_turns"] = step
                 events.append(("status", f"reasoning (step {step})..."))
-        elif provider == "claude":
-            if re.match(r"^(Reading|Editing|Writing|Running|Searching)\b", line):
-                events.append(("tool", line))
+        elif line.startswith(TOOL_MARK):
+            label = line.removeprefix(TOOL_MARK)
+            events.append(("tool", summarize_exec_command(label[2:]) if label.startswith("$ ") else label))
+        elif line.startswith(SAID_MARK):
+            events.append(("thought", line.removeprefix(SAID_MARK)))
 
     state["expect"] = expect
     return events

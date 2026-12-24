@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/overseer-avatar.jpg" alt="Overseer avatar" width="140" />
+  <img src="docs/overseer-avatar.svg" alt="Overseer avatar" width="140" />
 </p>
 
 <h1 align="center">Overseer</h1>
@@ -37,7 +37,7 @@ Overseer wraps your installed CLIs into one local orchestrator:
    - Direct prompts get a natural answer, without task-report boilerplate. The role is `chat` unless the text clearly asks for another one (a review, a screenshot, an exploration); `/role` pins it. When the role taken from your text is a read-only one, Overseer says so as the turn starts. A request that says not to edit anything runs with a read-only role, unless it orders an edit next to that ("don't change anything, just fix the typo"). "Don't touch the code" does so only when the rest asks for an answer, not for other work ("translate the README, don't touch the code"). When you steer a direct prompt, its access follows the steer: "ok, now fix it" lets it write, "don't change anything" stops it from writing. A role that you pinned stays. A text pasted at the prompt or while an agent works is one prompt, whatever number of lines it has. Pasted while Overseer does something else, such as reading the quotas, each line is a prompt, as if it had been typed.
    - While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt to queue it for the next step.
    - Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`, `/decisions`, `/answer`, `/help`) work while an agent runs. A line that starts with `/` is never sent to an agent, not from the shell either (`overseer /pause` is an error). A loop started in the background (`overseer continue "..." &`) leaves the keyboard to the shell. In the REPL, `Ctrl+C` cancels the active turn, drops the queued prompts, and returns to the prompt.
-5. **Readable Live Activity & Responsive UI:** Summarizes raw shell calls into short labels (`Running test suite`, `Checking git diff`, `Inspecting ...`), wraps agent thoughts cleanly, and adapts the banner and single-line spinner to both desktop and narrow mobile terminals.
+5. **Readable Live Activity & Responsive UI:** Shows what each agent does while it works. Summarizes raw shell calls into short labels (`Running test suite`, `Checking git diff`, `Inspecting ...`), wraps agent thoughts cleanly, and adapts the banner and single-line spinner to both desktop and narrow mobile terminals.
 
 ---
 
