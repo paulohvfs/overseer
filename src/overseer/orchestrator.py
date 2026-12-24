@@ -177,6 +177,7 @@ COMMANDS: Dict[str, Command] = {
         Command("/roles", "list specialist profiles", "prompt"),
         Command("/role [name|auto]", "pin specialist role", "prompt"),
         Command("/switch [<provider>|auto]", "pin preferred provider", "both"),
+        Command("/solo [<provider>|off]", "let one provider work alone and review itself", "both"),
         Command("/decisions", "list pending human decisions", "both"),
         Command("/answer <id> <option> [note]", "record answer for a pending decision", "both"),
         Command("/status", "show session state and cooldowns", "both"),
@@ -801,7 +802,9 @@ class Overseer:
         """After a plain prompt: what the agent changed is on no commit, and which command goes on from there."""
         if not self.left_uncommitted or not self.config.auto_commit:
             return
-        steps = ["commits", "runs the verify command", "has another provider review the commit", "pushes it"]
+        solo = self.config.solo
+        reviewed = f"has {solo} review the commit in a new session" if solo else "has another provider review the commit"
+        steps = ["commits", "runs the verify command", reviewed, "pushes it"]
         wanted = (True, self.config.run_verify and self.config.verify_command.strip(), self.config.cross_review, self.config.auto_push)
         steps = [step for step, on in zip(steps, wanted) if on]
         then = " and ".join(filter(None, (", ".join(steps[:-1]), steps[-1])))
@@ -1665,6 +1668,20 @@ class Overseer:
     def preflight(self) -> PreflightReport:
         return run_preflight(self.config, base_env=self.base_env, home_dir=self.home_dir)
 
+    def _solo_problem(self, solo: str, quotas: Dict[str, ProviderQuota], reason: str) -> str:
+        """Why nobody can take a turn in solo mode. `reason` is for when it is not the quota."""
+        quota = quotas.get(solo)
+        why = quota.reason if quota is not None and not quota.eligible else reason
+        return f"solo mode lets only '{solo}' work: {why}. `/solo off`, or a run without `--solo`, lets the others work too"
+
+    def _solo_hint(self, authors: Iterable[str]) -> str:
+        """How to go on when nobody is left to review what these providers wrote."""
+        if self.config.solo:
+            return ""
+        quotas = self.quotas()
+        able = next((name for name in authors if name in quotas and quotas[name].eligible), "")
+        return "" if not able else f". `/solo {able}`, or `--solo {able}` from the shell, lets it review its own work in a new session"
+
     def quotas(self, pf: Optional[PreflightReport] = None, *, wait: bool = False) -> Dict[str, ProviderQuota]:
         """`wait` when somebody asked for the numbers. A turn does with those of a few minutes ago: were they
         wrong, it fails over."""
@@ -1697,6 +1714,11 @@ class Overseer:
 
     def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
         """Who implements and who reviews if a turn starts now, the user's pin included."""
+        solo = self.config.solo
+        if solo:
+            able = solo in quotas and quotas[solo].eligible
+            both = RouteDecision(solo, "solo mode") if able else RouteDecision(None, self._solo_problem(solo, quotas, "not registered"))
+            return both, both
         pinned = str(self.session.load().get("pinned_provider") or "")
         if pinned in quotas and quotas[pinned].eligible:
             implement = RouteDecision(provider=pinned, reason=f"pinned by user ({pinned})")
@@ -1709,7 +1731,7 @@ class Overseer:
         quotas, now = self.quotas(pf, wait=True), self._now()
         implement, review = self.current_route(quotas, now)
         rows = [format_colored_quota_row(q, now, color=color) for q in quotas.values()]
-        route = f"implement: {implement.provider or 'none'} │ review: {review.provider or 'none'}"
+        route = f"implement: {implement.provider or 'none'} │ review: {review.provider or 'none'}{' (solo mode)' if self.config.solo else ''}"
         self._emit("\n".join([*rows, format_notice(route, kind="info", color=color)]))
         return implement.provider or ""
 
@@ -1859,6 +1881,26 @@ class Overseer:
                 self._emit(format_notice(f"the next turn tries the login of '{target}' again.", kind="info", color=color))
         else:
             self._usage("/switch", color=color)
+            return
+        solo = self.config.solo
+        if solo and target != solo:
+            self._emit(format_notice(f"solo mode is still on: only '{solo}' works until `/solo off`.", kind="warn", color=color))
+
+    def _solo_command(self, argument: str, *, color: bool) -> None:
+        target = argument.lower()
+        if target == "off" or target in ADAPTER_REGISTRY:
+            # Not in any file: a repository, or an agent, could turn it on there and approve its own work.
+            self.config.solo = "" if target == "off" else target
+        elif target:
+            self._usage("/solo", color=color)
+            return
+        solo = self.config.solo
+        if solo:
+            when = " from the next turn on" if self._live_input is not None else ""
+            review = ", and a new session of it reviews what it wrote" if self.config.cross_review else ""
+            self._emit(format_notice(f"solo mode is on: only '{solo}' works{when}{review}. `/solo off` ends it.", kind="ok", color=color))
+        else:
+            self._emit(format_notice("solo mode is off: every provider may work, and nobody reviews their own work.", kind="ok", color=color))
 
     def _queue_command(self, argument: str, *, color: bool) -> None:
         if argument.lower() not in ("", "clear"):
@@ -1991,7 +2033,7 @@ class Overseer:
             with self._live_lock:
                 qlen = len(self._steer_queue)
                 paused = self._pause_requested
-            self._emit(format_notice(f"running=({self._live_status}) │ queued={qlen} │ pause_after_step={paused}", kind="info", color=color))
+            self._emit(format_notice(f"running=({self._live_status}) │ queued={qlen} │ pause_after_step={paused}{f' │ solo={self.config.solo}' if self.config.solo else ''}", kind="info", color=color))
         elif name == "/quotas":
             self._show_quotas_later(color=color)
         elif name == "/decisions":
@@ -2001,6 +2043,8 @@ class Overseer:
             self._answer_command(argument, color=color)
         elif name == "/switch":
             self._switch_command(argument, color=color)
+        elif name == "/solo":
+            self._solo_command(argument, color=color)
         elif name == "/queue":
             self._queue_command(argument, color=color)
 
@@ -2076,7 +2120,8 @@ class Overseer:
         gate_turn: str = "",
     ) -> TurnOutcome:
         """Runs one turn. `exclude_providers` are never used, not even on failover: the
-        cross-review passes the authors here so none of them can end up reviewing its own work.
+        cross-review passes the authors here so none of them can end up reviewing its own work
+        (in solo mode, `forced_provider` may, for as long as that mode names it).
         `prefer_providers` go before the others while they have quota, but not before the user's pin.
         `gate_turn` is "review" or "fix" for the turns of the loop's gate, which are not a chat."""
         self.left_uncommitted = []
@@ -2107,7 +2152,7 @@ class Overseer:
                 user_message, autonomous=(autonomous_step is not None)
             )
             profile = get_specialist(effective_role)
-            if profile.requires_vision and not (role or pinned_role) and not any(map(pf.provider_ok, VISION_CAPABLE_PROVIDERS)):
+            if profile.requires_vision and not (role or pinned_role) and not any(pf.provider_ok(name) for name in VISION_CAPABLE_PROVIDERS if self.config.solo in ("", name)):
                 # A guess from one word, and nobody here can take that role.
                 effective_role, profile = "chat", get_specialist("chat")
             recent_before = self.session.recent_turns()
@@ -2117,7 +2162,8 @@ class Overseer:
             else:
                 turn_num = int(sess_data.get("turn_count", 0)) + 1
 
-            tried: Set[str] = {p for p in exclude_providers if p}
+            barred = {p for p in exclude_providers if p}
+            tried: Set[str] = set()
             switched_from = ""
             switch_reason = ""
             last_patch: Optional[pathlib.Path] = None
@@ -2145,17 +2191,21 @@ class Overseer:
                 if self._stop_is_requested():
                     return interrupted("", "stopped by user request")
                 quotas = self.quotas(pf)
-                if forced_provider and forced_provider not in tried:
+                solo = self.config.solo  # /solo may change it during a turn: whoever starts after that follows it
+                excluded = tried | (barred - ({forced_provider} & {solo})) | {name for name in {*quotas, *adapters} if solo not in ("", name)}
+                if forced_provider and forced_provider not in excluded:
                     prov, reason = forced_provider, forced_reason or f"forced provider ({forced_provider})"
                 else:
                     prov, reason = self._pick_provider(
                         role=effective_role,
                         quotas=quotas,
-                        excluded=tried,
+                        excluded=excluded,
                         pinned=pinned,
                         preferred=prefer_providers,
                         now=self._now(),
                     )
+                    if solo:
+                        reason = "solo mode" if prov else self._solo_problem(solo, quotas, "it was left out of this turn" if solo in excluded else reason)
                 if not prov or prov not in adapters:
                     return TurnOutcome(
                         ok=False,
@@ -2311,7 +2361,7 @@ class Overseer:
                     failovers += 1
                     switched_from = prov
                     switch_reason = result.reason
-                    self._emit(format_notice(f"{prov} hit {result.status}; failing over to next provider...", kind="warn", color=color))
+                    self._emit(format_notice(f"{prov} hit {result.status}{'.' if solo else '; failing over to next provider...'}", kind="warn", color=color))
                     continue
 
                 response_text = out_path.read_text(encoding="utf-8", errors="ignore").strip() if out_path.is_file() else ""
@@ -2837,14 +2887,26 @@ class Overseer:
                                 rev_role = "re_review" if rejections else "review"
                                 authors = self._unapproved_authors() or [impl_provider]
                                 implementers = ", ".join(authors)
-                                rev_dec = select_provider(rev_role, self.quotas(), exclude=authors[1:], implementer_provider=authors[0], now=self._now())
+                                # In solo mode nobody else looks at the work, its own included.
+                                solo = self.config.solo
+                                own = solo in authors
+                                quotas = self.quotas()
+                                if solo:
+                                    rev_dec = select_provider(rev_role, quotas, exclude=[name for name in quotas if name != solo], now=self._now())
+                                else:
+                                    rev_dec = select_provider(rev_role, quotas, exclude=authors[1:], implementer_provider=authors[0], now=self._now())
                                 if not rev_dec.provider:
                                     reason = rev_dec.reason
-                                    if len(authors) > 1:
+                                    if solo:
+                                        reason = self._solo_problem(solo, quotas, reason)
+                                    elif len(authors) > 1:
                                         reason = f"mandatory cross-review: {implementers} all wrote part of what waits for approval, and no other provider has quota. Wait for one, or review it yourself and push it, or run again with --no-review"
-                                    self._emit(format_notice(f"paused: {reason}", kind="warn", color=color))
+                                    self._emit(format_notice(f"paused: {reason}{self._solo_hint(authors)}", kind="warn", color=color))
                                     break
-                                self._emit(format_notice(f"starting {rev_role} (cross-review) with {rev_dec.provider} (implementer: {implementers})", kind="info", color=color))
+                                if own:
+                                    self._emit(format_notice(f"starting {rev_role} with {solo}, in a new session: it reviews what it wrote itself (solo mode).", kind="warn", color=color))
+                                else:
+                                    self._emit(format_notice(f"starting {rev_role} (cross-review) with {rev_dec.provider} (implementer: {implementers})", kind="info", color=color))
                                 rev_out = self.ask(
                                     build_review_request(
                                         task=step_goal,
@@ -2855,15 +2917,17 @@ class Overseer:
                                     ),
                                     role=rev_role,
                                     forced_provider=rev_dec.provider,
-                                    forced_reason=f"mandatory cross-review (implementer: {implementers})",
+                                    forced_reason="solo mode" if own else f"mandatory cross-review (implementer: {implementers})",
                                     record_user_turn=False,
                                     exclude_providers=authors,
                                     gate_turn="review",
                                 )
                                 if rev_out.response_text:
                                     self._emit(format_response_block(rev_out.provider, rev_out.response_text, color=color))
-                                if not rev_out.ok or rev_out.status != "DONE" or rev_out.provider in authors:
-                                    self._emit(format_notice(f"review did not complete ({rev_out.pause_reason or rev_out.status}); not approved — pausing for user.", kind="warn", color=color))
+                                if not rev_out.ok or rev_out.status != "DONE" or (rev_out.provider in authors and rev_out.provider != self.config.solo):
+                                    why = rev_out.pause_reason or ("solo mode was changed meanwhile" if rev_out.status == "DONE" else rev_out.status)
+                                    hint = self._solo_hint(authors) if rev_out.switched_from and not rev_out.provider else ""  # nobody was left to take over
+                                    self._emit(format_notice(f"review did not complete ({why}); not approved — pausing for user{hint}.", kind="warn", color=color))
                                     break
                                 if rev_out.read_only_writes:
                                     # What it judged is not what is on disk now, and it was asked to change nothing.
@@ -2872,6 +2936,8 @@ class Overseer:
                                 verdict = parse_review_verdict(rev_out.response_text)
                                 if verdict == "APPROVED":
                                     gate_ok = True
+                                    if rev_out.provider in authors:
+                                        self._emit(format_notice(f"approved by {rev_out.provider}, which wrote it, and by no other provider (solo mode).", kind="warn", color=color))
                                     break
                                 if not verdict:
                                     # Neither an approval nor a list of findings: nothing for an agent to fix.
@@ -3060,7 +3126,11 @@ class Overseer:
                 continue
             if name == "/switch":
                 self._switch_command(argument, color=color)
-                active_provider = self.session.load().get("pinned_provider") or active_provider
+                active_provider = self.config.solo or self.session.load().get("pinned_provider") or active_provider
+                continue
+            if name == "/solo":
+                self._solo_command(argument, color=color)
+                active_provider = self.config.solo or active_provider
                 continue
             if name == "/decisions":
                 if self._decisions_command(color=color):
@@ -3070,9 +3140,11 @@ class Overseer:
                 self._answer_command(argument, color=color)
                 continue
             if name == "/new":
+                was_solo = self.config.solo
                 self.session.reset()
+                self.config.solo = ""
                 active_provider = self._draw_header(pf) or active_provider
-                self._emit(format_notice("session memory cleared.", kind="ok", color=color))
+                self._emit(format_notice(f"session memory cleared{', and solo mode is off' if was_solo else ''}.", kind="ok", color=color))
                 continue
             if name == "/status":
                 sdata = self.session.load()
@@ -3081,6 +3153,7 @@ class Overseer:
                     format_notice(
                         f"turns={sdata.get('turn_count', 0)}, active={sdata.get('active_provider') or '-'}, "
                         f"pinned={sdata.get('pinned_provider') or 'auto'}, cooldowns={self.store.get_cooldowns()}"
+                        + (f", solo={self.config.solo}" if self.config.solo else "")
                         + (f", login failed={logins}" if logins else ""),
                         kind="info",
                         color=color,

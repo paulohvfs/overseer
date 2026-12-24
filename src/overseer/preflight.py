@@ -291,7 +291,12 @@ def run_preflight(
     if missing:
         # Not fatal: the file may be on another branch only.
         checks.append(CheckResult("agent_files", False, f"no such file, so the role runs without its instructions: {', '.join(missing)}", fatal=False))
-    if config.cross_review and len(ready) == 1:
+    solo = config.solo
+    if solo:
+        if solo not in ready:
+            why = next((c.detail for c in checks if c.name == f"provider_{solo}"), "not registered")
+            checks.append(CheckResult("solo", False, f"solo mode lets only '{solo}' work, and it is not ready: {why}", fatal=False))
+    elif config.cross_review and len(ready) == 1:
         # Not fatal: single prompts work. But an autonomous run is bound to stop at its first
         # review, and that has to be known before a turn is paid for.
         checks.append(
@@ -299,7 +304,7 @@ def run_preflight(
                 "cross_review",
                 False,
                 f"only '{ready[0]}' is ready, and a review needs a second provider: autonomous runs will pause "
-                "at the first cross-review (install or enable another CLI, or turn it off with --no-review)",
+                f"at the first cross-review (install or enable another CLI, let '{ready[0]}' review its own work with --solo {ready[0]}, or turn the review off with --no-review)",
                 fatal=False,
             )
         )
