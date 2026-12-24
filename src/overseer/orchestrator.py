@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import difflib
 import functools
 import hashlib
 import os
@@ -198,6 +199,12 @@ def parse_command(line: str) -> Tuple[str, str]:
     return "/exit" if name == "/quit" else name, "".join(argument)
 
 
+def command_meant(word: str, names: Iterable[str]) -> str:
+    """Which of these names a single word probably stands for, mistyped or in Portuguese, or ""."""
+    close = difflib.get_close_matches({"cota": "quotas", "cotas": "quotas"}.get(word.lower(), word.lower()), sorted(names), n=1, cutoff=0.75)
+    return "".join(close)
+
+
 def _usages(*where: str) -> List[Command]:
     return [command for command in COMMANDS.values() if command.where in where]
 
@@ -324,6 +331,7 @@ class Overseer:
         self._user_paths: Optional[Set[str]] = None
         self._known_marks: Dict[str, Mark] = {}  # a commit does not change
         self._took_user_files = False  # a commit has some of them, which the user has to know before a push
+        self.left_uncommitted: List[str] = []  # what the agents changed since `ask` was called
         self._destinations: Dict[str, List[str]] = {}  # push addresses of each remote when the loop started
         self._start_remote = ("", "")  # the branch the loop started on, and its remote
         self._start_refs: Optional[Set[str]] = None  # all branches there were then, of the remotes too
@@ -720,6 +728,7 @@ class Overseer:
                 left = self.store.get_agent_signatures()
                 moved = self._under_another_name({p: gone[p] for p in edits.intersection(gone)}, touched)
                 left.update({p: f"{MIXED if p in edits or p in moved else ''}{after[p]}" for p in touched if p in after})
+                self.left_uncommitted = sorted({*self.left_uncommitted, *touched}.intersection(after))
                 self.store.set_agent_paths({*self._dirty_agent_paths(after), *(p for p in touched if p in after)}, head, left)
             if touched if writes else set(touched).intersection(self._dirty_agent_paths(after)):
                 self.store.set_unapproved_authors(authors)
@@ -787,6 +796,16 @@ class Overseer:
         start = process_start(pid)
         if start:
             self.store.set_open_turn({**turn, "agent": {"pid": pid, "start": start}})
+
+    def tell_uncommitted(self, command: str, *, color: bool) -> None:
+        """After a plain prompt: what the agent changed is on no commit, and which command goes on from there."""
+        if not self.left_uncommitted or not self.config.auto_commit:
+            return
+        steps = ["commits", "runs the verify command", "has another provider review the commit", "pushes it"]
+        wanted = (True, self.config.run_verify and self.config.verify_command.strip(), self.config.cross_review, self.config.auto_push)
+        steps = [step for step, on in zip(steps, wanted) if on]
+        then = " and ".join(filter(None, (", ".join(steps[:-1]), steps[-1])))
+        self._emit(format_notice(f"not committed: {_name_paths(self.left_uncommitted)}. A prompt is one turn, with nothing after it. `{command} <goal>` goes on from here and then {then}.", kind="info", color=color))
 
     def _finish_open_turn(self, *, color: bool) -> None:
         """Records the results of a turn, or a commit, that nobody could record when it ended: Overseer was
@@ -2060,6 +2079,7 @@ class Overseer:
         cross-review passes the authors here so none of them can end up reviewing its own work.
         `prefer_providers` go before the others while they have quota, but not before the user's pin.
         `gate_turn` is "review" or "fix" for the turns of the loop's gate, which are not a chat."""
+        self.left_uncommitted = []
         if self._live_input is None:
             # Called on its own. The loop and the REPL clear these themselves, once for all their turns.
             self._clear_stop_and_pause()
@@ -3081,6 +3101,9 @@ class Overseer:
                     active_provider = outcomes[-1].provider
                 continue
 
+            meant = "" if len(raw.split()) > 1 else command_meant(raw, (c.usage.split()[0][1:] for c in _usages("prompt", "both")))
+            if meant:  # it may be an answer to the agent too, so it goes
+                self._emit(format_notice(f"`{raw}` goes to the agent as a prompt, for one turn. The command is `/{meant}`.", kind="info", color=color))
             current_prompt = raw
             while current_prompt:
                 self._clear_stop_and_pause()
@@ -3108,6 +3131,8 @@ class Overseer:
                     self._emit(format_response_block(outcome.provider, outcome.response_text, color=color))
                 if not outcome.ok or outcome.status == "PAUSED":
                     self._emit(format_notice(outcome.pause_reason, kind="warn", color=color))
+                else:
+                    self.tell_uncommitted("/continue", color=color)
                 with self._live_lock:
                     # /stop has already dropped what was typed before it: what is left came after.
                     pause = self._pause_requested and not self._stop_requested

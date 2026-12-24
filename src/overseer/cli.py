@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
-import difflib
 import itertools
 import json
 import os
@@ -19,7 +18,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import __version__
 from .config import CONFIG_FILENAMES, ConfigError, load_config
-from .orchestrator import Overseer, TurnOutcome
+from .orchestrator import Overseer, TurnOutcome, command_meant
 from .preflight import find_executable, path_outside_repo
 from .quotas import format_quota_line
 from .state import LockHeldError, StateDirError, owner_is_running
@@ -127,8 +126,8 @@ def _mistyped_subcommand(prompt: str) -> str:
         known, before = KNOWN_SUBCOMMANDS, "help "
     elif len(words) != 1:
         return ""
-    close = difflib.get_close_matches(words[-1], sorted(known), n=1, cutoff=0.75)
-    return before + close[0] if close else ""
+    meant = command_meant(words[-1], known)
+    return before + meant if meant else ""
 
 
 def _loop_exit_code(overseer: Overseer, outcomes: List[TurnOutcome]) -> int:
@@ -384,6 +383,7 @@ def _run(raw_argv: List[str]) -> int:
         if not outcome.ok or outcome.status == "PAUSED":
             print(f"[overseer] {plain_line(outcome.pause_reason)}", file=sys.stderr)
             return 1
+        overseer.tell_uncommitted("overseer continue", color=supports_color())
         return 0
 
     return overseer.run_repl()

@@ -1,5 +1,5 @@
 """What the gate has to notice at its edges: a fix that is only on top, a file under another name, a record that is
-gone."""
+gone; and what a plain prompt leaves for the user to finish."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import shutil
 from typing import Callable, List
 from unittest import mock
 
-from overseer.orchestrator import HASH_LIMIT_BYTES, GitDidNotAnswer, Overseer
+from overseer.orchestrator import HASH_LIMIT_BYTES, GitDidNotAnswer, Overseer, command_meant
 from overseer.state import GATE_COPY_NAME, SHARED_DIR_NAME
-from tests.helpers import Harness, git
+from tests.helpers import CliCase, Harness, git
 from tests.test_gate_rewrites import RewriteCase, _forget
 from tests.test_pending_review import _own_commit, _write
 
@@ -454,3 +454,81 @@ class TestWhatIsRemembered(RewriteCase):
         shutil.rmtree(h.repo / ".git")
         h.run()
         self.assertEqual((h.ov.loop_failed, len(h.calls)), (False, 2), h.notices())
+
+
+class TestAfterAPlainPrompt(RewriteCase):
+    def _typed(self, h: Harness, *lines: str) -> str:
+        feed = iter(lines)
+
+        def input_fn(_prompt: str) -> str:
+            try:
+                return next(feed)
+            except StopIteration:
+                raise EOFError from None
+
+        before = len(h.notices())
+        h.ov.run_repl(input_fn, draw_initial_header=False)
+        return h.notices()[before:]
+
+    def test_the_user_is_told_what_is_on_no_commit_and_how_to_go_on(self) -> None:
+        h = self.loop(lambda h, n: (_write(h, "work.txt") if n == 1 else None) or REPLY, verify_command="true")
+        told = self._typed(h, "write the file")
+        self.assertIn("not committed: work.txt. A prompt is one turn, with nothing after it.", told)
+        self.assertIn("`/continue <goal>` goes on from here and then commits, runs the verify command, has another provider review the commit and pushes it.", told)
+        self.assertNotIn("not committed", self._typed(h, "and what now?"))  # that one changed nothing
+
+    def test_what_was_put_back_is_not_among_it_and_what_another_agent_left_is(self) -> None:
+        def turn(h: Harness, _n: int) -> str:
+            git(h.repo, "checkout", "--", "a.txt")
+            h.ov.left_uncommitted = ["earlier.txt"]  # of a provider that hit its limit
+            _write(h, "work.txt")
+            return REPLY
+
+        h = self.loop(turn)
+        _own_commit(h, "a.txt")
+        for name in ("a.txt", "earlier.txt"):
+            _write(h, name, "edited\n")
+        self.assertIn("not committed: earlier.txt, work.txt. A prompt", self._typed(h, "write the file"))
+
+    def test_only_what_the_settings_do(self) -> None:
+        for config, then in (
+            ({"cross_review": False, "auto_push": False}, "and then commits."),
+            ({"cross_review": False}, "and then commits and pushes it."),
+            ({"auto_commit": False}, ""),
+        ):
+            with self.subTest(**config):
+                h = self.loop(lambda h, _n: _write(h, "work.txt") or REPLY, **config)
+                told = self._typed(h, "write the file")
+                self.assertEqual("not committed" in told, bool(then))
+                self.assertIn(then, told)
+
+    def test_a_word_that_is_almost_a_command_goes_with_a_hint(self) -> None:
+        h = self.loop(lambda _h, _n: REPLY)
+        told = self._typed(h, "continuar")
+        self.assertIn("`continuar` goes to the agent as a prompt, for one turn. The command is `/continue`.", told)
+        self.assertEqual(len(h.calls), 1)
+        for prompt in ("continuar a tarefa 5", "status now", "yes", "sim", "stop"):
+            self.assertNotIn("goes to the agent", self._typed(h, prompt))
+
+    def test_words_and_the_command_they_stand_for(self) -> None:
+        names = ("continue", "quotas", "status")
+        words: List[str] = [command_meant(word, names) for word in ("Continuar", "cotas", "cota", "statu", "fix", "")]
+        self.assertEqual(words, ["continue", "quotas", "quotas", "status", "", ""])
+
+
+class TestFromTheShell(CliCase):
+    def test_quotas_in_portuguese_is_not_sent_to_an_agent(self) -> None:
+        rc, _out, err = self.sb.run_cli(["cotas"])
+        self.assertEqual((rc, self.sb.agent_runs()), (2, []))
+        self.assertIn("did you mean `quotas`?", err)
+
+    def test_a_prompt_ends_with_what_is_left_to_do(self) -> None:
+        def left(ov: Overseer, _prompt: str) -> object:
+            ov.left_uncommitted = ["work.txt"]
+            return mock.Mock(ok=True, status="DONE", response_text="", provider="codex")
+
+        with mock.patch.object(Overseer, "ask", left):
+            rc, out, _err = self.sb.run_cli(["write the file"])
+        self.assertEqual(rc, 0)
+        self.assertIn("not committed: work.txt.", out)
+        self.assertIn("`overseer continue <goal>`", out)
