@@ -40,9 +40,13 @@ STATE_FILES = (
 )
 # The keys of state.json that decide what is reviewed and pushed. Only the holder of the repository lock
 # writes them, and they have a copy in the git directory (GATE_COPY_NAME).
-REVIEW_KEYS = ("pending_reviews", "pending_review_base", "review_unknown", "approved_heads", "unpushed_heads", "agent_commits", "open_turn")
-GATE_KEYS = (*REVIEW_KEYS, "agent_paths", "agent_paths_head", "agent_signatures", "unapproved_authors")
+REVIEW_KEYS = ("pending_reviews", "commit_marks", "pending_review_base", "review_unknown", "approved_heads", "unpushed_heads", "agent_commits", "open_turn")
+GATE_KEYS = (*REVIEW_KEYS, "agent_paths", "agent_paths_head", "agent_paths_at", "agent_signatures", "verify_signatures", "unapproved_authors")
 GATE_COPY_NAME = "overseer-gate.json"
+# What the Overseers in the other worktrees of the repository have to know of it. Each writes a file of its own
+# in this directory of the git directory they share, where it outlives the worktree.
+SHARED_KEYS = ("pending_reviews", "commit_marks", "approved_heads", "agent_commits", "open_turn")
+SHARED_DIR_NAME = "overseer-pending"
 
 
 class LockHeldError(RuntimeError):
@@ -82,6 +86,55 @@ def git_dir(repo_root: pathlib.Path) -> Optional[pathlib.Path]:
     return path if path.is_dir() else None
 
 
+def _shared_file(directory: pathlib.Path) -> pathlib.Path:
+    """Where the worktree with this git directory writes what the others have to know."""
+    try:  # only that of a linked worktree has this file
+        common = directory / (directory / "commondir").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return directory / SHARED_DIR_NAME / "main.json"
+    return common.resolve() / SHARED_DIR_NAME / f"worktree-{directory.name}.json"
+
+
+def _linked_worktrees(common: pathlib.Path) -> Dict[pathlib.Path, bool]:
+    """The git directories of the linked worktrees, and whether each is still there. The directory stays when
+    somebody deleted the worktree by hand, until `git worktree prune`."""
+    found = {}
+    for linked in common.glob("worktrees/*"):
+        if linked.is_dir():
+            where = _text_of(linked / "gitdir")  # the `.git` there, which may be relative to this directory
+            found[linked] = not where or (linked / where.strip()).exists() or (linked / "locked").exists()
+    return found
+
+
+def other_worktrees(repo_root: pathlib.Path) -> List[str]:
+    """The other worktrees of the repository, each by its git directory under the common one ("." for the main one)."""
+    directory = git_dir(repo_root)
+    if directory is None:
+        return []
+    common = _shared_file(directory).parent.parent
+    places = {common, *(linked for linked, there in _linked_worktrees(common).items() if there)}
+    return sorted(place.relative_to(common).as_posix() for place in places if place.resolve() != directory.resolve())
+
+
+# Not a rebase, and not a cherry-pick: what they made is of whoever wrote the commits.
+_COMMITTED_RE = re.compile(r"(?:commit(?: \((?:initial|merge|amend)\))?|revert):|(?:merge|pull)\b.*: Merge made by")
+
+
+def commits_made_in(repo_root: pathlib.Path, worktrees: Iterable[str]) -> Set[str]:
+    """What git noted as committed in these worktrees (as in `other_worktrees`). With `core.logAllRefUpdates` off, nothing."""
+    directory = git_dir(repo_root)
+    made: Set[str] = set()
+    for place in worktrees if directory else ():
+        there: Set[str] = set()
+        for line in (_text_of(_shared_file(directory).parent.parent / place / "logs" / "HEAD") or "").splitlines():
+            commits, _, what = line.partition("\t")
+            old, new, *_ = [*commits.split(" ", 2), "", ""]
+            if _COMMITTED_RE.match(what) and (old in there or not what.startswith("commit (amend)")):
+                there.add(new)
+        made |= there
+    return made
+
+
 class DirGuard:
     """Makes a read-change-write of the files in one `.overseer` directory atomic.
 
@@ -97,10 +150,11 @@ class DirGuard:
         self._held = False
         self.lock_depth = 0
         self.lock_payload: Dict[str, Any] = {}
-        # The state, and the text of the copy in the git directory, as this process last read or wrote them
-        # while it holds the repository lock.
+        # The state, and the texts of the copy in the git directory and of what the other worktrees read, as this
+        # process last read or wrote them while it holds the repository lock.
         self.kept_state: Optional[Dict[str, Any]] = None
         self.kept_copy: Optional[str] = None
+        self.kept_shared: Optional[str] = None
 
     @contextlib.contextmanager
     def hold(self) -> Iterator[None]:
@@ -213,7 +267,7 @@ def _windows_pid_alive(pid: int) -> bool:
     return code.value == 259  # STILL_ACTIVE
 
 
-def _process_start(pid: int) -> str:
+def process_start(pid: int) -> str:
     """When a process started, in a form that is only good to compare, or "" when it cannot be told.
 
     The system reuses PIDs: only together with this does one identify a process.
@@ -263,7 +317,7 @@ def owner_is_running(owner: Dict[str, Any]) -> bool:
         return False
     recorded = owner.get("process_start")
     if recorded:
-        return _process_start(pid) in ("", recorded)
+        return process_start(pid) in ("", recorded)
     # Older versions recorded only when they took the lock: a process that started after that is another one.
     taken, age = finite_number(owner.get("acquired_at")), _process_age(pid)
     return taken is None or age is None or time.time() - age <= taken + CLOCK_MARGIN_SECONDS
@@ -292,8 +346,22 @@ def _is_pending_review(raw: Any) -> bool:
         and isinstance(raw.get("ref"), str)
         and _is_base(raw.get("base"))
         and _are_commits(raw.get("commits"))
-        and isinstance(raw.get("authors"), list)
-        and all(isinstance(name, str) for name in raw["authors"])
+        and _are_names(raw.get("authors"))
+        and _are_names(raw.get("left", []))
+    )
+
+
+def _are_names(raw: Any) -> bool:
+    return isinstance(raw, list) and all(isinstance(name, str) for name in raw)
+
+
+def _are_marks(raw: Any) -> bool:
+    return isinstance(raw, dict) and all(
+        _are_commits([sha])
+        and isinstance(mark, dict)
+        and isinstance(mark.get("by"), str)
+        and _are_names(mark.get("files"))
+        for sha, mark in raw.items()
     )
 
 
@@ -304,12 +372,16 @@ def _commit_map(raw: Any) -> Dict[str, str]:
 def _is_open_turn(raw: Any) -> bool:
     if not isinstance(raw, dict) or not _is_base(raw.get("head")) or not isinstance(raw.get("writes"), bool):
         return False
-    authors, branches, tree = raw.get("authors"), raw.get("branches"), raw.get("tree")
+    branches, tree, agent = raw.get("branches"), raw.get("tree"), raw.get("agent")
     return (
-        isinstance(authors, list)
-        and all(isinstance(name, str) for name in authors)
+        _are_names(raw.get("authors"))
+        and _are_names(raw.get("elsewhere", []))
+        and _are_names(raw.get("worktrees", []))
+        and isinstance(raw.get("ref", ""), str)
+        and isinstance(raw.get("at", 0), int)
         and (branches is None or (isinstance(branches, dict) and all(map(_is_base, branches.values()))))
         and (tree is None or (isinstance(tree, dict) and all(isinstance(signature, str) for signature in tree.values())))
+        and (agent is None or (isinstance(agent, dict) and isinstance(agent.get("pid"), int) and agent["pid"] > 1 and isinstance(agent.get("start"), str)))
     )
 
 
@@ -320,6 +392,7 @@ def _check_review_keys(state: Dict[str, Any]) -> None:
     if (
         (pending is None or (isinstance(pending, list) and all(map(_is_pending_review, pending))))
         and (base is None or _is_base(base))
+        and _are_marks(state.get("commit_marks", {}))
         and (unknown is None or unknown is True or (isinstance(unknown, dict) and _commit_map(unknown) == unknown))
         and _are_commits(state.get("agent_commits", []))
         and (state.get("open_turn") is None or _is_open_turn(state["open_turn"]))
@@ -328,6 +401,46 @@ def _check_review_keys(state: Dict[str, Any]) -> None:
     for key in REVIEW_KEYS:
         state.pop(key, None)
     state["review_unknown"] = True
+
+
+def _text_of(path: pathlib.Path) -> Optional[str]:
+    """What the file says, None when there is none, or "" when it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return ""
+
+
+def _read_shared(path: pathlib.Path) -> Dict[str, Any]:
+    """What the Overseer of a worktree wrote for the others: SHARED_KEYS, or `review_unknown` when it cannot be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        data = None
+    shared = {key: data[key] for key in SHARED_KEYS if key in data} if isinstance(data, dict) else {"review_unknown": True}
+    _check_review_keys(shared)
+    for record in shared.get("pending_reviews") or []:
+        if not record["ref"].startswith("refs/heads/"):
+            record["ref"] = ""  # the detached HEAD of that worktree is not that of another one
+    return shared
+
+
+def _add_shared(state: Dict[str, Any], shared: Dict[str, Any]) -> None:
+    records = state.get("pending_reviews") or []
+    records = [*records, *(record for record in shared.get("pending_reviews") or [] if record not in records)]
+    added = {
+        "pending_reviews": records,
+        "commit_marks": {**shared.get("commit_marks", {}), **state.get("commit_marks", {})},
+        "approved_heads": {**_commit_map(shared.get("approved_heads")), **_commit_map(state.get("approved_heads"))},
+        "agent_commits": sorted({*shared.get("agent_commits", []), *state.get("agent_commits", [])}),
+        "review_unknown": shared.get("review_unknown") or state.get("review_unknown"),
+        "open_turn": state.get("open_turn") or shared.get("open_turn"),
+    }
+    state.update({key: value for key, value in added.items() if value})
 
 
 def _replace_gate(state: Dict[str, Any], records: Dict[str, Any]) -> None:
@@ -381,6 +494,7 @@ class OverseerStore:
         make_state_dir(self.root)
 
     def load_state(self) -> Dict[str, Any]:
+        copied = True
         with self._guard.hold():
             existed = self.state_path.is_file()
             kept = copy.deepcopy(self._guard.kept_state)
@@ -394,12 +508,19 @@ class OverseerStore:
                 # before it wrote another.
                 lost = data is None and (existed or any(self.root.glob(f"{self.state_path.name}.corrupt-*")))
                 data = data or {"updated_at": time.time()}
-                self._apply_gate_copy(data, lost=lost)
+                copied = self._apply_gate_copy(data, lost=lost)
             else:
                 # Under the lock only this process writes these. A different value comes from an agent, or
                 # from something it left in the verify command or in a hook.
                 _replace_gate(data, kept)
         _check_review_keys(data)
+        directory = git_dir(self.repo_root)
+        if directory and kept is None and (not copied or data.get("review_unknown") is True):
+            # It outlives the records of this worktree: deleted by hand, or with one of the same name before it.
+            shared = _read_shared(_shared_file(directory))
+            if shared.get("open_turn"):  # a turn there is no turn here: what is checked out may be something else
+                shared["open_turn"]["shared"] = True
+            _add_shared(data, shared)
         data.setdefault("schema_version", SCHEMA_VERSION)
         raw = data.get("cooldowns")
         cooldowns = {name: finite_number(until) for name, until in raw.items()} if isinstance(raw, dict) else {}
@@ -411,23 +532,24 @@ class OverseerStore:
         state["schema_version"] = SCHEMA_VERSION
         state["updated_at"] = time.time()
         with self._guard.hold():
-            copied = self._write_gate_copy(state)
+            copied, shared = self._write_gate_copy(state), self._share(state)
             # ASCII escapes, unlike atomic_write_json: `agent_paths` may hold file names that are not valid
             # UTF-8, and those can only be written, and read back unchanged, as escapes.
             atomic_write_text(self.state_path, json.dumps(state, indent=2, sort_keys=True) + "\n")
             if self._guard.kept_state is not None:
                 self._guard.kept_state = copy.deepcopy(state)
-                self._guard.kept_copy = copied
+                self._guard.kept_copy, self._guard.kept_shared = copied, shared
 
-    def _apply_gate_copy(self, state: Dict[str, Any], *, lost: bool) -> None:
+    def _apply_gate_copy(self, state: Dict[str, Any], *, lost: bool) -> bool:
         """Takes the gate's records from the git directory, where they survive what empties `.overseer` or
-        puts an old version of it back (`git clean -fdx`, `git stash`, `git reset --hard`, a pull)."""
+        puts an old version of it back (`git clean -fdx`, `git stash`, `git reset --hard`, a pull). Returns
+        whether there was a copy."""
         text = self._read_gate_copy()
         if text is None:
             # Nothing was waiting, or an older version wrote the state, or this is not a git repository.
             if lost:
                 state["review_unknown"] = True
-            return
+            return False
         try:
             gate = json.loads(text)
         except ValueError:
@@ -436,16 +558,15 @@ class OverseerStore:
             # state.json may be an old version of it: it does not tell either.
             gate = {**{key: state[key] for key in GATE_KEYS if key in state and key not in REVIEW_KEYS}, "review_unknown": True}
         _replace_gate(state, gate)
+        return True
 
     def _read_gate_copy(self) -> Optional[str]:
-        """The text of the copy, None when there is none, or "" when it cannot be read."""
         directory = git_dir(self.repo_root)
-        try:
-            return (directory / GATE_COPY_NAME).read_text(encoding="utf-8") if directory else None
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError):
-            return ""
+        return _text_of(directory / GATE_COPY_NAME) if directory else None
+
+    def _read_own_share(self) -> Optional[str]:
+        directory = git_dir(self.repo_root)
+        return _text_of(_shared_file(directory)) if directory else None
 
     @staticmethod
     def _gate_copy_text(state: Dict[str, Any]) -> Optional[str]:
@@ -472,6 +593,83 @@ class OverseerStore:
             return None  # a read-only git directory takes no commits either, and state.json has the records
         return text
 
+    def _share(self, state: Dict[str, Any]) -> Optional[str]:
+        """Brings what the other worktrees read up to date, and returns its text."""
+        directory = git_dir(self.repo_root)
+        if directory is None:
+            return None
+        path, shared = _shared_file(directory), {key: state[key] for key in SHARED_KEYS if state.get(key)}
+        if "open_turn" in shared:
+            shared["open_turn"] = {**shared["open_turn"], "tree": None}  # only its commits can come to another worktree
+        text, current = json.dumps(shared, sort_keys=True) + "\n" if shared else None, _text_of(path)
+        if text == current:
+            return text
+        try:
+            if text is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(exist_ok=True)
+                atomic_write_text(path, text)
+        except OSError:
+            if current is not None:  # as for the copy of the gate
+                raise
+            return None
+        return text
+
+    def _shared_by_others(self) -> Iterator[Tuple[pathlib.Path, Optional[pathlib.Path], Dict[str, Any]]]:
+        """The file of each other worktree, its git directory, or None when it was removed, and what they know there.
+        A file that is lost or damaged is no loss while that directory has its copy of the gate's records."""
+        directory = git_dir(self.repo_root)
+        if directory is None:
+            return
+        own = _shared_file(directory)
+        common = own.parent.parent
+        places: Dict[pathlib.Path, Optional[pathlib.Path]] = {path: None for path in own.parent.glob("*.json")}
+        places[_shared_file(common)] = common
+        places.update({own.parent / f"worktree-{linked.name}.json": linked for linked, there in _linked_worktrees(common).items() if there})
+        places.pop(own, None)
+        for path, place in sorted(places.items()):
+            shared, copy_path = _read_shared(path), (place or path) / GATE_COPY_NAME
+            if place and (not shared or "review_unknown" in shared) and copy_path.exists():
+                shared = _read_shared(copy_path)
+            yield path, place, shared
+
+    def read_other_worktrees(self) -> Dict[str, Any]:
+        """What the Overseers of the other worktrees shared, together: SHARED_KEYS, but for `approved_heads`
+        only the commits; `open_turns`, each after the name that git has for the HEAD there ("" when the worktree
+        was removed); and `review_unknown` when one of the files cannot be read."""
+        together: Dict[str, Any] = {"approved_heads": set(), "open_turns": []}
+        for path, place, shared in self._shared_by_others():
+            together["approved_heads"].update(_commit_map(shared.pop("approved_heads", None)).values())
+            turn, name = shared.pop("open_turn", None), path.stem.partition("worktree-")[2]
+            if turn:
+                together["open_turns"].append(("" if place is None else f"worktrees/{name}/HEAD" if name else "main-worktree/HEAD", turn))
+            _add_shared(together, shared)
+        return together
+
+    def adopt_shared(self, record_of: Callable[[Dict[str, Any]], List[Dict[str, Any]]]) -> None:
+        """Takes over what a worktree that was removed left waiting, which nobody else would follow; and, of a file
+        that cannot be read, the doubt. If there is an Overseer in that worktree, it writes the file again.
+        `record_of` makes the records of a turn that was open there."""
+        with self._guard.hold():
+            taken, state = [], self.load_state()
+            for path, place, shared in self._shared_by_others():
+                if "review_unknown" in shared or place is None:
+                    turn = shared.pop("open_turn", None)
+                    for record in record_of(turn) if turn else ():
+                        shared["pending_reviews"] = [*(shared.get("pending_reviews") or []), record]
+                        shared["agent_commits"] = [*shared.get("agent_commits", ()), *record["commits"]]
+                    _add_shared(state, shared)
+                    taken.append((path, place))
+            if taken:
+                self.save_state(state)
+            for path, place in taken:
+                if place is None:
+                    path.unlink(missing_ok=True)
+                else:  # without it the damaged copy there would tell of the same doubt again
+                    path.parent.mkdir(exist_ok=True)
+                    atomic_write_text(path, json.dumps({"agent_commits": []}) + "\n")
+
     def restore_gate(self) -> bool:
         """Writes back what somebody else deleted or changed in the gate's records while this process holds
         the repository, and returns whether there was anything to write."""
@@ -494,7 +692,8 @@ class OverseerStore:
             else:
                 damaged = self.state_path.is_file() or any(kept.get(key) for key in (*GATE_KEYS, "cooldowns"))
             found = self._read_gate_copy()
-            damaged = damaged or found != guard.kept_copy
+            damaged = damaged or found != guard.kept_copy or self._read_own_share() != guard.kept_shared
+            guard.kept_shared = self._share(kept)
             if damaged or found != self._gate_copy_text(kept):
                 self.save_state(self.load_state())
             if guard.lock_depth and not self.lock_path.exists():
@@ -552,15 +751,32 @@ class OverseerStore:
             head if isinstance(head, str) and _COMMIT_ID_RE.fullmatch(head) else "",
         )
 
+    def _signatures(self, key: str) -> Dict[str, str]:
+        raw = self.load_state().get(key)
+        return {path: value for path, value in raw.items() if isinstance(value, str)} if isinstance(raw, dict) else {}
+
     def get_agent_signatures(self) -> Dict[str, str]:
         """What the content of these paths was when the agents left them, as far as it was recorded."""
-        raw = self.load_state().get("agent_signatures")
-        return {path: value for path, value in raw.items() if isinstance(value, str)} if isinstance(raw, dict) else {}
+        return self._signatures("agent_signatures")
+
+    def get_verify_signatures(self) -> Dict[str, str]:
+        """The same of what the verify command changed, a formatter for example, and nobody committed yet."""
+        return self._signatures("verify_signatures")
+
+    def set_verify_signatures(self, signatures: Dict[str, str]) -> None:
+        self._put(verify_signatures=signatures)
 
     def set_agent_paths(self, paths: Iterable[str], head_sha: str, signatures: Optional[Dict[str, str]] = None) -> None:
         recorded = sorted(set(paths))
         left = {path: value for path, value in (signatures or {}).items() if path in recorded}
-        self._put(agent_paths=recorded, agent_paths_head=head_sha if recorded else "", agent_signatures=left)
+        with self._guard.hold():
+            since = self.agent_paths_since() if self.get_agent_paths()[0] else int(time.time())
+            self._put(agent_paths=recorded, agent_paths_head=head_sha if recorded else "", agent_paths_at=since if recorded else None, agent_signatures=left)
+
+    def agent_paths_since(self) -> Optional[int]:
+        """When the first of these paths was recorded, or None when an older version did it."""
+        since = self.load_state().get("agent_paths_at")
+        return since if isinstance(since, int) else None
 
     def _put(self, **values: Any) -> None:
         """Saves these keys; an empty value removes the key."""
@@ -580,12 +796,19 @@ class OverseerStore:
         `ref` is that branch ("" when only the commits still tell where they are), `base` its commit before
         the first of them ("" when that is the first one of the repository), `commits` their ids, and
         `authors` the providers that wrote them, none of which may review them. With `exact` true, what was
-        made of them by an amend or a rebase is approved, and only the commits as they were still wait.
+        made of them by an amend or a rebase is approved, and only the commits as they were still wait, with the
+        files in `left`, which were not in what was approved (as in `get_commit_marks`).
         """
         return self.load_state().get("pending_reviews") or []
 
-    def set_pending_reviews(self, records: List[Dict[str, Any]]) -> None:
-        self._put(pending_reviews=records)
+    def set_pending_reviews(self, records: List[Dict[str, Any]], marks: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+        self._put(pending_reviews=records, commit_marks=marks or {})
+
+    def get_commit_marks(self) -> Dict[str, Dict[str, Any]]:
+        """What tells the commits that wait when they come back under another id, also when git has lost them:
+        `by`, who wrote it and when, `files`, each that it changes with its new content, and `partial` when they
+        are not all there. All of it as digests."""
+        return self.load_state().get("commit_marks") or {}
 
     def get_old_pending_base(self) -> Optional[str]:
         """The single base that an older version kept for the whole repository."""
@@ -644,8 +867,11 @@ class OverseerStore:
     def get_open_turn(self) -> Optional[Dict[str, Any]]:
         """The turn, or the commit of Overseer's own, that began and whose results are not recorded yet:
 
-        `head`, `branches` (also those of remotes) and `tree` (the signature of each uncommitted path) are what
-        they were before it, `authors` who would have written what is new, and `writes` whether it was allowed to.
+        `ref`, the branch, `head`, `branches` (also those of remotes) and `tree` (the signature of each uncommitted
+        path) are what they were before it, `elsewhere` the branches that other worktrees had checked out, `authors`
+        who would have written what is new, `writes` whether it was allowed to, and `at` when it began. `worktrees`
+        are those (see `other_worktrees`). `shared` is true for the turn of a worktree that had the name of this one.
+        `agent` has the `pid` of the process that works in it and its `start`, once it runs.
         """
         return self.load_state().get("open_turn")
 
@@ -675,7 +901,7 @@ class OverseerStore:
         try:
             with guard.hold():
                 if guard.kept_state is None:
-                    guard.kept_state, guard.kept_copy = self.load_state(), self._read_gate_copy()
+                    guard.kept_state, guard.kept_copy, guard.kept_shared = self.load_state(), self._read_gate_copy(), self._read_own_share()
                     self.restore_gate()  # when a file was damaged, so that the next process knows it too
             yield guard.lock_payload
         finally:
@@ -695,7 +921,7 @@ class OverseerStore:
             "pid": os.getpid(),
             "hostname": socket.gethostname(),
             "acquired_at": time.time(),
-            "process_start": _process_start(os.getpid()),
+            "process_start": process_start(os.getpid()),
         }
         for _ in range(LOCK_ATTEMPTS):
             try:

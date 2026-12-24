@@ -18,8 +18,9 @@ from unittest import mock
 
 import overseer
 from overseer import cli
+from overseer.state import OverseerStore
 
-from tests.helpers import Sandbox, alive, wait_for
+from tests.helpers import Sandbox, alive, is_running, wait_for
 
 SRC_DIR = str(pathlib.Path(overseer.__file__).resolve().parents[1])
 # The handlers are set first: a test run started with `&` or `nohup` hands down ignored signals.
@@ -35,8 +36,7 @@ SLEEPS = "exec sleep 60"
 IGNORES_SIGTERM = "trap '' TERM\nwhile :; do sleep 1; done"
 
 
-@unittest.skipUnless(os.name == "posix", "POSIX signals")
-class TestSignalsStopWhatIsRunning(unittest.TestCase):
+class RunningCase(unittest.TestCase):
     def setUp(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -49,8 +49,8 @@ class TestSignalsStopWhatIsRunning(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def _signal_while_the_child_runs(self, *signals: int, gap: float = 0.5) -> Tuple[int, int]:
-        """Runs `overseer continue`, sends the signals once the child is there: (exit code, child's pid)."""
+    def _until_the_child_runs(self) -> Tuple["subprocess.Popen[bytes]", int]:
+        """Runs `overseer continue` until what `_script` wrote is running, and returns that one's pid too."""
         log_path = self.sb.root / "overseer.log"
         with log_path.open("w", encoding="utf-8") as log:
             proc = subprocess.Popen(
@@ -68,6 +68,11 @@ class TestSignalsStopWhatIsRunning(unittest.TestCase):
         child = int(self.pidfile.read_text())
         self.addCleanup(self._kill_group, os.getpgid(child))
         self.assertTrue((self.sb.repo / ".overseer" / "lock.json").exists())
+        return proc, child
+
+    def _signal_while_the_child_runs(self, *signals: int, gap: float = 0.5) -> Tuple[int, int]:
+        """Sends the signals once the child is there: (exit code, child's pid)."""
+        proc, child = self._until_the_child_runs()
         for signum in signals:
             os.kill(proc.pid, signum)
             time.sleep(gap)
@@ -78,6 +83,9 @@ class TestSignalsStopWhatIsRunning(unittest.TestCase):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pgid, signal.SIGKILL)
 
+
+@unittest.skipUnless(os.name == "posix", "POSIX signals")
+class TestSignalsStopWhatIsRunning(RunningCase):
     def _assert_nothing_is_left(self, child: int) -> None:
         self.assertTrue(wait_for(lambda: not alive(child), 3.0), "the child outlived Overseer")
         self.assertFalse((self.sb.repo / ".overseer" / "lock.json").exists(), "the repository is still locked")
@@ -119,6 +127,47 @@ class TestSignalsStopWhatIsRunning(unittest.TestCase):
                 code, child = self._signal_while_the_child_runs(*signals)
                 self.assertEqual(code, expected)
                 self._assert_nothing_is_left(child)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX signals")
+class TestAgentOfAnOverseerThatWasKilled(RunningCase):
+    """SIGKILL gives Overseer no chance to stop it: the next run does, before a second agent works beside it."""
+
+    NOTICE = "is still working, because Overseer was killed: stopping it"
+
+    def _next_run(self) -> str:
+        code, out, err = self.sb.run_cli(["--no-review", "continue", "goal", "--max-steps", "1"])
+        self.assertEqual(code, 0, out + err)
+        return out
+
+    def test_the_next_run_stops_it_and_what_it_started(self) -> None:
+        tool = self.sb.root / "tool.pid"
+        detached = f"import os, subprocess; p = subprocess.Popen(['sleep', '60'], start_new_session=True); open({str(tool)!r}, 'w').write(str(p.pid)); p.wait()"
+        self._script(self.sb.bin / "codex", f"echo half > half.txt\n{shlex.quote(sys.executable)} -c {shlex.quote(detached)} &\nwait")
+        proc, agent = self._until_the_child_runs()
+        store = OverseerStore(self.sb.repo)
+        self.assertTrue(wait_for(lambda: tool.exists() and bool(tool.read_text()) and bool((store.get_open_turn() or {}).get("agent"))))
+        started = int(tool.read_text())
+        self.addCleanup(self._kill_group, started)
+        proc.kill()
+        proc.wait(timeout=15)
+        self.assertTrue(is_running(agent) and is_running(started))
+
+        self.sb.add_bin("codex")
+        self.assertIn(f"codex, PID {agent}) {self.NOTICE}", self._next_run())
+        self.assertFalse(is_running(agent) or is_running(started))
+        committed = subprocess.run(["git", "-C", str(self.sb.repo), "show", "--name-only", "--format=", "HEAD"], capture_output=True, text=True, check=True)
+        self.assertIn("half.txt", committed.stdout.split())
+        self.assertNotIn(self.NOTICE, self._next_run())
+
+    def test_another_process_with_its_number_is_left_alone(self) -> None:
+        with subprocess.Popen(["sleep", "60"], start_new_session=True) as other:
+            self.addCleanup(self._kill_group, other.pid)
+            turn = {"head": "", "branches": None, "tree": None, "authors": ["codex"], "writes": True}
+            OverseerStore(self.sb.repo).set_open_turn({**turn, "agent": {"pid": other.pid, "start": "at another time"}})
+            self.assertNotIn(self.NOTICE, self._next_run())
+            self.assertIsNone(other.poll())
+            other.kill()
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX signals")

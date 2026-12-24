@@ -118,7 +118,7 @@ class TestTakingTheLock(StoreCase):
 
     def test_a_lock_whose_owner_cannot_be_identified_is_respected(self) -> None:
         self.leave_lock(pid=os.getppid(), process_start="some time")
-        with mock.patch.object(state, "_process_start", return_value=""):
+        with mock.patch.object(state, "process_start", return_value=""):
             with self.assertRaises(LockHeldError):
                 with self.store.acquire_lock():
                     pass
@@ -132,9 +132,9 @@ class TestTakingTheLock(StoreCase):
         self.assert_free()
 
     def test_a_process_start_reads_the_same_in_any_time_zone_and_language(self) -> None:
-        here = state._process_start(os.getpid())
+        here = state.process_start(os.getpid())
         with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo", "LC_ALL": "pt_BR.UTF-8"}):
-            self.assertEqual(state._process_start(os.getpid()), here)
+            self.assertEqual(state.process_start(os.getpid()), here)
 
     def test_on_windows_a_pid_is_looked_up_without_a_signal(self) -> None:
         def exit_code(_handle: object, code: object) -> int:

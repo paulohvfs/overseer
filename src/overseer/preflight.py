@@ -180,6 +180,11 @@ def forbidden_marker(email: str, markers: Iterable[str]) -> str:
     return next((marker for marker in markers if marker.lower() in email.lower()), "")
 
 
+def email_of(ident: str) -> str:
+    """The address in what `git var` answers: `Name <email> 1700000000 +0000`."""
+    return ident.rpartition("<")[2].partition(">")[0].strip().lower()
+
+
 def identity_problem(markers: Iterable[str], git: Callable[..., Tuple[int, str, str]]) -> str:
     """Why a commit made now would have an identity that is not allowed here, or "".
 
@@ -193,7 +198,7 @@ def identity_problem(markers: Iterable[str], git: Callable[..., Tuple[int, str, 
         if rc != 0:
             why = (err.strip().splitlines() or [f"git var exited {rc}"])[-1]
             return f"cannot check the commit {who} against forbidden_email_markers: {why}"
-        email = out.rpartition("<")[2].partition(">")[0].strip().lower()
+        email = email_of(out)
         marker = forbidden_marker(email, markers)
         if marker:
             return f"commit {who} email '{email}' matches forbidden marker '{marker}'"

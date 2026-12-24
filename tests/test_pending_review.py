@@ -223,6 +223,11 @@ class TestWhenACommitStopsWaiting(PendingCase):
             turn = {"head": "", "branches": None, "tree": {"a.txt": "D"}, "authors": ["codex"], "writes": True}
             sound = (*sound, {"open_turn": turn}, {"open_turn": None})
             wrong += [{"open_turn": value} for value in ("x", {}, {**turn, "head": "main"}, {**turn, "tree": []}, {**turn, "branches": {"a": "main"}}, {**turn, "authors": None})]
+            sound = (*sound, {"open_turn": {**turn, "agent": {"pid": 77, "start": "then"}}})
+            wrong += [{"open_turn": {**turn, "agent": value}} for value in (77, {}, {"pid": 0, "start": "then"}, {"pid": "77", "start": "then"}, {"pid": 77})]
+            mark = {"by": "x", "files": ["y"]}
+            sound = (*sound, {"commit_marks": {"a" * 40: mark}}, {"commit_marks": {"a" * 40: {**mark, "partial": True}}})
+            wrong += [{"commit_marks": value} for value in ("x", {"main": mark}, {"a" * 40: []}, {"a" * 40: {"by": "x"}}, {"a" * 40: {**mark, "files": [1]}})]
             for expected, contents in ((False, sound), (True, wrong)):
                 for content in contents:
                     with self.subTest(content=content):

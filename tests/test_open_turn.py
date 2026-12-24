@@ -157,6 +157,20 @@ class TestOverseerIsKilled(PendingCase):
         h.run()
         self.assertEqual(self.ranges(h)[1], f"{base}..{h.head()}")
 
+    def test_what_the_user_took_to_another_worktree_and_committed_there_waits_too(self) -> None:
+        h = self._that_dies(lambda h: _write(h, "half.txt"))
+        there = h.root / "wt"
+        git(h.repo, "worktree", "add", "-q", "-b", "theirs", str(there))
+        _killed(h.run)
+        git(h.repo, "stash", "push", "-q", "-u")
+        git(there, "switch", "-q", "-c", "rescued")
+        git(there, "stash", "pop", "-q")
+        git(there, "add", "half.txt")
+        git(there, "commit", "-q", "-m", "what it had done")
+        h.run()
+        waits = {record["ref"]: record["commits"] for record in h.ov.store.get_pending_reviews()}
+        self.assertEqual(waits, {"refs/heads/rescued": [git(there, "rev-parse", "HEAD").strip()]})
+
     def test_what_the_agent_left_uncommitted_is_its_own_and_named(self) -> None:
         h = self._killed_in_a_turn(lambda h: _write(h, "helper.py"))
         h.run()

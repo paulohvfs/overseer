@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import os
 import pathlib
@@ -17,11 +18,12 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, Iterable, Iterator, List, Optional, Set, TextIO, Tuple
+import unicodedata
+from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, TextIO, Tuple
 
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server
-from .preflight import PreflightReport, forbidden_marker, identity_problem, run_preflight
+from .preflight import PreflightReport, email_of, forbidden_marker, identity_problem, run_preflight
 from .providers import (
     ADAPTER_REGISTRY,
     SIGNAL_COLON,
@@ -34,13 +36,14 @@ from .providers import (
     parse_control_signal,
     signals_held,
     start_process,
+    stop_orphan,
     stop_process_tree,
 )
 from .quotas import ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, select_provider
 from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
-from .state import STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_text, make_state_dir
+from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_text, commits_made_in, git_dir, make_state_dir, other_worktrees, process_start
 from .ui import (
     LiveTerminalInput,
     LogActivityWatcher,
@@ -90,13 +93,59 @@ TASK_RE = re.compile(
 # A login is solved outside Overseer in a moment. Until then, each try costs a turn that fails at once.
 LOGIN_COOLDOWN_SECONDS = 60
 MAX_STEER_RESTARTS = 20  # of one turn; a person steers a few times, so this only ends a runaway caller
-# Commit id -> its parents, and who wrote it and when.
-History = Dict[str, Tuple[List[str], str]]
+MARKED_FILES = 2000  # of one commit, in the saved record: it is read and written all the time
+EMPTY_TREES = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
+MIXED = "mixed:"  # before the signature of a file that has edits of the user in it too
+UNTRACKED = "untracked:"  # before that of one that is as it was, but no longer in the index
+EMPTY_BLOBS = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
+History = Dict[str, List[str]]  # commit id -> its parents
+
+
+def _content_of(signature: str) -> str:
+    """What of the signature of a file tells its content in any place: not the mode, and of a file above
+    HASH_LIMIT_BYTES the size. "" when there is none, or nothing in it: every empty file is like any other."""
+    signature = signature.removeprefix(MIXED).removeprefix(UNTRACKED)
+    kind, _, rest = signature.partition(":")
+    if kind in ("link", "commit"):
+        return signature
+    return "" if rest == hashlib.sha256().hexdigest() else rest.partition(":")[0]
+
+
+class Mark(NamedTuple):
+    """What tells a commit when it comes back under another id."""
+
+    by: str  # who wrote it and when: an amend, a rebase and a cherry-pick keep that
+    files: AbstractSet[str]  # each file it changes with the new content: a squash and a commit made anew have those
+    partial: bool = False  # some are not in `files`
+
+
+def _digest(*parts: bytes) -> str:
+    return hashlib.sha256(b"\0".join(parts)).hexdigest()[:16]
 
 
 class GitDidNotAnswer(Exception):
     """Git failed at a question that decides what may be pushed. Its silence is not an answer: read as "nothing
     waits for approval", it would let a rejected commit go up."""
+
+
+def _read_marks(listing: bytes) -> Dict[str, Mark]:
+    """From `git diff-tree -c -z`, which lists of a merge only the files that differ from all of its parents."""
+    marks: Dict[str, Mark] = {}
+    files: Set[str] = set()
+    fields = iter(listing.split(b"\0"))
+    for field in map(bytes.strip, fields):
+        if field.startswith(b"commit "):
+            files = set()
+            marks[field[7:].decode()] = Mark(_digest(next(fields), next(fields), next(fields)), files)
+        elif field.startswith(b":"):  # a colon, a mode and a blob for each parent, and then the new ones
+            parents, path = field.count(b":"), next(fields)
+            *ids, _status = field.lstrip(b":").split()
+            old, new = ids[parents + 1 : -1], ids[-1]
+            if new in old:
+                files.add(_digest(path, ids[parents]))  # only the mode changed
+            elif new not in EMPTY_BLOBS or any(blob.strip(b"0") for blob in old):  # any two new empty files are the same
+                files.add(_digest(path, new))
+    return marks
 
 
 @dataclasses.dataclass(frozen=True)
@@ -273,6 +322,7 @@ class Overseer:
         self.loop_failed = False
         # Uncommitted paths with work of the user when the loop started; None outside a loop.
         self._user_paths: Optional[Set[str]] = None
+        self._known_marks: Dict[str, Mark] = {}  # a commit does not change
         self._took_user_files = False  # a commit has some of them, which the user has to know before a push
         self._destinations: Dict[str, List[str]] = {}  # push addresses of each remote when the loop started
         self._start_remote = ("", "")  # the branch the loop started on, and its remote
@@ -393,9 +443,10 @@ class Overseer:
         others = os.fsdecode(self._git_raw("ls-files", "--others", "--exclude-standard", "-z"))
         return {path for path in others.split("\0") if path.endswith("/")}
 
-    def _changed_paths(self, base: str, tip: str) -> Optional[Set[str]]:
-        """Paths that differ between two commits ("" is the empty history), or None when git cannot tell."""
-        listing = ("diff-tree", "-r", "--name-only", "-z", "--no-renames", base) if base else ("ls-tree", "-r", "--name-only", "-z")
+    def _changed_paths(self, base: str, tip: str, *, there: bool = False) -> Optional[Set[str]]:
+        """Paths that differ between two commits ("" is the empty history), or None when git cannot tell. With
+        `there`, only those that the second one has."""
+        listing = ("diff-tree", "-r", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", *(["--diff-filter=d"] if there else []), base) if base else ("ls-tree", "-r", "--name-only", "-z")
         proc = self._git_bytes(*listing, tip)
         return set(os.fsdecode(proc.stdout).split("\0")) - {""} if proc.returncode == 0 else None
 
@@ -419,25 +470,56 @@ class Overseer:
         signatures = {path: self._path_signature(path) for path in status}
         for path, code in status.items():
             if code[0] == "D" and signatures[path] != "D":
-                signatures[path] = f"untracked:{signatures[path]}"  # the file is the same: only the index changed
+                signatures[path] = f"{UNTRACKED}{signatures[path]}"  # the file is the same: only the index changed
         return signatures
 
     def _tree_snapshot(self) -> Optional[Dict[str, str]]:
         status = self._tree_status()
         return None if status is None else self._signatures(status)
 
-    def _user_edits(self, tree: Dict[str, str], head: str = "") -> Set[str]:
-        """Which paths of a snapshot, taken at the commit `head`, have something that no agent left there: only
-        the user changed them, or somebody did after the agents. Older versions recorded no signature: no telling."""
-        agents, left = self._dirty_agent_paths(tree, head), self.store.get_agent_signatures()
-        return {path for path, signature in tree.items() if path not in agents or left.get(path, signature) != signature}
+    def _user_edits(self, tree: Dict[str, str], head: str = "", *, in_doubt: bool = False) -> Set[str]:
+        """Which paths of a snapshot, taken at the commit `head`, have something that neither an agent nor the
+        verify command left there: only the user changed them, or somebody did after those. Older versions
+        recorded no signature: no telling. `in_doubt` adds the files of no agent that changed while the verify
+        command ran: the user may have done it, and is asked before an agent publishes them."""
+        agents, left, verified = self._dirty_agent_paths(tree, head), self.store.get_agent_signatures(), self.store.get_verify_signatures()
+        return {
+            path
+            for path, signature in tree.items()
+            if (verified.get(path) != signature or (in_doubt and path not in agents))
+            and (path not in agents or left.get(path, signature) != signature)
+        }
+
+    def _exchanged_paths(self) -> Set[str]:
+        """The questions and the answers in a `decisions_dir`: both sides change them, as they are meant to."""
+        return {os.path.relpath(path, self.repo_root) for path in (self.decisions.items_path, self.decisions.answers_path)}
+
+    def _pause_on_user_edits(self, edits: Set[str], tree: Dict[str, str], *, color: bool) -> None:
+        """Tells of the files with edits both of the user and of an agent, none of which may be committed unasked.
+        To run the loop again is a yes to them as they are now, and not to a later edit."""
+        paths, head = self._dirty_agent_paths(tree), self.head_sha()
+        self.store.set_agent_paths(paths, head, {**self.store.get_agent_signatures(), **{path: tree[path] for path in edits}})
+        self._emit(format_notice(f"you and an agent both changed {_name_paths(sorted(edits))}, and a commit takes a file whole: nothing was committed — pausing for user. Take your edits out if they must stay yours (the next loop asks once more), or run the loop again to let the files go in as they are now.", kind="warn", color=color))
+
+    def _note_side_effects(self, before: Optional[Dict[str, str]], edits: Optional[Set[str]] = None) -> None:
+        """Records what the verify command, or a hook of git, changed since this snapshot. It is not told from what
+        the user did in the meantime, but a file that had edits of the user before (`edits`) stays theirs."""
+        after = self._tree_snapshot() if before is not None else None
+        if before is None or after is None:
+            return
+        edits = self._user_edits(before) if edits is None else edits
+        left = {path: signature for path, signature in self.store.get_verify_signatures().items() if path in after}
+        left.update({path: signature for path, signature in after.items() if before.get(path) != signature and path not in edits})
+        self.store.set_verify_signatures(left)
 
     def _dirty_agent_paths(self, status: Optional[Iterable[str]] = None, head: str = "") -> List[str]:
         """Paths the agents changed that are still uncommitted: what the next automatic commit takes.
 
-        A path that somebody committed since it was recorded is no longer the agents': if it is dirty
-        again, that is newer work of the user. When git cannot tell what is uncommitted, all of them are
-        returned: taking them for clean would end a step as if it had changed nothing.
+        A path that somebody committed as the agents left it is no longer theirs: if it is dirty again, that is
+        newer work of the user. When only a part of it was committed, or others changed the file in the meantime,
+        the rest is still in there. One that a commit took out of the repository is to stay out. When git cannot
+        tell what is uncommitted, all of them are returned: taking them for clean would end a step as if it had
+        changed nothing.
         """
         recorded, recorded_head = self.store.get_agent_paths()
         if not recorded:
@@ -449,8 +531,122 @@ class Overseer:
         dirty = set(status)
         head = head or self.head_sha()
         if recorded_head and head and head != recorded_head:
-            dirty.difference_update(self._changed_paths(recorded_head, head) or ())
+            left, verified = self.store.get_agent_signatures(), self.store.get_verify_signatures()
+            committed = dirty.intersection(recorded, self._changed_paths(recorded_head, head) or ())
+            there = self._changed_paths(recorded_head, head, there=True) or set() if committed else set()
+            for path in committed:
+                was = left.get(path, "").removeprefix(MIXED)
+                if path not in there or (was != self._path_signature(path) and (was in ("", "D") or self._is_there_as(head, path, {was, verified.get(path)}))):
+                    dirty.discard(path)
         return sorted(dirty.intersection(recorded))
+
+    def _is_there_as(self, commit: str, path: str, signatures: AbstractSet[Optional[str]], *, clean: bool = False) -> bool:
+        """Whether this commit has at `path` what one of these signatures tells, whatever its mode. Of a file above
+        HASH_LIMIT_BYTES they do not tell enough: no. When what is on disk is `clean`, git is not asked."""
+        now = self._path_signature(path) if clean else "D"
+        content = self._git_bytes("cat-file", "--filters", f"{commit}:{path}") if now == "D" else None  # as a checkout would write it
+        if content is None:
+            found = {now, now.rpartition(":")[2]}
+        elif content.returncode == 0:
+            found = {hashlib.sha256(content.stdout).hexdigest(), f"link:{os.fsdecode(content.stdout)}"}
+        else:
+            found = {f"commit:{self._git('rev-parse', f'{commit}:{path}')[1]}"}  # a submodule
+        return any(signature and not found.isdisjoint((signature, signature.rpartition(":")[2])) for signature in signatures)
+
+    def _as_left(self, paths: Iterable[str]) -> Set[Optional[str]]:
+        """The signatures of these files as an agent left them, and as the verify command did after it."""
+        left, verified = self.store.get_agent_signatures(), self.store.get_verify_signatures()
+        return {signature for path in paths for signature in (left.get(path, "").removeprefix(MIXED), verified.get(path))}
+
+    def _hold_commits_of_the_user(self) -> None:
+        """What the agents left uncommitted may be in a commit by now, because the user made one. Nobody approved
+        it, so that commit waits for the review."""
+        recorded, since = self.store.get_agent_paths()
+        here, head = self._checked_out() if recorded else ("", "")
+        if not head or head == since:
+            return
+        status = self._tree_status()
+        if status is None:
+            raise GitDidNotAnswer("git does not tell what is uncommitted")
+        authors = self.store.get_unapproved_authors()
+        tracking = self._push_tracking(here)[1] if authors else ""
+        asked = [head, *([f"^{since}"] if since else [])], self.store.agent_paths_since(), *([tracking] if tracking else [])
+        made = self._made_here(*asked) if authors else {}
+        new = self._made_here(*asked, older=False) if made else {}
+        # Git forgets a commit after an amend. Without it there is more to hold, and nothing else to compare with.
+        before = since if made and since and not self._is_gone(since) else ""
+        changed = self._changed_by(set(new), before) if new else set()
+        older = made.keys() - new.keys()
+        if older:  # by their dates, which may be made up: one that has a file as the agents left it is newer
+            differ, there = self._changed_paths(before, head), self._changed_paths(before, head, there=True)
+            if differ is None or there is None:
+                raise GitDidNotAnswer("git does not list the files of a commit")
+            as_left = {
+                path for path in differ.intersection(recorded) - changed
+                if (self._is_there_as(head, path, self._as_left([path]), clean=path not in status) if path in there else "D" in self._as_left([path]))
+            }
+            theirs = {sha for sha, paths in self._changes_of(older).items() if paths & as_left} if as_left else set()
+            if theirs:
+                new, changed = {**new, **{sha: made[sha] for sha in theirs}}, changed | as_left
+        if new and (not changed.isdisjoint(recorded) or self._may_have_moved(recorded, before, head, changed, dirty=status)):
+            record = {"ref": here, "base": self._before(set(new), new), "commits": sorted(new), "authors": authors}
+            self._save_records([*self.store.get_pending_reviews(), record])
+        self.store.set_agent_paths(self._dirty_agent_paths(status), head, self.store.get_agent_signatures())
+
+    def _may_have_moved(self, recorded: Iterable[str], since: str, head: str, changed: Set[str], *, dirty: Container[str] = ()) -> bool:
+        """Whether a new file of the agents is gone, and one of the paths `changed` from `since` to this commit was
+        added, or has what it had, or its name: that may be the file. Git never had it, and cannot tell."""
+        gone = self._gone_from_disk(recorded)
+        if not gone:
+            return False
+        was, now = self._changed_paths("", since) if since else set(), self._changed_paths("", head)
+        if was is None or now is None:
+            raise GitDidNotAnswer("git does not list the files of a commit")
+        gone = gone - was - now
+        if not gone or not changed.isdisjoint(now - was):
+            return bool(gone)
+        # Or it took the place of a file that was there.
+        contents, names = {signature for signature in self._as_left(gone) if signature and _content_of(signature)}, {pathlib.PurePath(path).name for path in gone}
+        return any(pathlib.PurePath(path).name in names or self._is_there_as(head, path, contents, clean=path not in dirty) for path in changed & now)
+
+    def _gone_from_disk(self, paths: Iterable[str]) -> Set[str]:
+        """Which of these paths nothing has under that very name: where the file system ignores case, a file is also
+        found under the name it had before."""
+        listed: Dict[pathlib.Path, Set[str]] = {}
+
+        def is_there(path: str) -> bool:
+            place = self.repo_root
+            if not os.path.lexists(place / path):
+                return False
+            for name in pathlib.PurePath(path).parts:
+                if place not in listed:
+                    try:
+                        listed[place] = {unicodedata.normalize("NFC", entry) for entry in os.listdir(place)}
+                    except OSError:
+                        return True
+                if unicodedata.normalize("NFC", name) not in listed[place]:
+                    return False
+                place = place / name
+            return True
+
+        return {path for path in paths if not is_there(path)}
+
+    def _under_another_name(self, gone: Dict[str, str], paths: Iterable[str], commits: Iterable[Tuple[str, Set[str]]] = ()) -> Set[str]:
+        """Which of these paths may be a file that is `gone` from its place, given with its signature: they have what
+        it had or, when it is nowhere on disk, its name. One that got another name and other content is not told.
+        The same of what these `commits` changed, where the branch that is checked out has no such file."""
+        if not gone:
+            return set()
+        contents = {_content_of(signature) for signature in gone.values()} - {""}
+        names = {pathlib.PurePath(path).name for path in self._gone_from_disk(gone)}
+        there = {path: self._path_signature(path) for path in paths}
+        found = {path for path, now in there.items() if now != "D" and (pathlib.PurePath(path).name in names or _content_of(now) in contents)}
+        for sha, changed in commits:
+            for path in changed:
+                if there.get(path) == "D" and self._git("cat-file", "-e", f"{sha}:{path}")[0] == 0:
+                    if pathlib.PurePath(path).name in names or self._is_there_as(sha, path, {signature for signature in gone.values() if _content_of(signature)}):
+                        found.add(path)
+        return found
 
     def _restore_own_files(self, decisions: Snapshot, *, color: bool) -> None:
         """Undoes what a turn did to Overseer's own files, usually by cleaning the repository
@@ -469,12 +665,28 @@ class Overseer:
     def _new_turn(self, authors: Iterable[str], *, tree: Optional[Dict[str, str]] = None, writes: bool = True) -> Dict[str, Any]:
         """What tells later what a turn, or a commit of Overseer's own, changed. It is saved as the open turn
         before that starts: when Overseer does not live to record the results, the next run does."""
-        turn = {"head": self.head_sha(), "branches": self._branch_heads(), "tree": tree, "authors": sorted(set(authors)), "writes": writes}
-        if turn["head"] and turn["branches"] is None and self._user_paths is not None:  # in a loop, which can stop here
+        # A loop can stop here. Without gates it also runs where there is no repository, and nothing to ask.
+        may_stop = self._user_paths is not None and git_dir(self.repo_root) is not None
+        branches, elsewhere = self._branch_heads()
+        try:
+            ref, head = self._checked_out()
+        except GitDidNotAnswer:
+            if may_stop:
+                raise
+            ref = self._head_ref()
+            head = (branches or {}).get(ref, "")
+        turn: Dict[str, Any] = {"ref": ref, "head": head, "tree": tree, "authors": sorted(set(authors)), "writes": writes, "branches": branches, "elsewhere": elsewhere, "worktrees": other_worktrees(self.repo_root), "at": int(time.time())}
+        try:
+            self._hold_commits_of_the_user()
+        except GitDidNotAnswer:
+            if may_stop:
+                raise
+            turn["head"] = self.store.get_agent_paths()[1]  # the turn began there, for the question of what is new
+        if head and branches is None and may_stop:
             raise GitDidNotAnswer("git does not list the branches")
         still_open = self.store.get_open_turn()
         if still_open:  # git did not tell what that one changed: the question stays where it began
-            turn.update({key: still_open[key] for key in ("head", "branches", "tree") if still_open[key] is not None})
+            turn.update({key: still_open[key] for key in ("ref", "head", "branches", "elsewhere", "worktrees", "tree", "at") if still_open.get(key) is not None})
             turn["authors"] = sorted({*turn["authors"], *still_open["authors"]})
         return turn
 
@@ -488,21 +700,26 @@ class Overseer:
         """
         head_before, before, authors, writes = turn["head"], turn["tree"], turn["authors"], turn["writes"]
         edits = self._user_edits(before, head_before) if before else set()
+        uncommitted = self._user_edits(before, head_before, in_doubt=True) if before else set()
         known = set(self.store.get_agent_commits())
         after = self._tree_snapshot()
         try:
-            head = self._hold_new_commits(head_before, authors, turn["branches"])
+            head = self._hold_new_commits(head_before, authors, turn)
             told = bool(head) or not head_before or self._git("rev-parse", "--verify", "--quiet", "HEAD")[0] == 1  # no commit yet
         except GitDidNotAnswer:
             head, told = self.head_sha(), False
-        self._check_taken(edits, set(self.store.get_agent_commits()) - known, head_before, authors)
+        # What the user had not committed and is not there any more: the agent may have moved it.
+        gone = {p: before[p] for p in uncommitted if before[p] != "D" and p not in (after or ())} if before else {}
+        missing = self._gone_from_disk(gone)  # the others are clean: committed where they are, or taken back
+        gone = {p: was for p, was in gone.items() if p in missing or self._path_signature(p) != was.removeprefix(UNTRACKED)}
+        self._check_taken(uncommitted, gone, set(self.store.get_agent_commits()) - known, head_before, authors)
         strayed: List[str] = []
         if before is not None and after is not None:
             touched = sorted(p for p in {*before, *after} if before.get(p) != after.get(p))
             if writes:
                 left = self.store.get_agent_signatures()
-                # With edits of the user in it, a file keeps a signature that is not what is there now.
-                left.update({p: before[p] if p in edits else after[p] for p in touched if p in after})
+                moved = self._under_another_name({p: gone[p] for p in edits.intersection(gone)}, touched)
+                left.update({p: f"{MIXED if p in edits or p in moved else ''}{after[p]}" for p in touched if p in after})
                 self.store.set_agent_paths({*self._dirty_agent_paths(after), *(p for p in touched if p in after)}, head, left)
             if touched if writes else set(touched).intersection(self._dirty_agent_paths(after)):
                 self.store.set_unapproved_authors(authors)
@@ -514,27 +731,47 @@ class Overseer:
             self.store.set_open_turn(None)  # otherwise git did not tell, and the next turn asks again
         return strayed
 
-    def _check_taken(self, edits: Set[str], commits: Set[str], head_before: str, authors: List[str]) -> None:
-        """Whether an agent committed what the user had left uncommitted, as `git add -A` does."""
+    def _check_taken(self, edits: Set[str], gone: Dict[str, str], commits: Set[str], head_before: str, authors: List[str]) -> None:
+        """Whether an agent committed what the user had left uncommitted, as `git add -A` does, maybe after it moved
+        the file: `gone` has the signatures of those that are not in their place."""
         if self._user_paths is not None:
             edits = edits & self._user_paths  # in a loop, the verify command leaves files too
         if not edits or not commits:
             return
-        # What a commit changes, but not to what was committed before the turn: an amend or a merge has that again.
-        for parent in ("", head_before) if head_before else ("",):
-            listing = self._git_bytes(
-                "diff-tree", "--stdin", "-r", "-m", "--root", "--no-commit-id", "--name-only", "--no-renames", "-z",
-                stdin="".join(f"{sha} {parent}\n" for sha in commits).encode(),
-            )
-            if listing.returncode == 0:
-                edits = edits.intersection(os.fsdecode(listing.stdout).split("\0"))
+        with contextlib.suppress(GitDidNotAnswer):
+            changed = self._changed_by(commits, head_before)
+            moved = {path: gone[path] for path in edits.intersection(gone)}
+            edits = (edits & changed) | self._under_another_name(moved, changed, self._changes_of(commits).items() if moved else ())
         self._tell_taken(", ".join(authors), edits)
+
+    def _changed_by(self, commits: Set[str], before: str) -> Set[str]:
+        """The paths that one of these commits changes, and not to what the commit `before` them has: an amend, a
+        merge or a rebase has that again. Of a merge, those that differ from all of its parents."""
+        changes = self._changes_of(commits)
+        beyond = self._changes_of(commits, before) if before else changes
+        return set().union(*(paths & beyond.get(sha, set()) for sha, paths in changes.items()))
+
+    def _changes_of(self, commits: Iterable[str], parent: str = "") -> Dict[str, Set[str]]:
+        """The paths that each of these commits changes, or that differ from this one `parent`."""
+        listing = self._git_bytes(
+            "diff-tree", "--stdin", "-r", "-c", "--root", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", "--format=//%H",
+            stdin="".join(f"{sha} {parent}\n" for sha in commits).encode(),
+        )
+        if listing.returncode != 0:
+            raise GitDidNotAnswer(plain_line(listing.stderr.decode("utf-8", "replace")) or "git does not tell what the commits change")
+        found: Dict[str, Set[str]] = collections.defaultdict(set)
+        # A commit, an empty line and its paths, or not at all when it changes nothing.
+        for entry in os.fsdecode(listing.stdout).split("//")[1:]:  # which no path has
+            sha, *paths = entry.split("\0")
+            found[sha].update({path.removeprefix("\n") if n == 0 else path for n, path in enumerate(paths)} - {""})
+        return found
 
     def _tell_taken(self, who: str, paths: Iterable[str]) -> None:
         taken = sorted(paths)
         if taken:
             self._took_user_files = True
-            self._emit(format_notice(f"a commit of {who} has files that you had not committed: {_name_paths(taken)}. They are not pushed now. Take them out of the commit if they must stay yours: the next loop goes on with them in it.", kind="warn", color=supports_color(self.out)))
+            formatted = "" if self.store.get_verify_signatures().keys().isdisjoint(taken) else ", or that the verify command or a hook had changed"
+            self._emit(format_notice(f"a commit of {who} has files that you had not committed{formatted}: {_name_paths(taken)}. They are not pushed now. Take them out of the commit if they must stay yours: the next loop goes on with them in it.", kind="warn", color=supports_color(self.out)))
 
     def _git_is_silent(self, *, color: bool) -> bool:
         """Whether git does not tell any more what a turn changed. The loop has to fail then: "nothing
@@ -546,14 +783,29 @@ class Overseer:
         self._emit(format_notice(f"git did not answer after the last turn ({detail}), so what it changed is not known: not approved — pausing for user. Repair the repository and run the loop again, which takes up what the turn left.", kind="error", color=color))
         return True
 
+    def _note_agent(self, turn: Dict[str, Any], pid: int) -> None:
+        start = process_start(pid)
+        if start:
+            self.store.set_open_turn({**turn, "agent": {"pid": pid, "start": start}})
+
     def _finish_open_turn(self, *, color: bool) -> None:
         """Records the results of a turn, or a commit, that nobody could record when it ended: Overseer was
         killed, or git did not answer."""
         turn = self.store.get_open_turn()
         if not turn:
             return
+        agent = turn.get("agent")
+        if agent and process_start(agent["pid"]) == agent["start"]:
+            self._emit(format_notice(f"an agent of an earlier run ({', '.join(turn['authors'])}, PID {agent['pid']}) is still working, because Overseer was killed: stopping it.", kind="warn", color=color))
+            stop_orphan(agent["pid"])
+        if turn.get("shared"):  # of a worktree that was here before this one: only its commits are left
+            records = self._records_of_turn(turn, "HEAD" if self._head_ref() == DETACHED else "", self.store.read_other_worktrees().get("agent_commits", ()))
+            self._save_records([*self.store.get_pending_reviews(), *records])
+            self.store.set_agent_commits({*self.store.get_agent_commits(), *(sha for record in records for sha in record["commits"])})
+            self.store.set_open_turn(None)
+            return
         known = self._dirty_agent_paths()
-        self._track_turn(turn)
+        self._track_turn({**turn, "worktrees": []})  # by now the user may have taken what it made to one of them
         claimed = [path for path in self._dirty_agent_paths() if path not in known]
         if claimed:
             self._emit(format_notice(f"a turn of {', '.join(turn['authors'])} ended without a record of what it changed (Overseer was killed, or git did not answer). What changed since it began counts as the agent's, your own edits included: {_name_paths(claimed)}.", kind="warn", color=color))
@@ -568,25 +820,27 @@ class Overseer:
         rc, out, _ = self._git("symbolic-ref", "--quiet", "HEAD")
         return out if rc == 0 and out else DETACHED
 
-    def _branch_heads(self) -> Optional[Dict[str, str]]:
-        """The commit of each branch, local or seen on a remote, or "" for one that another worktree has
-        checked out: what moves that one is somebody else's work. None when git cannot tell."""
+    def _branch_heads(self) -> Tuple[Optional[Dict[str, str]], List[str]]:
+        """The commit of each branch, local or seen on a remote, or None when git cannot tell, and which of them
+        other worktrees have checked out: what moves those is somebody else's work."""
         here = self._head_ref()
         heads: Dict[str, str] = {}
+        elsewhere: List[str] = []
         rc, listing, _ = self._git("for-each-ref", "--format=%(refname) %(objectname) %(worktreepath)", BRANCH_PREFIX, REMOTE_PREFIX)
         if rc != 0:
-            return None
+            return None, []
         for line in listing.splitlines():
             ref, _, rest = line.partition(" ")
-            sha, _, worktree = rest.partition(" ")
-            heads[ref] = "" if worktree and ref != here else sha
-        return heads
+            heads[ref], _, worktree = rest.partition(" ")
+            if worktree and ref != here:
+                elsewhere.append(ref)
+        return heads, elsewhere
 
-    def _known_branch_heads(self) -> Dict[str, str]:
-        heads = self._branch_heads()
+    def _known_branch_heads(self) -> Tuple[Dict[str, str], List[str]]:
+        heads, elsewhere = self._branch_heads()
         if heads is None:
             raise GitDidNotAnswer("git does not list the branches")
-        return heads
+        return heads, elsewhere
 
     def _checked_out(self) -> Tuple[str, str]:
         """The branch, or DETACHED, and the commit there, or "" before the first one."""
@@ -635,22 +889,111 @@ class Overseer:
             return None
 
     def _history(self, commits: Iterable[str], *args: str) -> History:
-        """The same commits, each with its parents and with who wrote it and when."""
-        listing = self._list_commits(commits, *args, "--format=%H%x00%P%x00%an%x00%ae%x00%aI")
-        rows = (line.split("\0", 2) for line in listing if "\0" in line)
-        return {sha: (parents.split(), written) for sha, parents, written in rows}
+        """The same commits, each with its parents."""
+        rows = (line.partition("\0") for line in self._list_commits(commits, *args, "--format=%H%x00%P"))
+        return {sha: parents.split() for sha, found, parents in rows if found}
 
-    def _rewritten(self, commits: Iterable[str], history: History) -> Dict[str, Set[str]]:
-        """What this history has of these commits, as they are or rewritten: an amend, a rebase and a cherry-pick
-        give a commit another id, and keep who wrote it and when. Each with those that it may come from."""
+    def _made_here(self, asked: List[str], began: Optional[int], *published: str, older: bool = True) -> History:
+        """Which of the commits that `git rev-list` finds from `asked` nobody published: those on no remote, and those
+        committed here since `began` that are only on other branches of one, as a backup or a pull request. What is
+        on its default branch, or on these `published` ones, is out. Without `older`, all from before `began` are too."""
+        unseen = self._history(asked, "--not", "--remotes")
+        if not began:  # an older version did not record it
+            return unseen
+        rows = [line.split("\0") for line in self._list_commits(asked, "--not", "--remotes=*/HEAD", *published, "--format=%H%x00%P%x00%ct%x00%ce") if "\0" in line]
+        recent = {sha for sha, _, when, _ in rows if int(when) >= began - CLOCK_MARGIN_SECONDS}
+        # Who fetches gets new commits of others too. Without an answer they are taken for made here.
+        me = email_of(self._git("var", "GIT_COMMITTER_IDENT")[1]) if recent - unseen.keys() else ""
+        return {
+            sha: parents.split() for sha, parents, _, email in rows
+            if (sha in unseen and (older or sha in recent)) or (sha in recent and me in ("", email.lower()))
+        }
+
+    def _marks(self, commits: Iterable[str]) -> Dict[str, Mark]:
+        """What tells each of these commits. One that git does not have any more has what was saved of it, and
+        is left out when nothing was."""
+        asked = set(commits)
+        unread = asked.difference(self._known_marks)
+        if unread:
+            listing = self._git_bytes(
+                "diff-tree", "--stdin", "--always", "-r", "-c", "--root", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z",
+                "--format=commit %H%x00%an%x00%ae%x00%aI", stdin="".join(f"{sha}\n" for sha in unread).encode(),
+            )
+            if listing.returncode != 0:
+                raise GitDidNotAnswer(plain_line(listing.stderr.decode("utf-8", "replace")) or "git does not tell what the commits change")
+            self._known_marks.update(_read_marks(listing.stdout))
+        if not asked <= self._known_marks.keys():
+            for saved in (self.store.read_other_worktrees().get("commit_marks", {}), self.store.get_commit_marks()):
+                for sha in asked.intersection(saved).difference(self._known_marks):
+                    mark = saved[sha]
+                    self._known_marks[sha] = Mark(mark["by"], frozenset(mark["files"]), bool(mark.get("partial")))
+        return {sha: self._known_marks[sha] for sha in asked.intersection(self._known_marks)}
+
+    def _rewritten(self, commits: Iterable[str], history: History, exact: Iterable[Dict[str, Any]] = ()) -> Dict[str, Set[str]]:
+        """What this history has of these commits: as they are, rewritten, or one of their files as they left it.
+        Each with those that it may come from. That is enough to go on waiting, and not to be approved. Of the
+        commits in `exact` records only the files that are left there tell."""
         origins: Dict[str, Set[str]] = {}
-        for sha, (_parents, written) in self._history(commits, "--no-walk").items():
-            origins.setdefault(written, set()).add(sha)
-        return {sha: origins[written] for sha, (_parents, written) in history.items() if written in origins}
+        for record in exact:
+            for sign in record.get("left", ()):
+                origins.setdefault(sign, set()).update(record["commits"])
+        for sha, mark in self._marks(commits).items():
+            for sign in (mark.by, *mark.files):
+                origins.setdefault(sign, set()).add(sha)
+        if not origins:
+            return {}
+        found = {sha: set().union(*(origins.get(sign, ()) for sign in (mark.by, *mark.files))) for sha, mark in self._marks(history).items()}
+        return {sha: old for sha, old in found.items() if old}
+
+    def _all_there(self, commits: Iterable[str], history: History, files: Optional[AbstractSet[str]] = None) -> Dict[str, Set[str]]:
+        """Which of these commits this history has as they are, rewritten, or with every file as they left it,
+        in one commit or in several: approving it approves them. Each with the files that it does not have so,
+        which an approval does not cover. `files` are those that count, when not all of the history do."""
+        old, new = self._marks(commits), self._marks(history).values()
+        by = {mark.by for mark in new}
+        there = set().union(*(mark.files for mark in new)) if files is None else files
+        found: Dict[str, Set[str]] = {}
+        for sha, mark in old.items():
+            if sha in history:
+                found[sha] = set()
+            elif mark.by in by or (mark.files and not mark.partial and there.issuperset(mark.files)):
+                found[sha] = set(mark.files).difference(there)
+        return found
+
+    def _files_that_differ(self, base: str, tip: str) -> AbstractSet[str]:
+        """The files of `tip` that `base` has not, or not so, as the marks of a commit have them; none when git has
+        forgotten `base`, as it does with what is on no branch any more: then nothing counts as approved by them."""
+        proc = self._git_bytes("diff-tree", "-r", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z", base or EMPTY_TREES[len(tip)], tip)
+        if proc.returncode != 0:
+            if base and self._is_gone(base):
+                return frozenset()
+            raise GitDidNotAnswer(plain_line(proc.stderr.decode("utf-8", "replace")) or "git does not tell what the commits change")
+        return _read_marks(b"commit both\0\0\0\0" + proc.stdout)["both"].files
+
+    def _is_gone(self, sha: str) -> bool:
+        """Whether git has forgotten this commit. `rev-list` does not tell: the commit-graph may still list it."""
+        rc, _, why = self._git("cat-file", "-e", sha)
+        if rc not in (0, 1):
+            raise GitDidNotAnswer(plain_line(why) or "git does not tell whether it has a commit")
+        return rc == 1
+
+    def _is_there_still(self, base: str, commit: str, tip: str) -> bool:
+        """Whether `tip` has the files that were changed from `base` to this `commit` as they were there."""
+        return self._files_that_differ(base, commit) <= self._files_that_differ(base, tip)
+
+    def _save_records(self, records: List[Dict[str, Any]]) -> None:
+        """With what tells their commits later, for git forgets a commit that is on no branch."""
+        marks = self._marks({sha for record in records if not record.get("exact") for sha in record["commits"]})
+        saved: Dict[str, Dict[str, Any]] = {}
+        for sha, mark in marks.items():
+            saved[sha] = {"by": mark.by, "files": sorted(mark.files)[:MARKED_FILES]}
+            if mark.partial or len(mark.files) > MARKED_FILES:
+                saved[sha]["partial"] = True
+        self.store.set_pending_reviews(records, saved)
 
     def _before(self, commits: Set[str], history: History) -> str:
         """Best commit that all of these, taken from this history, were built on."""
-        return self._common_base(*{parent for sha in commits for parent in history[sha][0] or [""]}.difference(commits))
+        return self._common_base(*{parent for sha in commits for parent in history[sha] or [""]}.difference(commits))
 
     def _outside(self, commits: Iterable[str], tip: str) -> Set[str]:
         """Which of these commits are not in the history of `tip`."""
@@ -674,30 +1017,39 @@ class Overseer:
             return commits
         return set().union(*self._rewritten(commits, self._history(heads.split(), "--not", sha)).values())
 
-    def _hold_new_commits(self, head_before: str, authors: Iterable[str], branches: Optional[Dict[str, str]] = None) -> str:
+    def _hold_new_commits(self, head_before: str, authors: Iterable[str], turn: Optional[Dict[str, Any]] = None) -> str:
         """Records that what was committed since `head_before` has no approval yet, and returns HEAD.
 
-        With `branches`, their heads at that time, also what was committed on another branch meanwhile: a
-        turn may work on one and come back.
+        With the `turn`, also what was committed on another of its `branches` meanwhile: it may work on one and
+        come back, or make a worktree for it. Not on those that another worktree had checked out then (`elsewhere`;
+        an older version recorded no commit for them), nor what was committed in one of those `worktrees` since.
         """
+        turn = turn or {}
+        branches, elsewhere = turn.get("branches"), turn.get("elsewhere") or ()
         head, here = self.head_sha(), self._head_ref()
         moved = {here: (head_before, head)} if head and head != head_before else {}
-        now: Dict[str, str] = {} if branches is None else self._known_branch_heads()
+        now: Dict[str, str] = {} if branches is None else self._known_branch_heads()[0]
+        theirs = {*elsewhere, *(ref for ref, sha in (branches or {}).items() if not sha)}
         for ref, tip in now.items():
             start = (branches or {}).get(ref, head_before or tip)
-            if ref.startswith(BRANCH_PREFIX) and ref != here and start and tip and start != tip:
+            if ref.startswith(BRANCH_PREFIX) and ref != here and ref not in theirs and start != tip:
                 moved[ref] = (start, tip)
         if not moved:
             return head
         known = [f"^{sha}" for sha in {head_before, *(branches or {}).values()} if sha]
-        known += [f"^{ref}" for ref, sha in now.items() if not sha]
+        known += [f"^{now[ref]}" for ref in theirs if ref in now]
+        news = {ref: set(self._made_here([tip, *known], turn.get("at"))) for ref, (_, tip) in moved.items()}
+        shared = self._other_worktrees(news.get(here, ()))
         records = self.store.get_pending_reviews()
-        waiting = {sha for record in records for sha in record["commits"]}
+        known_records = [*records, *shared.get("pending_reviews", [])]
+        waiting = {sha for record in known_records for sha in record["commits"]}
         made: Set[str] = set()
+        by_others = {*shared["recorded"], *(commits_made_in(self.repo_root, turn.get("worktrees") or ()) if moved.keys() - {here} else ())}
         for ref, (start, tip) in moved.items():
-            new = self._list_commits([tip, *known], "--not", "--remotes")
-            made.update(new)
-            if ref != here and not new:
+            # The Overseers of other worktrees know what they made, and git what the user did there.
+            others = set() if ref == here else news[ref] & by_others
+            made.update(news[ref] - others)
+            if ref != here and not news[ref] - others:
                 continue  # a new name, or another place, for commits that were there before
             # Not simply `start`: an amend, a rebase or a checkout leaves it out of the new history.
             base = self._common_base(start, tip)
@@ -708,8 +1060,10 @@ class Overseer:
             if base == tip:
                 continue  # it only went back, or adds nothing to what was published
             commits = self._history([tip, *([f"^{base}"] if base else [])])
+            for sha in others:
+                commits.pop(sha, None)
             # Who wrote a commit that waits has a part in what was made of it.
-            wrote = {*authors, *self._authors_of(self._rewritten(waiting, commits), records)}
+            wrote = {*authors, *self._authors_of(self._rewritten(waiting, commits), known_records)}
             for record in records:
                 if record["ref"] == ref and self._is_ancestor(record["base"], tip):
                     # The older base stays: moving it forward would let its commits go along unseen.
@@ -718,7 +1072,7 @@ class Overseer:
                     break
             else:
                 records.append({"ref": ref, "base": base, "commits": sorted(commits), "authors": sorted(wrote)})
-        self.store.set_pending_reviews(records)
+        self._save_records(records)
         self.store.set_agent_commits({*self.store.get_agent_commits(), *made})
         return head
 
@@ -727,24 +1081,75 @@ class Overseer:
         old = {sha for shas in rewritten.values() for sha in shas}
         return {name for record in records if old.intersection(record["commits"]) for name in record["authors"]}
 
+    def _other_worktrees(self, mine: Iterable[str] = ()) -> Dict[str, Any]:
+        """What the Overseers of the other worktrees of this repository know: SHARED_KEYS, with one more record for
+        each turn that did not end there; `recorded` has the commits without those of such a turn, which may be of
+        another. `mine` are commits that this one just found out to be of its own turn."""
+        shared = self.store.read_other_worktrees()
+        if "review_unknown" in shared:
+            raise GitDidNotAnswer("the record that the Overseer of another worktree left in the git directory cannot be read")
+        shared["recorded"] = shared.get("agent_commits", [])
+        made = {*shared["recorded"], *mine}
+        for place, turn in shared.pop("open_turns"):
+            for record in self._records_of_turn(turn, place, known=made):
+                shared["pending_reviews"] = [*shared.get("pending_reviews", ()), {**record, "open": True}]
+                shared["agent_commits"] = sorted({*shared.get("agent_commits", ()), *record["commits"]})
+        return shared
+
+    def _records_of_turn(self, turn: Dict[str, Any], place: str = "", known: Iterable[str] = ()) -> List[Dict[str, Any]]:
+        """The record of what was committed since a turn of another worktree began, which nobody made: it is still
+        running, or its Overseer was killed. `place` is the HEAD of that worktree, "" when it was removed, and
+        `known` are commits that some Overseer knows of."""
+        branches, elsewhere, ref = turn["branches"], turn.get("elsewhere") or (), turn.get("ref", "")
+        tips = {place} if place else set()
+        if branches is not None:
+            heads = {name: sha for name, sha in self._known_branch_heads()[0].items() if name.startswith(BRANCH_PREFIX)}
+            # What its own branch had may be only where somebody took it to, once that is gone.
+            gone = ref not in heads if ref.startswith(BRANCH_PREFIX) else not place
+            tips.update(sha for name, sha in heads.items() if branches.get(name, "new") and (gone or name not in elsewhere))
+        since = {turn["head"], *(branches or {}).values()} - {""}
+        known_before = [f"^{sha}" for sha in sorted(since)]
+        history = self._history([*sorted(tips), *known_before], "--not", "--remotes")
+        own = place or heads.get(ref, "") if branches is not None else place
+        if own:  # somebody may have pushed its branch, for a backup
+            history.update(self._made_here([own, *known_before], turn.get("at")))
+        commits = set(history).difference(known, self.store.get_agent_commits())
+        return [{"ref": "", "base": self._before(commits, history), "commits": sorted(commits), "authors": turn["authors"]}] if commits else []
+
+    def _waiting_elsewhere(self) -> List[Dict[str, Any]]:
+        return self._other_worktrees().get("pending_reviews", [])
+
     def _pending_records(self, tip: str, here: str) -> List[Dict[str, Any]]:
         """The records with something in the history of `tip`, checked out as `here`: those of that branch,
         those of others whose commits came along (a branch made on top, a merge, a reset), and one more for
-        what somebody rewrote before it came."""
-        records = self.store.get_pending_reviews()
+        what somebody rewrote before it came. Also those of the other worktrees."""
+        shared = self._other_worktrees()
+        foreign = shared.get("pending_reviews", [])
+        records = [*self.store.get_pending_reviews(), *foreign]
         if not records:
             return []
         if not tip:
             self._checked_out()  # there may be a commit, and git did not tell
             return []
         remote, tracking = self._push_tracking(here)
-        settled = [sha for sha in set(self.store.get_approved_heads().values()) if self._is_settled(sha, tip)]
+        approved = self.store.get_approved_heads()
+        heads = {*approved.values(), *shared["approved_heads"]}
+        settled = sorted(heads - self._outside(heads, tip))
         # Of what another branch of the remote has, only the default one is out: a pull request waits for people.
-        default = f"{REMOTE_PREFIX}{remote}/HEAD"
-        if remote and self._git("rev-parse", "--verify", "--quiet", f"{default}^{{commit}}")[0] == 0:
+        default = self._default_branch(remote)
+        if default:
             settled.append(default)
         # By the base, not by the commits: the user may have amended or rebased them.
         own = [record for record in records if record["ref"] == here and self._is_ancestor(record["base"], tip)]
+        if foreign and approved.get(here) in settled:
+            # Only the other worktree changes its records: an approval here leaves them as they were. What was made
+            # there on top of what is approved here is newer.
+            head = approved[here]
+            own = [
+                record for record in own
+                if record not in foreign or record["base"] == head or not self._is_ancestor(record["base"], head)
+                or not self._list_commits([head, *(f"^{sha}" for sha in record["commits"] if sha != head)])
+            ]
         carried = {sha for record in records if record not in own for sha in record["commits"]}
         carried -= self._outside(carried, tip)
         for sha in settled:
@@ -753,10 +1158,14 @@ class Overseer:
 
         start = self._common_base(*{record["base"] for record in records})
         history = self._history([tip, *(f"^{known}" for known in (start, tracking, *settled) if known)])
-        rewritten = self._rewritten({sha for record in records if not record.get("exact") for sha in record["commits"]}, history)
+        exact = [record for record in records if record.get("exact")]
+        rewritten = self._rewritten({sha for record in records if record not in exact for sha in record["commits"]}, history, exact)
         if rewritten:
             found.append({"ref": here, "base": self._before(set(rewritten), history), "commits": sorted(rewritten), "authors": sorted(self._authors_of(rewritten, records))})
         return found
+
+    def _something_waits(self) -> bool:
+        return bool(self.store.get_pending_reviews() or self.store.get_unknown_heads() or self._waiting_elsewhere())
 
     def _unknown_history(self, tip: str, ref: str) -> Tuple[bool, str]:
         """Whether the history of `tip` has commits that a lost record leaves in doubt, and the ref of the
@@ -774,11 +1183,12 @@ class Overseer:
         elsewhere = self._rev_list(set(heads.values()), "--count", "--not", *known, tip)
         return doubtful is None or doubtful != elsewhere, tracking
 
-    def _pending_review_base(self, tip: str) -> Optional[str]:
-        """Where what waits for approval in the history of `tip` starts, or None when nothing does."""
-        if not (self.store.get_pending_reviews() or self.store.get_unknown_heads()):
+    def _pending_review_base(self, tip: str, here: str = "") -> Optional[str]:
+        """Where what waits for approval in the history of `tip` starts, or None when nothing does. `here` is the
+        branch, when it is not the one that is checked out."""
+        if not self._something_waits():
             return None
-        here = self._head_ref()
+        here = here or self._head_ref()
         bases = [record["base"] for record in self._pending_records(tip, here)]
         unknown, tracking = self._unknown_history(tip, here)
         if unknown and tracking:
@@ -813,22 +1223,38 @@ class Overseer:
         committed = self._pending_records(head, self._head_ref()) if self._unapproved_commits(head) else []
         return sorted({*self._uncommitted_authors(), *(name for record in committed for name in record["authors"])})
 
-    def _approve(self, sha: str, ref: str, *, released: bool = False) -> None:
+    def _approve(self, sha: str, ref: str, *, released: bool = False, published: bool = False) -> None:
         """Nothing in the history of `sha` waits any more on the branch `ref`.
 
         Other branches keep what waits there, even the same commits: here they may be fine only because of
         the fix on top of them. `released` is for commits that the user let through with the gates off, or
-        published: then it makes no difference what they could be compared with.
+        `published`: then it makes no difference what they could be compared with.
         """
         head, old = self.head_sha(), self.store.get_pending_reviews()
-        # Of the branch, and those that are on none any more: what was made of them may be approved here.
-        asked = {commit for record in old if record["ref"] in ("", ref) for commit in record["commits"]}
-        start = self._common_base(*{record["base"] for record in old if record["ref"] in ("", ref)}) if asked else ""
-        here = self._rewritten(asked, self._history([sha, *([f"^{start}"] if start else [])])) if asked else {}
-        settled = {commit for commits in here.values() for commit in commits}
+        start = None if published else self._pending_review_base(sha, ref)
+        covered = {} if start is None else self._history([sha, *([f"^{start}"] if start else [])])
+        in_covered: Set[str] = set().union(*(mark.files for mark in self._marks(covered).values()))
+        here: Set[str] = set()
+        settled: Dict[str, Set[str]] = {}  # with the files that were not there as those commits left them
+        shown: Dict[str, AbstractSet[str]] = {}
+        for record in old:
+            # Of the branch, and those that are on none any more: what was made of them may be approved here. What
+            # they were built on was not: that a file goes back to what it was may be what was rejected. Nor what
+            # others published and took back since. So the files that count are those of the commits that this
+            # approval lets through, and those that are there in the end.
+            if record["ref"] in ("", ref):
+                base = record["base"]
+                history = self._history([sha, *([f"^{base}"] if base else [])])
+                if base not in shown:
+                    shown[base] = in_covered | self._files_that_differ(base, sha)
+                for commit, left in self._all_there(record["commits"], history, shown[base]).items():
+                    settled[commit] = settled.get(commit, left) & left
+                here.update(history)
         # A branch made before the approval may have the rejected commits without their fix, or as they were
         # before an amend. There only the commits themselves tell.
-        settled -= self._in_other_branches(settled - {sha}, sha) | self._rewritten_elsewhere(settled - {sha}, sha)
+        asked = settled.keys() - {sha}
+        exact = {commit for record in old if record.get("exact") for commit in record["commits"]} - {sha}
+        waits = self._in_other_branches(asked, sha) | self._rewritten_elsewhere(asked | exact, sha)
         records = []
         for record in old:
             commits = set(record["commits"])
@@ -839,13 +1265,27 @@ class Overseer:
                     records.append({**record, "base": sha, "commits": sorted(ahead)})
                 record, commits = {**record, "ref": ""}, commits - ahead
             if not record["ref"]:
-                rewritten = (commits & settled).difference(here)
+                done = (commits & settled.keys()) - waits
+                if record.get("exact") and commits.isdisjoint(waits):
+                    record = {**record, "left": sorted(set(record.get("left", ())).difference(shown.get(record["base"], ())))}
+                rewritten = done - here
                 if rewritten:  # what was made of them is approved, and they may come back as they were
-                    records.append({**record, "commits": sorted(rewritten), "exact": True})
-                commits -= settled
+                    missing = set().union(*(settled[commit] for commit in rewritten))
+                    if record.get("exact"):
+                        missing &= set(record.get("left", ()))  # which 0.3.1 did not record
+                    records.append({**record, "commits": sorted(rewritten), "exact": True, "left": sorted(missing)})
+                commits -= done
             if commits:
                 records.append({**record, "commits": sorted(commits)})
-        self.store.set_pending_reviews(records)
+        # What git, or the record of another worktree, does not tell has to come out before anything is saved.
+        waiting = {commit for record in [*records, *self._waiting_elsewhere()] for commit in record["commits"]}
+        # What others had published and was covered too, as the pull request with the same changes. This branch may
+        # never be merged as it is, and the next one is made from there. Not when the files that it changes were
+        # changed again on top of it: that may be the fix, which is not there.
+        out = covered.keys() - set(self._list_commits([sha], "--not", "--remotes")) if covered and (waiting or self.store.get_unknown_heads()) else set()
+        tops = out.difference(*(covered[commit] for commit in out))
+        tops = {top for top in tops if self._is_there_still(self._common_base(start or "", top), top, sha)}
+        self._save_records(records)
 
         unknown, tracking = self._unknown_history(sha, ref)
         if unknown and not tracking and not released:
@@ -857,14 +1297,16 @@ class Overseer:
             if doubtful is not None and not self._in_other_branches(doubtful, sha):
                 del heads[ref]
                 self.store.set_unknown_heads(heads)
-        waiting = {commit for record in records for commit in record["commits"]}
         approved = self.store.get_approved_heads()
-        if ref in approved and self._is_settled(sha, approved[ref]) and self._is_settled(approved[ref], head):
-            return  # what the user published by hand is behind what was approved already
-        if unknown or waiting or (heads and ref in approved):
+        mine = approved.get(ref, "")
+        if self._is_settled(mine, head) and (self._is_settled(sha, mine) or (published and not self._is_settled(mine, sha))):
+            return  # what others or the user published is behind what was approved already, or beside it
+        covered_before = {commit for name, commit in approved.items() if name.startswith(f"{ref}^")}
+        approved = {name: commit for name, commit in approved.items() if name.partition("^")[0] != ref}
+        if unknown or waiting or (heads and ref in self.store.get_approved_heads()):
             approved[ref] = sha
-        else:
-            approved.pop(ref, None)
+            tops |= {old for old in covered_before if not any(self._is_settled(old, top) for top in tops)}
+            approved.update({f"{ref}^{n}": top for n, top in enumerate(sorted(tops))})
         self.store.set_approved_heads(approved)
 
     def _follow_rewrites(self) -> None:
@@ -874,9 +1316,12 @@ class Overseer:
         if not records:
             return
         here, head = self._checked_out()
-        tips = {**self._known_branch_heads(), here: head}
+        heads, elsewhere = self._known_branch_heads()
+        tips = {**heads, **dict.fromkeys(elsewhere, ""), here: head}
         followed: List[Dict[str, Any]] = []
         for record in records:
+            if record["ref"].startswith(BRANCH_PREFIX) and record["ref"] not in tips:
+                record = {**record, "ref": ""}  # the branch is gone: an approval anywhere has to count
             now = self._in_their_place(record, tips.get(record["ref"], ""))
             if now is None:
                 followed.append(record)
@@ -885,7 +1330,7 @@ class Overseer:
             followed.append({**record, "ref": "", "commits": sorted(set(record["commits"]).difference(now["commits"]))})
             if now["commits"]:
                 followed.append(now)
-        self.store.set_pending_reviews(followed)
+        self._save_records(followed)
 
     def _in_their_place(self, record: Dict[str, Any], tip: str) -> Optional[Dict[str, Any]]:
         """The record with what its branch, now at `tip`, has instead of the commits that are gone from there, or
@@ -900,7 +1345,7 @@ class Overseer:
         rewritten = self._rewritten(gone, history)
         remote, tracking = self._push_tracking(record["ref"])
         waiting = self._outside(rewritten, tracking) if tracking else set(rewritten)
-        unseen = gone.difference(*rewritten.values())
+        unseen = gone - self._all_there(gone, history).keys()
         if not unseen and not waiting:  # the user published them
             return {**record, "commits": sorted(stay)}
         waiting.update(self._list_commits(since, "--not", f"--remotes={remote}" if remote else "--remotes"))
@@ -943,7 +1388,7 @@ class Overseer:
                 if commits and self._is_ancestor(old_base, sha):
                     records.append({"ref": ref, "base": old_base, "commits": sorted(commits), "authors": self.store.get_unapproved_authors()})
                     doubtful.update(commits)
-            self.store.set_pending_reviews(records)
+            self._save_records(records)
             self.store.drop_old_pending_base()
         if unknown:
             self.store.set_unknown_heads(heads)
@@ -954,18 +1399,22 @@ class Overseer:
 
     def _resume_pending_review(self, *, gated: bool, color: bool) -> None:
         """At the start of a loop: which commits of earlier turns still wait for an approval."""
+        known = self.store.read_other_worktrees().get("agent_commits", ())
+        self.store.adopt_shared(functools.partial(self._records_of_turn, known=known))
         self._settle_lost_records()
         self._follow_rewrites()
-        if self.store.get_pending_reviews() or self.store.get_unknown_heads():
+        if self._something_waits():
             here, head = self._checked_out()
         else:  # nothing to lose, and without gates the loop also runs where there is no repository
             here, head = self._head_ref(), self.head_sha()
-        tracking = self._push_tracking(here)[1]
+        remote, tracking = self._push_tracking(here)
+        # What the user pushed by hand is out: rejecting it again would only block every later step. So is what
+        # people merged into the default branch.
+        for known in filter(None, (tracking, self._default_branch(remote))) if self._something_waits() else ():
+            published = self._common_base(head, known)
+            if published:
+                self._approve(published, here, released=True, published=True)
         if tracking:
-            # What the user pushed by hand is out: rejecting it again would only block every later step.
-            published = self._common_base(head, tracking)
-            if published and (self.store.get_pending_reviews() or self.store.get_unknown_heads()):
-                self._approve(published, here, released=True)
             made = self.store.get_agent_commits()
             beyond = self._rev_list(made, "--not", tracking)
             if beyond is not None:
@@ -981,7 +1430,7 @@ class Overseer:
         if lost:
             for record in lost:
                 record["ref"] = ""  # still known by its commits, if they come back
-            self.store.set_pending_reviews(records)
+            self._save_records(records)
             self._emit(format_notice("the commits left without approval by an earlier run are not in the history of this branch (rewritten, or on another branch): they are not reviewed here.", kind="warn", color=color))
         commits = self._unapproved_commits(head)
         if commits:
@@ -990,6 +1439,9 @@ class Overseer:
             self._emit(format_notice(f"{count} local commit(s) since {base[:7] or 'the first one'} have no approval yet: the next verify/review covers them too.", kind="info", color=color))
             if unknown:
                 self._emit(format_notice("the record of who wrote them was lost too: the provider that reviews them may be one of the authors.", kind="warn", color=color))
+            for record in waiting:
+                if record.get("open"):
+                    self._emit(format_notice(f"among them is what was committed since a turn of {', '.join(record['authors'])} began in another worktree, and that turn has not ended. If Overseer was killed there, run the loop there once, or remove that worktree: until then new branches count as the agent's work.", kind="info", color=color))
         doubt = self._nothing_to_compare_with(head, here) if self.config.auto_push else ""
         if doubt:
             self._emit(format_notice(f"the next push will be refused: {doubt}.", kind="warn", color=color))
@@ -1020,6 +1472,11 @@ class Overseer:
         tracking = f"refs/remotes/{remote}/{branch}"
         known = remote and self._git("rev-parse", "--verify", "--quiet", f"{tracking}^{{commit}}")[0] == 0
         return remote, tracking if known else ""
+
+    def _default_branch(self, remote: str) -> str:
+        """The local ref that says where the default branch of this remote was when it was last seen, or ""."""
+        ref = f"{REMOTE_PREFIX}{remote}/HEAD"
+        return ref if remote and self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0] == 0 else ""
 
     def _nothing_to_compare_with(self, sha: str, ref: str) -> str:
         """Why the commits up to `sha` cannot be pushed after the record of what was approved was lost, and
@@ -1095,7 +1552,7 @@ class Overseer:
             return problem
         listing = None
         if going is not None:
-            made = set(self.store.get_agent_commits()).intersection(going)
+            made = {*self.store.get_agent_commits(), *self._other_worktrees().get("agent_commits", [])}.intersection(going)
             listing = self._rev_list(made, "--no-walk", "--format=%H%x00%ae%x00%ce")
         if listing is None:
             return "git does not list the commits to push, and their authors have to be checked"
@@ -1128,10 +1585,12 @@ class Overseer:
                 self._emit(format_notice(f"not pushed: {refusal}. {sha[:7]} stays local — pausing for user.", kind="warn", color=color))
                 return False
             made = set(self.store.get_agent_commits())
-            others = [commit for commit in going or [] if commit not in made]
+            others = [commit for commit in going or [] if commit not in made.union(self._other_worktrees().get("agent_commits", []))]
             if others:
                 self._emit(format_notice(f"{len(others)} commit(s) that neither Overseer nor an agent made go along with this push: {_name_paths([commit[:7] for commit in others])}.", kind="info", color=color))
+            before = self._tree_snapshot() if self.config.auto_commit else None
             rc, _, err = self._git("push", *self._push_options(), remote, f"{sha}:{ref}", timeout=GIT_PUSH_TIMEOUT_SECONDS)
+            self._note_side_effects(before)
             if rc == 0:
                 self._own_branches.add(ref)
                 self.store.set_unpushed_head(ref, "")
@@ -1757,6 +2216,7 @@ class Overseer:
                 try:
                     self.store.set_open_turn(turn)
                     with self._spinner(prov, spin_msg) as sp:
+                        adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
                         with LogActivityWatcher(log_path, prov, sp, color=color):
                             try:
                                 # An earlier answer under this name must not pass for this one, and an
@@ -1917,8 +2377,14 @@ class Overseer:
             return self.head_sha()
         # One line without control characters: git takes it as an argument, which cannot carry a NUL.
         msg = plain_line(extract_suggested_commit(response_text)) or f"chore(overseer): autonomous step {step}"
+        before = self._signatures(status)
+        of_the_user = self._user_edits(before)
+        edits = of_the_user.intersection(paths) - self._exchanged_paths()
+        if edits:
+            self._pause_on_user_edits(edits, before, color=color)
+            return None
         authors, base = self._uncommitted_authors(status), self.head_sha()
-        edits = self._user_edits(self._signatures({path: status[path] for path in paths}))
+        verified = self.store.get_verify_signatures()
         # `commit --only` reads tracked paths straight from the working tree, but it needs git to know
         # the new ones, and `add` refuses a deletion that is already staged: so only the new ones.
         untracked = [path for path in paths if status[path] == "??"]
@@ -1958,7 +2424,7 @@ class Overseer:
                 self.store.set_agent_paths([], self.head_sha())
                 return self.head_sha()
             # What a hook did to the files before it refused them is no edit of the user.
-            now = self._signatures({path: status[path] for path in paths if path not in edits})
+            now = self._signatures({path: status[path] for path in paths})
             self.store.set_agent_paths(paths, base, {**self.store.get_agent_signatures(), **now})
             detail = (commit.stderr.strip() or commit.stdout.strip()).decode("utf-8", "replace")
             failed("git commit", detail)
@@ -1969,9 +2435,11 @@ class Overseer:
         added = (self._changed_paths(base, sha) or set()).difference(paths)
         self._git_on_paths([*paths, *(p for p in added if status.get(p, " ")[0] in " ?")], "reset", "-q")
         self.store.set_agent_paths([], sha)
+        self.store.set_verify_signatures({path: signature for path, signature in verified.items() if path not in paths})
+        self._note_side_effects(before, of_the_user)
         self._emit(format_notice(f"local commit created: {sha[:7]} ({msg})", kind="ok", color=color))
-        if edits:
-            self._emit(format_notice(f"this commit also carries edits you had not committed, in files the agents changed too: {_name_paths(sorted(edits))}.", kind="warn", color=color))
+        if not verified.keys().isdisjoint(paths):
+            self._emit(format_notice(f"this commit may also carry what changed while the verify command or a hook ran, by it or by you, in files the agents changed too: {_name_paths(sorted(verified.keys() & set(paths)))}.", kind="warn", color=color))
         if dropped:
             self._emit(format_notice(f"this commit takes files out of the repository that stay on disk, where Git does not ignore them: {_name_paths(dropped)}.", kind="warn", color=color))
         if kept:
@@ -2077,6 +2545,7 @@ class Overseer:
             self._emit(format_notice(f"verify could not run: no {missing} detected for `{raw_cmd}`; not approved — pausing for user. Name it in the goal, or use --no-verify.", kind="warn", color=color))
             return "NO_RESULT", ""
         cmd = _fill_placeholders(raw_cmd, values)
+        before = self._tree_snapshot() if self.config.auto_commit else None
         limit = self.config.verify_timeout_seconds
         timed_out = False
         self._emit(format_notice(f"running verify command: {cmd}", kind="info", color=color))
@@ -2101,6 +2570,8 @@ class Overseer:
                 finally:
                     if proc.returncode is None:  # /stop, the timeout, or Ctrl-C, which does not reach another session
                         stop_process_tree(proc)
+                    with signals_held():
+                        self._note_side_effects(before)
             out.seek(0)
             err.seek(0)
             tail = (out.read() + "\n" + err.read()).strip()
@@ -2175,18 +2646,23 @@ class Overseer:
         if self._took_user_files:
             self.loop_failed = True
             return outcomes
+        if tree is not None:
+            self._hold_commits_of_the_user()
         dirty = self._signatures(tree or {})
         left_by_agents = self._dirty_agent_paths(dirty)
-        self._user_paths = self._user_edits(dirty)
+        self._user_paths = self._user_edits(dirty, in_doubt=True)
         if self.config.auto_commit:
             untouched = self._user_paths.difference(left_by_agents)
             if untouched:
-                self._emit(format_notice(f"{len(untouched)} uncommitted path(s) that no agent touched stay as they are, out of automatic commits.", kind="warn", color=color))
+                formatted = len(untouched.intersection(self.store.get_verify_signatures()))
+                self._emit(format_notice(f"{len(untouched)} uncommitted path(s) that no agent touched{f' ({formatted} changed by the verify command or a hook)' if formatted else ''} stay as they are, out of automatic commits.", kind="warn", color=color))
             if left_by_agents:
                 self._emit(format_notice(f"{len(left_by_agents)} uncommitted path(s) left by earlier agent turns go into the next automatic commit.", kind="info", color=color))
-            edited = sorted(self._user_paths.intersection(left_by_agents))
-            if edited:
-                self._emit(format_notice(f"{len(edited)} of them changed since, and go in whole with your edits: {_name_paths(edited)}.", kind="warn", color=color))
+            edited = self._user_paths.intersection(left_by_agents) - self._exchanged_paths()
+            if edited:  # before a turn is spent on what cannot be committed
+                self.loop_failed = True
+                self._pause_on_user_edits(edited, dirty, color=color)
+                return outcomes
         self._resume_pending_review(gated=cross_review or verify_on, color=color)
         self._remember_destinations()
         if not self._push_what_was_left(color=color):

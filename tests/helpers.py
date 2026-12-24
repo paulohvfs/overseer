@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import http.client
 import io
 import itertools
@@ -366,7 +367,15 @@ class Harness:
         self.calls: List[Tuple[str, str]] = []
         self.prompts: List[Tuple[str, str, str]] = []
         self.out = io.StringIO()
+        self.behaviour, self.config = behaviour, config
         self.ov = self.new_overseer(behaviour, **config)
+
+    def in_worktree(self, path: pathlib.Path) -> "Harness":
+        """The same agents and settings with the Overseer of another worktree of the repository."""
+        other = copy.copy(self)
+        other.repo, other.calls, other.prompts, other.out = path, [], [], io.StringIO()
+        other.new_overseer(self.behaviour, **self.config)
+        return other
 
     def new_overseer(self, behaviour: Behaviour, **config: object) -> Overseer:
         """Another Overseer over the same repository, as a second `overseer continue` would be."""

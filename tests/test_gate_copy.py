@@ -63,6 +63,7 @@ class TestStateThatIsGone(PendingCase):
             "git clean": lambda h: git(h.repo, "clean", "-fdxq"),
             "only the file": lambda h: (h.repo / STATE).unlink(),
             "truncated": lambda h: (h.repo / STATE).write_text("{ trunc", encoding="utf-8"),
+            "with the copy": lambda h: (git(h.repo, "clean", "-fdxq"), _copy(h).unlink()),
         }
         for name, lose in cases.items():
             with self.subTest(name):

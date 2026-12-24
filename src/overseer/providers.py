@@ -13,7 +13,7 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Any, Dict, Iterator, List, Optional, Set, TextIO, Tuple, Type, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, TextIO, Tuple, Type, Union
 
 from .specialists import ROLE_ALIASES, get_specialist
 from .state import atomic_write_text
@@ -634,7 +634,17 @@ def stop_process_tree(proc: "subprocess.Popen[Any]") -> None:
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(_KILL_WAIT_SECONDS)
         return
-    groups = [proc.pid]
+    _stop_groups(proc.pid, lambda: proc.poll() is None)
+
+
+def stop_orphan(leader: int) -> None:
+    """The same for one that another Overseer started, and did not live to end."""
+    if os.name == "posix" and leader != os.getpgrp():
+        _stop_groups(leader, lambda: False)
+
+
+def _stop_groups(leader: int, leader_runs: Callable[[], bool]) -> None:
+    groups = [leader]
 
     def send(signum: int) -> None:
         for group in groups:
@@ -642,7 +652,7 @@ def stop_process_tree(proc: "subprocess.Popen[Any]") -> None:
                 os.killpg(group, signum)
 
     def alive() -> bool:
-        running = proc.poll() is None
+        running = leader_runs()  # asked every time: it also takes the exit code of a child
         # One that is gone is forgotten: its number may be given to a process that is not ours.
         groups[:] = filter(_group_alive, groups)
         return running or bool(groups)
@@ -781,6 +791,10 @@ class ProviderAdapter:
     def build_env_for_role(self, role: str) -> Dict[str, str]:
         return dict(self.env)
 
+    def started(self, pid: int) -> None:
+        """Called by `run` with the process of the CLI. Overseer puts its own function here, to find an agent that
+        goes on working after Overseer was killed."""
+
     def build_command(
         self,
         role: str,
@@ -857,6 +871,7 @@ class ProviderAdapter:
                 launch_error = f"could not start the {self.name} CLI: {exc}"
             else:
                 try:
+                    self.started(proc.pid)
                     while proc.poll() is None:
                         if events is not None:
                             events.read()

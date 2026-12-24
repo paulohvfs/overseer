@@ -176,14 +176,19 @@ class TestWhoReviews(GateCase):
         h.run()
         self.assertEqual(h.calls, [("antigravity", "implement"), ("codex", "implement")])
 
-    def test_work_the_user_committed_himself_no_longer_counts(self) -> None:
-        h = self.loop(_new_file)
-        h.ov.ask("Add a file", role="implement", forced_provider="codex")
-        git(h.repo, "add", "-A")
-        git(h.repo, "commit", "-q", "-m", "my commit")
-        h.ov.session.set_pinned_provider("antigravity")
-        h.run()
-        self.assertEqual(h.calls[1:], [("antigravity", "implement"), ("codex", "review")])
+    def test_work_that_the_user_committed_counts_until_it_is_published(self) -> None:
+        for published in (False, True):
+            with self.subTest(published=published):
+                h = self.loop(_new_file)
+                h.ov.ask("Add a file", role="implement", forced_provider="codex")
+                git(h.repo, "add", "-A")
+                git(h.repo, "commit", "-q", "-m", "my commit")
+                if published:
+                    git(h.repo, "push", "-q", "origin", "HEAD:main")
+                h.ov.session.set_pinned_provider("antigravity")
+                h.run()
+                self.assertEqual(h.calls[1:], [("antigravity", "implement"), *([("codex", "review")] if published else [])])
+                self.assertEqual("antigravity, codex all wrote part of what waits" in h.notices(), not published)
 
     def test_a_reviewer_that_commits_becomes_an_author(self) -> None:
         def commit(h: Harness, _provider: str) -> None:

@@ -206,6 +206,25 @@ class TestCustomDirectory(DecisionsCase):
                 told = "docs/decisions/decisions.json deleted during the turn, with D1 (`yes`, from 2.0 on). The agent had to apply what you answered"
                 self.assertEqual(h.out.getvalue().count(told), 1)
 
+    def test_an_answer_given_between_two_loops_does_not_pause_the_second(self) -> None:
+        def impl(h: LoopHarness, n: int) -> Optional[str]:
+            if n > 1:
+                return None
+            self.write_items(h.ov.decisions, [D2])
+            h.ov.decisions.answers_path.write_text("{}", encoding="utf-8")
+            return "OVERSEER_NEXT: PAUSE_FOR_USER: D2\n"
+
+        h = self.loop(impl, cross_review=False, auto_push=False, decisions_dir="docs/decisions")
+        self.addCleanup(stop_decisions_servers)
+        self.write_items(h.ov.decisions, [D1])
+        h.ov.decisions.answer("D1", "yes")
+        h.ov.run_autonomous_loop("Build feature", max_steps=1)
+        h.ov.decisions.answer("D2", "no")
+        h.ov.run_autonomous_loop("Build feature", max_steps=1)
+        self.assertEqual((len(h.prompts), h.ov.loop_failed), (2, False), h.out.getvalue())
+        self.assertIn("Drop Python 3.9?: user chose `no`", h.prompts[1][2])
+        self.assertNotIn("both changed", h.out.getvalue())
+
     def test_files_that_the_agent_cleared_stay_as_it_left_them(self) -> None:
         def turn(_h: LoopHarness, store: DecisionStore) -> None:
             self.write_items(store, [D2])

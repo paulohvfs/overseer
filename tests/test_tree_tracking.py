@@ -12,7 +12,9 @@ import subprocess
 import tempfile
 import unittest
 from typing import Callable, Dict, Optional, Tuple
+from unittest import mock
 
+from overseer.orchestrator import GitDidNotAnswer
 from overseer.providers import ProviderResult
 from overseer.state import OverseerStore
 
@@ -126,20 +128,6 @@ class TestOwnership(TrackingCase):
         self.assertEqual(self.committed(h), ["feature.txt"])
         self.assertEqual(self.status(h), ["M shared.txt"])  # `git()` strips the leading space
 
-    def test_agent_edit_of_a_file_with_user_edits_is_committed_whole_and_announced(self) -> None:
-        def turn(h: LoopHarness, _n: int) -> Optional[str]:
-            with (h.repo / "README.md").open("a", encoding="utf-8") as fh:
-                fh.write("by the agent\n")
-            return None
-
-        def user_wip(repo: pathlib.Path) -> None:
-            (repo / "README.md").write_text("# Demo\nuser WIP\n", encoding="utf-8")
-
-        h = self.loop(turn, pre=user_wip)
-        h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertEqual(git(h.repo, "show", "HEAD:README.md"), "# Demo\nuser WIP\nby the agent")
-        self.assertIn("edits you had not committed, in files the agents changed too: README.md", h.out.getvalue())
-
     def test_names_are_taken_literally(self) -> None:
         names = ["a*.txt", ":(top)b.txt", " lead.txt", "ação nova.txt"]
 
@@ -178,10 +166,11 @@ class TestOwnership(TrackingCase):
         self.assertNotIn("a git repository of its own", h.out.getvalue())
 
 
-class TestEditsMadeAfterTheAgents(TrackingCase):
-    """A file an agent left uncommitted, and that somebody edited before the commit that takes it."""
+class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
+    """A commit takes a file whole, so the edits of the user in it go in only after a second run said yes."""
 
-    WARNING = "edits you had not committed, in files the agents changed too: "
+    BOTH = "you and an agent both changed "
+    VERIFY = "may also carry what changed while the verify command or a hook ran, by it or by you, in files the agents changed too: "
 
     def _pause_first(self, h: LoopHarness, n: int) -> Optional[str]:
         if n > 1:
@@ -190,30 +179,506 @@ class TestEditsMadeAfterTheAgents(TrackingCase):
         write(h, "a.txt", "agent\n")
         return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
 
-    def _after_the_edit(self, h: LoopHarness) -> str:
-        """What the next run prints, after the user edited both files."""
+    def _run(self, h: LoopHarness, max_steps: int = 1) -> str:
+        """What one more loop prints."""
+        seen = len(h.out.getvalue())
+        h.ov.run_autonomous_loop("Build feature", max_steps=max_steps)
+        return h.out.getvalue()[seen:]
+
+    def _edit_both(self, h: LoopHarness) -> None:
         git(h.repo, "checkout", "-q", "--", "README.md")
         write(h, "README.md", "private notes\n")
         write(h, "a.txt", "agent\nWIP\n")
-        seen = len(h.out.getvalue())
-        h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        return h.out.getvalue()[seen:]
 
-    def test_they_are_named_before_the_step_and_with_the_commit(self) -> None:
+    def _assert_paused(self, h: LoopHarness, printed: str, names: str, head: str) -> None:
+        self.assertIn(self.BOTH + names + ",", printed)
+        self.assertTrue(h.ov.loop_failed)
+        self.assertEqual(git(h.repo, "rev-parse", "HEAD"), head)
+        self.assertNotIn("local commit created", printed)
+        self.assertNotIn("goal completed", printed)
+
+    def test_the_loop_pauses_before_the_commit_and_the_next_run_lets_the_edits_go_in(self) -> None:
+        def turn(h: LoopHarness, n: int) -> None:
+            if n == 1:
+                write(h, "README.md", (h.repo / "README.md").read_text(encoding="utf-8") + "by the agent\n")
+                write(h, "own.txt")
+
+        h = self.loop(turn, pre=lambda repo: (repo / "README.md").write_text("# Demo\nuser WIP\n", encoding="utf-8") and None)
+        head = git(h.repo, "rev-parse", "HEAD")
+        self._assert_paused(h, self._run(h), "README.md", head)
+        self.assertEqual((h.review_turns(), h.remote_ref("main")), (0, head))
+        self.assertEqual(self.status(h), ["M README.md", "?? own.txt"])
+
+        self.assertNotIn(self.BOTH, self._run(h))
+        self.assertFalse(h.ov.loop_failed)
+        self.assertEqual(self.committed(h), ["README.md", "own.txt"])
+        self.assertEqual(git(h.repo, "show", "HEAD:README.md"), "# Demo\nuser WIP\nby the agent")
+        self.assertEqual((h.review_turns(), h.remote_ref("main")), (1, git(h.repo, "rev-parse", "HEAD")))
+
+    def test_what_the_user_takes_out_after_the_pause_is_asked_about_once_more(self) -> None:
+        h = self.loop(lambda h, n: write(h, "README.md", "WIP\nagent\n") if n == 1 else None, pre=lambda repo: (repo / "README.md").write_text("WIP\n", encoding="utf-8") and None)
+        head = git(h.repo, "rev-parse", "HEAD")
+        self._run(h)
+        write(h, "README.md", "agent\n")
+        self._assert_paused(h, self._run(h), "README.md", head)
+        self._run(h)
+        self.assertEqual(git(h.repo, "show", "HEAD:README.md"), "agent")
+
+    def _commit_the_first_hunk(self, h: LoopHarness, name: str) -> None:
+        subprocess.run(["git", "-C", str(h.repo), "add", "-p", name], input=b"y\nn\n", capture_output=True, check=True)
+        git(h.repo, "commit", "-q", "-m", "only the edits of the user")
+        self.assertEqual(self.status(h)[0], f"M {name}")
+
+    def test_when_the_user_commits_only_his_part_the_rest_is_still_the_agents(self) -> None:
+        lines = "".join(f"line {i}\n" for i in range(20))
+
+        def pre(repo: pathlib.Path) -> None:
+            commit_file(repo, "doc.txt", lines)
+            (repo / "doc.txt").write_text("WIP\n" + lines, encoding="utf-8")
+
+        for finished in (True, False):
+            with self.subTest(the_turn_finished=finished):
+
+                def turn(h: LoopHarness, n: int, finished: bool = finished) -> Optional[str]:
+                    if n == 1:
+                        write(h, "doc.txt", "WIP\n" + lines + "agent\n")
+                        write(h, "code.txt")
+                    return None if finished or n > 1 else "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+                h = self.loop(turn, pre=pre, root=f"finished-{finished}")
+                self.assertEqual(self.BOTH + "doc.txt," in self._run(h), finished)
+                self._commit_the_first_hunk(h, "doc.txt")
+                if not finished:  # nothing was asked about the edits in it yet
+                    self.assertIn(self.BOTH + "doc.txt,", self._run(h))
+                self.assertNotIn("no agent touched", self._run(h))
+                self.assertEqual((h.ov.loop_failed, self.committed(h), self.status(h)), (False, ["code.txt", "doc.txt"], []))
+                self.assertEqual(h.remote_grep("agent"), ["doc.txt"])
+
+    def _assert_the_rest_waits(self, h: LoopHarness, line: str) -> None:
+        """The loop asks about doc.txt once, and what the agent wrote there goes up with a review."""
+        self.assertIn(self.BOTH + "doc.txt,", self._run(h))
+        self.assertNotIn("no agent touched", self._run(h))
+        self.assertEqual((h.ov.loop_failed, h.review_turns(), self.status(h)), (False, 1, []))
+        self.assertEqual(h.remote_grep(line), ["doc.txt"])
+
+    def _leave_a_line(self, root: str) -> LoopHarness:
+        """An agent wrote the last line of doc.txt, and asked something."""
+        lines = "".join(f"line {i}\n" for i in range(20))
+
+        def turn(h: LoopHarness, n: int) -> Optional[str]:
+            if n > 1:
+                return None
+            write(h, "doc.txt", lines + "by the agent\n")
+            return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+        h = self.loop(turn, pre=lambda repo: commit_file(repo, "doc.txt", lines) and None, root=root)
+        self._run(h)
+        return h
+
+    def test_when_the_user_commits_only_what_he_added_after_the_turn_the_rest_is_still_the_agents(self) -> None:
+        for committed_after in (False, True):
+            with self.subTest(the_user_commits_the_rest_too=committed_after):
+                h = self._leave_a_line(f"own-{committed_after}")
+                write(h, "doc.txt", "by the user\n" + (h.repo / "doc.txt").read_text(encoding="utf-8"))
+                self._commit_the_first_hunk(h, "doc.txt")
+                if not committed_after:
+                    self._assert_the_rest_waits(h, "by the agent")
+                    continue
+                self.assertIn(self.BOTH + "doc.txt,", self._run(h))
+                git(h.repo, "commit", "-q", "-a", "-m", "the rest, which is the agent's")
+                self._run(h)
+                self.assertEqual((h.ov.loop_failed, h.review_turns()), (False, 1))
+
+    def test_what_others_change_in_the_file_does_not_make_the_rest_the_users(self) -> None:
+        h = self._leave_a_line("pull")
+        other = h.repo.parent / "colleague"
+        git(h.repo.parent, "clone", "-q", git(h.repo, "remote", "get-url", "origin"), str(other))
+        git(other, "config", "user.name", "Colleague")
+        git(other, "config", "user.email", "colleague@example.com")
+        commit_file(other, "doc.txt", "by a colleague\n" + (other / "doc.txt").read_text(encoding="utf-8"))
+        git(h.repo, "pull", "-q", "--rebase", "--autostash", "origin", "main")
+        self._assert_the_rest_waits(h, "by the agent")
+
+    def test_what_is_recognised_in_a_commit(self) -> None:
+        h = self.loop(lambda _h, _n: None)
+        (h.repo / ".gitattributes").write_text("crlf.txt text eol=crlf\n", encoding="utf-8")
+        (h.repo / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+        write(h, "run.sh", "echo\n")
+        (h.repo / "run.sh").chmod(0o700)
+        (h.repo / "link").symlink_to("run.sh")
+        module = init_repo(h.repo / "module")
+        names = ["crlf.txt", "run.sh", "link", "module/repo"]
+        left = {name: h.ov._path_signature(name) for name in names}
+        git(h.repo, "add", "-A")
+        git(h.repo, "commit", "-q", "-m", "all as it is")
+        self.assertEqual(git(h.repo, "cat-file", "-s", "HEAD:crlf.txt"), "8")
+        first = git(h.repo, "rev-parse", "HEAD")
+        (h.repo / "crlf.txt").write_bytes(b"three\r\n")
+        write(h, "run.sh", "echo 2\n")
+        (h.repo / "link").unlink()
+        (h.repo / "link").symlink_to("crlf.txt")
+        git(module, "commit", "-q", "--allow-empty", "-m", "more")
+        git(h.repo, "commit", "-q", "-a", "-m", "all changed")
+        for name in names:
+            with self.subTest(name):
+                self.assertTrue(h.ov._is_there_as(first, name, {left[name], None}))
+                self.assertFalse(h.ov._is_there_as("HEAD", name, {left[name], None}))
+
+    def test_what_the_user_does_after_committing_all_of_the_agents_work_is_the_users(self) -> None:
+        for name in ("as the agent left it", "as the verify command left it", "that the agent had deleted"):
+            with self.subTest(name):
+
+                def turn(h: LoopHarness, n: int, name: str = name) -> Optional[str]:
+                    if n > 1:
+                        return write(h, "other.txt")
+                    if name == "that the agent had deleted":
+                        (h.repo / "shared.txt").unlink()
+                    else:
+                        write(h, "shared.txt", "by the agent\n")
+                    return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+                h = self.loop(turn, root=name, pre=lambda repo: commit_file(repo, "shared.txt", "first\n") and None)
+                self._run(h)
+                if name == "as the verify command left it":
+                    write(h, "shared.txt", "formatted\n")
+                    h.ov.store.set_verify_signatures({"shared.txt": h.ov._path_signature("shared.txt")})
+                elif name == "that the agent had deleted":
+                    write(h, "shared.txt", "by the user\n")
+                git(h.repo, "commit", "-q", "-a", "-m", "by the user")
+                write(h, "shared.txt", "user WIP\n")
+                self.assertIn("1 uncommitted path(s) that no agent touched", self._run(h))
+                self.assertEqual((h.ov.loop_failed, self.committed(h), self.status(h)), (False, ["other.txt"], ["M shared.txt"]))
+
+    def test_when_git_has_lost_the_commit_that_the_agent_worked_on(self) -> None:
+        def amended(h: LoopHarness) -> None:
+            git(h.repo, "commit", "-q", "--amend", "--allow-empty", "-m", "reworded")
+            git(h.repo, "reflog", "expire", "--expire=now", "--all")
+            git(h.repo, "gc", "-q", "--prune=now")
+
+        def made_again(h: LoopHarness) -> None:
+            origin = git(h.repo, "remote", "get-url", "origin")
+            shutil.rmtree(h.repo / ".git")
+            shutil.copytree(init_repo(h.repo.parent / "again") / ".git", h.repo / ".git")
+            git(h.repo, "remote", "add", "origin", origin)
+
+        for lose in (amended, made_again):
+            for committed in (False, True):
+                with self.subTest(lose.__name__, the_user_committed_the_work=committed):
+                    h = self.loop(self._pause_first, root=f"{lose.__name__}-{committed}", auto_push=False, pre=lambda repo: git(repo, "commit", "-q", "--allow-empty", "-m", "user") and None)
+                    self._run(h)
+                    if committed:
+                        git(h.repo, "add", "-A")
+                    lose(h)
+                    self.assertNotIn("did not answer", self._run(h))
+                    self.assertEqual((h.ov.loop_failed, h.review_turns(), self.status(h)), (False, 1, []))
+
+    def test_a_question_that_git_does_not_answer_before_a_turn(self) -> None:
+        """A loop stops there. A prompt goes on, and what is new since the last record counts as the agent's."""
         h = self.loop(self._pause_first)
-        h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        start, _, commit = self._after_the_edit(h).partition("autonomous step")
-        self.assertIn("2 of them changed since", start)
-        self.assertIn("README.md, a.txt", start)
-        self.assertIn(self.WARNING + "README.md, a.txt.", commit)
+        self._run(h)
+        since = h.ov.store.get_agent_paths()[1]
+        git(h.repo, "commit", "-q", "-a", "-m", "by the user")
+        head, ask = git(h.repo, "rev-parse", "HEAD"), h.ov._git_bytes
+        for command, began in {"status": since, "rev-parse": since}.items():
 
-    def test_without_an_edit_there_is_no_warning(self) -> None:
+            def fails(*args: str, command: str = command, **kwargs: object) -> "subprocess.CompletedProcess[bytes]":
+                return subprocess.CompletedProcess(args, 128, b"", b"injected") if command in args else ask(*args, **kwargs)  # type: ignore[arg-type]
+
+            with self.subTest(command), mock.patch.object(h.ov, "_git_bytes", side_effect=fails):
+                self.assertEqual(h.ov._new_turn(["codex"])["head"], began)
+                h.ov._user_paths = set()
+                with self.assertRaises(GitDidNotAnswer):
+                    h.ov._new_turn(["codex"])
+                h.ov._user_paths = None
+        h.ov.store.set_agent_paths([], "")
+        with mock.patch.object(h.ov, "_git_bytes", side_effect=lambda *args, **kwargs: fails(*args, command="rev-parse", **kwargs)):
+            self.assertEqual(h.ov._new_turn(["codex"])["head"], head)  # the branches tell it too
+
+    def test_what_the_user_commits_of_the_agents_work_is_reviewed_once(self) -> None:
+        h = self.loop(self._pause_first)
+        self._run(h)
+        git(h.repo, "commit", "-q", "-a", "-m", "by the user")
+        user = git(h.repo, "rev-parse", "HEAD")
+        self.assertIn("1 local commit(s) since", self._run(h))  # told before a turn, and it chooses who works
+        self.assertEqual((h.review_turns(), h.ov.loop_failed), (1, False))
+        self.assertIn(user, git(h.repo, "rev-list", re.findall(r"the commits `([^`]+)`", h.prompts[-1][2])[0]))
+
+        commit_file(h.repo, "a.txt", "by the user, of what was approved\n")
+        self._run(h)
+        self.assertEqual(h.review_turns(), 1)
+
+    def test_what_the_user_commits_and_publishes_of_it(self) -> None:
+        """On the branch where this one is pushed to, or the default one, it is out. On another it is a backup."""
+        for branch, waits in {"main": False, "trunk": False, "by-hand": True}.items():
+            with self.subTest(branch):
+                h = self.loop(self._pause_first, root=branch)
+                self._run(h)
+                git(h.repo, "commit", "-q", "-a", "-m", "by the user")
+                git(h.repo, "push", "-q", "origin", f"main:refs/heads/{branch}")
+                if branch == "trunk":
+                    git(h.repo, "remote", "set-head", "origin", "trunk")
+                h.ov._hold_commits_of_the_user()
+                user = [git(h.repo, "rev-parse", "HEAD")]
+                self.assertEqual([record["commits"] for record in h.ov.store.get_pending_reviews()], [user] if waits else [])
+
+    def test_when_an_older_version_did_not_note_since_when_the_files_are_there(self) -> None:
+        h = self.loop(self._pause_first)
+        self._run(h)
+        h.ov.store._put(agent_paths_at=None)
+        h.ov.store.set_agent_paths(["a.txt", "README.md"], git(h.repo, "rev-parse", "HEAD"))
+        self.assertIsNone(h.ov.store.agent_paths_since())
+        git(h.repo, "commit", "-q", "-a", "-m", "by the user")
+        paths = h.ov.store.get_agent_paths(), h.ov.store.get_agent_signatures()
+        h.ov._hold_commits_of_the_user()
+        self.assertEqual(len(h.ov.store.get_pending_reviews()), 1)
+
+        h.ov.store.set_pending_reviews([], {})  # what was on any branch of a remote was out then
+        h.ov.store.set_agent_paths(*paths[0], paths[1])
+        h.ov.store._put(agent_paths_at=None)
+        git(h.repo, "push", "-q", "origin", "main:refs/heads/by-hand")
+        h.ov._hold_commits_of_the_user()
+        self.assertEqual(h.ov.store.get_pending_reviews(), [])
+
+    def test_what_the_user_or_others_did_to_the_same_files_before_is_not_of_it(self) -> None:
+        """The user throws the agent's work away and goes on where the file had been changed already."""
+
+        def other_branch(h: LoopHarness) -> None:
+            git(h.repo, "switch", "-q", "mine")
+
+        def merge(h: LoopHarness) -> None:
+            commit_file(h.repo, "b.txt")
+            git(h.repo, "reset", "-q", "--hard", "HEAD")
+            git(h.repo, "merge", "-q", "--no-edit", "origin/theirs")
+
+        def users(repo: pathlib.Path) -> None:
+            for branch in ("theirs", "mine"):
+                git(repo, "switch", "-q", "-c", branch, "main")
+                (repo / "a.txt").write_text(f"{branch}\n", encoding="utf-8")
+                git(repo, "add", "a.txt")
+                with mock.patch.dict(os.environ, GIT_COMMITTER_DATE="1700000000 +0000"):
+                    git(repo, "commit", "-q", "-m", branch)
+            git(repo, "push", "-q", "origin", "theirs")
+            git(repo, "switch", "-q", "main")
+
+        for go_on in (other_branch, merge):
+            with self.subTest(go_on.__name__):
+                h = self.loop(self._pause_first, root=go_on.__name__, pre=users)
+                self._run(h)
+                (h.repo / "a.txt").unlink()
+                git(h.repo, "checkout", "-q", "README.md")
+                go_on(h)
+                h.ov._hold_commits_of_the_user()
+                self.assertEqual(h.ov.store.get_pending_reviews(), [])
+
+    def test_what_has_the_agents_work_is_held_whatever_its_date(self) -> None:
+        def users(repo: pathlib.Path) -> None:
+            git(repo, "switch", "-q", "-c", "mine")
+            (repo / "a.txt").write_text("older\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            with mock.patch.dict(os.environ, GIT_COMMITTER_DATE="1600000000 +0000"):
+                git(repo, "commit", "-q", "-m", "older")
+            git(repo, "switch", "-q", "main")
+
+        for date, branch in (("1700000000 +0000", "main"), ("", "mine")):  # a date that is made up, and a true one on an older commit
+            with self.subTest(branch):
+                h = self.loop(self._pause_first, root=branch, pre=users)
+                self._run(h)
+                left = (h.repo / "a.txt").read_text(encoding="utf-8")
+                (h.repo / "a.txt").unlink()
+                git(h.repo, "switch", "-q", branch)
+                write(h, "a.txt", left)
+                git(h.repo, "add", "a.txt")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": date} if date else {}):
+                    git(h.repo, "commit", "-q", "-m", "of the agent")
+                h.ov._hold_commits_of_the_user()
+                self.assertEqual([record["commits"] for record in h.ov.store.get_pending_reviews()], [[git(h.repo, "rev-parse", "HEAD")]])
+
+    def test_an_old_date_is_told_from_the_commit_and_not_from_the_disk(self) -> None:
+        def goes_on_editing(h: LoopHarness) -> None:
+            write(h, "a.txt", "agent\nand more\n")
+
+        def has_it_not_on_disk(h: LoopHarness) -> None:
+            git(h.repo, "update-index", "--skip-worktree", "a.txt")
+            (h.repo / "a.txt").unlink()
+
+        for then in (goes_on_editing, has_it_not_on_disk):
+            with self.subTest(then.__name__):
+                h = self.loop(self._pause_first, root=then.__name__)
+                self._run(h)
+                git(h.repo, "add", "a.txt")
+                with mock.patch.dict(os.environ, GIT_COMMITTER_DATE="1600000000 +0000"):
+                    git(h.repo, "commit", "-q", "-m", "with an old date")
+                git(h.repo, "commit", "-q", "-a", "-m", "with its own")
+                then(h)
+                h.ov._hold_commits_of_the_user()
+                held = sorted(git(h.repo, "rev-parse", "HEAD", "HEAD~1").split())
+                self.assertEqual([record["commits"] for record in h.ov.store.get_pending_reviews()], [held])
+
+    def test_of_older_commits_only_those_with_the_agents_work_are_held(self) -> None:
+        """The agent took a file from a branch of the user, or deleted one, which the user committed with an old date."""
+        def turn(h: LoopHarness, n: int) -> str:
+            (h.repo / "a.txt").unlink()
+            git(h.repo, "checkout", "mine", "--", "b.txt")
+            return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+        def users(repo: pathlib.Path) -> None:
+            commit_file(repo, "a.txt", "of the user\n")
+            git(repo, "push", "-q", "origin", "HEAD")
+            git(repo, "switch", "-q", "-c", "mine")
+            with mock.patch.dict(os.environ, GIT_COMMITTER_DATE="1600000000 +0000"):
+                for name in ("first.txt", "b.txt", "last.txt"):
+                    (repo / name).write_text(f"{name}\n", encoding="utf-8")
+                    git(repo, "add", name)
+                    git(repo, "commit", "-q", "-m", name)
+            git(repo, "switch", "-q", "main")
+
+        h = self.loop(turn, pre=users)
+        self._run(h)
+        git(h.repo, "reset", "-q", "--hard")
+        git(h.repo, "switch", "-q", "mine")
+        with mock.patch.dict(os.environ, GIT_COMMITTER_DATE="1600000001 +0000"):
+            git(h.repo, "rm", "-q", "a.txt")
+            git(h.repo, "commit", "-q", "-m", "without a.txt")
+        h.ov._hold_commits_of_the_user()
+        held = sorted(git(h.repo, "rev-parse", "HEAD", "HEAD~2").split())
+        self.assertEqual([record["commits"] for record in h.ov.store.get_pending_reviews()], [held])
+
+    def test_the_rest_of_a_new_file_is_still_the_agents(self) -> None:
+        def turn(h: LoopHarness, n: int) -> Optional[str]:
+            if n > 1:
+                return None
+            write(h, "new.txt", "first\nsecond\n")
+            return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+        h = self.loop(turn)
+        self._run(h)
+        commit_file(h.repo, "new.txt", "first\n")  # as `git add -N` and `git add -p` do it
+        write(h, "new.txt", "first\nsecond\n")
+        self.assertNotIn("no agent touched", self._run(h))
+        self.assertEqual((h.ov.loop_failed, self.status(h), git(h.repo, "show", "HEAD:new.txt")), (False, [], "first\nsecond"))
+
+    def test_what_the_user_took_out_of_the_repository_stays_out(self) -> None:
+        for who in ("the agent", "the user"):
+
+            def turn(h: LoopHarness, n: int, who: str = who) -> Optional[str]:
+                if n > 1:
+                    return write(h, "other.txt")
+                write(h, "a.txt", "agent\n")
+                if who == "the user":
+                    write(h, "local.env", "agent\n")
+                else:
+                    git(h.repo, "rm", "-q", "--cached", "local.env")
+                return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+            with self.subTest(taken_out_by=who):
+                h = self.loop(turn, root=who, pre=lambda repo: commit_file(repo, "local.env", "key\n") and None)
+                self._run(h)
+                if who == "the user":
+                    git(h.repo, "rm", "-q", "--cached", "local.env")
+                git(h.repo, "commit", "-q", "-m", "not in the repository")
+                self.assertIn("1 uncommitted path(s) that no agent touched", self._run(h))
+                self.assertEqual((h.ov.loop_failed, self.committed(h), self.status(h)), (False, ["a.txt", "other.txt"], ["?? local.env"]))
+
+    def test_when_git_does_not_answer_before_a_prompt_what_the_user_committed_still_waits(self) -> None:
+        h = self.loop(lambda h, n: write(h, f"f{n}.txt") if n < 3 else None)
+        h.ov.ask("Write f1.txt", role="implement")
+        git(h.repo, "add", "f1.txt")
+        git(h.repo, "commit", "-q", "-m", "by the user")
+        user = git(h.repo, "rev-parse", "HEAD")
+        with mock.patch.object(h.ov, "_hold_commits_of_the_user", side_effect=GitDidNotAnswer("injected")):
+            h.ov.ask("Write f2.txt", role="implement")
+        self.assertEqual([record["commits"] for record in h.ov.store.get_pending_reviews()], [[user]])
+
+    def test_what_the_user_commits_between_two_prompts_is_reviewed_by_the_next_loop(self) -> None:
+        h = self.loop(lambda h, n: write(h, f"f{n}.txt") if n < 3 else None)
+        h.ov.ask("Write f1.txt", role="implement")
+        git(h.repo, "add", "f1.txt")
+        git(h.repo, "commit", "-q", "-m", "by the user")
+        user = git(h.repo, "rev-parse", "HEAD")
+        h.ov.ask("Write f2.txt", role="implement")
+        self._run(h)
+        self.assertEqual(h.review_turns(), 1)
+        self.assertIn(user, git(h.repo, "rev-list", re.findall(r"the commits `([^`]+)`", h.prompts[-1][2])[0]))
+
+    def test_approved_work_that_the_user_commits_by_hand_is_not_reviewed_again(self) -> None:
+        h = self.loop(lambda h, n: write(h, "a.txt") if n == 1 else None, auto_commit=False)
+        self._run(h)
+        self.assertEqual((h.review_turns(), h.ov.loop_failed), (1, False))
+        git(h.repo, "add", "a.txt")
+        git(h.repo, "commit", "-q", "-m", "by the user")
+        self._run(h)
+        self.assertEqual((h.review_turns(), h.ov.loop_failed), (1, False))
+
+    def test_what_the_user_commits_beside_the_agents_work_is_not_reviewed(self) -> None:
+        def pre(repo: pathlib.Path) -> None:
+            git(repo, "switch", "-q", "-c", "topic")
+            commit_file(repo, "topic.txt", "by the user\n")
+            git(repo, "switch", "-q", "main")
+            commit_file(repo, "a.txt", "by the user\n")
+
+        def turn(h: LoopHarness, n: int) -> Optional[str]:
+            if n > 1:
+                return None
+            write(h, "a.txt", "agent\n")
+            return "OVERSEER_NEXT: PAUSE_FOR_USER: which one?\n"
+
+        for name, command in {
+            "merge": ("merge", "-q", "--no-ff", "--no-edit", "topic"),
+            "rebase": ("rebase", "-q", "--autostash", "topic"),
+            "amend": ("commit", "-q", "--amend", "-m", "with another message"),
+            "commit": ("commit", "-q", "--allow-empty", "-m", "nothing"),
+        }.items():
+            with self.subTest(name):
+                h = self.loop(turn, pre=pre, root=name)
+                self._run(h)
+                git(h.repo, *command)
+                self.assertEqual(git(h.repo, "status", "--porcelain"), "M a.txt")
+                h.ov._hold_commits_of_the_user()
+                self.assertEqual(h.ov.store.get_pending_reviews(), [])
+                git(h.repo, "commit", "-q", "-a", "-m", "all")
+                h.ov._hold_commits_of_the_user()
+                self.assertEqual([record["commits"] for record in h.ov.store.get_pending_reviews()], [[git(h.repo, "rev-parse", "HEAD")]])
+
+    def test_edits_made_after_the_agents_pause_the_loop_before_a_turn(self) -> None:
+        h = self.loop(self._pause_first)
+        self._run(h)
+        head = git(h.repo, "rev-parse", "HEAD")
+        self._edit_both(h)
+        self._assert_paused(h, self._run(h), "README.md, a.txt", head)
+        self.assertEqual(h.impl_turns(), 1)
+
+        write(h, "a.txt", "agent\nWIP 2\n")  # the yes of the next run is to what was there at the pause
+        self._assert_paused(h, self._run(h), "a.txt", head)
+        self.assertEqual(h.impl_turns(), 1)
+
+        self._run(h)
+        self.assertEqual(self.committed(h), ["README.md", "a.txt", "other.txt"])
+        self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "agent\nWIP 2")
+
+    def test_a_fix_turn_in_a_file_with_edits_of_the_user_is_not_committed(self) -> None:
+        def turn(h: LoopHarness, n: int) -> None:
+            write(h, "feature.txt", f"v{n}\n")
+            if n == 2:
+                write(h, "README.md", "WIP\nagent\n")
+
+        def review(h: LoopHarness, _n: int) -> str:
+            return "Critical: x\nOVERSEER_REVIEW: REJECTED\n"
+
+        h = self.loop(turn, review=review, pre=lambda repo: (repo / "README.md").write_text("WIP\n", encoding="utf-8") and None)
+        printed = self._run(h)
+        self.assertIn(self.BOTH + "README.md,", printed)
+        self.assertTrue(h.ov.loop_failed)
+        self.assertEqual((h.impl_turns(), h.review_turns()), (2, 1))
+        self.assertEqual(self.committed(h), ["feature.txt"])
+        self.assertEqual(git(h.repo, "show", "HEAD:feature.txt"), "v1")
+        self.assertNotIn("feature.txt", h.remote_files())
+
+    def test_without_an_edit_the_loop_goes_on(self) -> None:
         h = self.loop(self._pause_first)
         for _ in range(2):
-            h.ov.run_autonomous_loop("Build feature", max_steps=1)
+            self._run(h)
         self.assertEqual(self.committed(h), ["README.md", "a.txt", "other.txt"])
-        self.assertNotIn("changed since", h.out.getvalue())
-        self.assertNotIn(self.WARNING, h.out.getvalue())
+        self.assertNotIn(self.BOTH, h.out.getvalue())
 
     def test_a_turn_that_leaves_the_files_alone_does_not_make_the_edits_the_agents(self) -> None:
         def turn(h: LoopHarness, n: int) -> Optional[str]:
@@ -223,14 +688,23 @@ class TestEditsMadeAfterTheAgents(TrackingCase):
         h.ov.ask("Edit both", role="implement")
         write(h, "a.txt", "agent\nWIP\n")
         h.ov.ask("Something else", role="implement")
-        h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn(self.WARNING + "a.txt.", h.out.getvalue())
+        self.assertIn(self.BOTH + "a.txt,", self._run(h))
 
     def test_what_the_user_had_there_before_a_prompt_is_still_told_by_the_next_loop(self) -> None:
-        h = self.loop(self._pause_first, pre=lambda repo: (repo / "README.md").write_text("WIP\n", encoding="utf-8") and None)
-        h.ov.ask("Edit both", role="implement")
-        h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn(self.WARNING + "README.md.", h.out.getvalue())
+        for name, later in {"as the agent left it": None, "as it was before": "WIP\n"}.items():
+            with self.subTest(name):
+                h = self.loop(self._pause_first, root=name, pre=lambda repo: (repo / "README.md").write_text("WIP\n", encoding="utf-8") and None)
+                h.ov.ask("Edit both", role="implement")
+                if later:
+                    write(h, "README.md", later)
+                self.assertIn(self.BOTH + "README.md,", self._run(h))
+
+    def test_with_automatic_commits_off_there_is_nothing_to_ask(self) -> None:
+        h = self.loop(self._pause_first, auto_commit=False)
+        self._run(h)
+        self._edit_both(h)
+        self.assertNotIn(self.BOTH, self._run(h))
+        self.assertEqual(h.impl_turns(), 2)
 
     def test_a_hook_that_rewrites_the_files_and_refuses_the_commit_is_not_the_user(self) -> None:
         def pre(repo: pathlib.Path) -> None:
@@ -238,21 +712,104 @@ class TestEditsMadeAfterTheAgents(TrackingCase):
 
         h = self.loop(lambda h, n: write(h, "feature.txt") if n == 1 else None, pre=pre)
         for _ in range(2):
-            h.ov.run_autonomous_loop("Build feature", max_steps=1)
+            self._run(h)
         self.assertEqual(git(h.repo, "show", "HEAD:feature.txt"), "x\nformatted")
-        self.assertNotIn("changed since", h.out.getvalue())
-        self.assertNotIn(self.WARNING, h.out.getvalue())
+        self.assertNotIn(self.BOTH, h.out.getvalue())
 
-    def test_state_of_a_version_that_kept_only_the_names_gives_no_warning(self) -> None:
+    def test_state_of_a_version_that_kept_only_the_names_does_not_pause(self) -> None:
         h = self.loop(self._pause_first)
-        h.ov.run_autonomous_loop("Build feature", max_steps=1)
+        self._run(h)
         state = h.ov.store.load_state()
         self.assertEqual(sorted(state.pop("agent_signatures")), ["README.md", "a.txt"])
         h.ov.store.save_state(state)
-        printed = self._after_the_edit(h)
-        self.assertNotIn("changed since", printed)
-        self.assertNotIn(self.WARNING, printed)
+        self._edit_both(h)
+        self.assertNotIn(self.BOTH, self._run(h))
         self.assertEqual(self.committed(h), ["README.md", "a.txt", "other.txt"])
+
+    # ----- a verify command that changes files, as one with a formatter does
+
+    FORMATTER = "echo formatted >> a.txt; echo formatted >> README.md"
+
+    def test_a_verify_command_that_formats_does_not_pause_the_loop(self) -> None:
+        def turn(h: LoopHarness, n: int) -> str:
+            write(h, "a.txt", f"v{n}\n")
+            return f"OVERSEER_NEXT: {'CONTINUE' if n < 3 else 'DONE'}\n"
+
+        h = self.loop(turn, verify_command=self.FORMATTER)
+        printed = self._run(h, max_steps=3)
+        self.assertNotIn(self.BOTH, printed)
+        self.assertEqual((h.impl_turns(), h.ov.loop_failed), (3, False))
+        self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v3")
+        # README.md is of no agent: it is never committed. a.txt is told of in the two commits after a verify.
+        self.assertEqual(self.committed(h), ["a.txt"])
+        self.assertEqual(printed.count(self.VERIFY + "a.txt."), 2)
+
+        # What the last one left there is not the user's in the next loop either.
+        printed = self._run(h)
+        self.assertNotIn(self.BOTH, printed)
+        self.assertEqual(h.impl_turns(), 4)
+        self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v4")
+
+    def test_what_the_verify_command_left_is_told_of_in_one_commit_only(self) -> None:
+        h = self.loop(lambda h, n: write(h, "a.txt", f"v{n}\n"), verify_command=self.FORMATTER)
+        self._run(h)
+        h.ov.config.run_verify = False
+        self.assertEqual([self.VERIFY in self._run(h) for _ in range(2)], [True, False])
+        self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v3")
+
+    def test_a_hook_that_changes_the_files_without_adding_them_does_not_pause_the_loop(self) -> None:
+        def turn(h: LoopHarness, n: int) -> str:
+            write(h, "a.txt", f"v{n}\n")
+            return f"OVERSEER_NEXT: {'CONTINUE' if n % 2 else 'DONE'}\n"
+
+        for name in ("pre-commit", "post-commit", "pre-push"):
+            with self.subTest(name):
+                h = self.loop(turn, root=name, pre=lambda repo, name=name: install_hook(repo, name, "echo formatted >> a.txt"))  # type: ignore[misc]
+                printed = self._run(h, max_steps=2) + self._run(h, max_steps=2)
+                self.assertNotIn(self.BOTH, printed)
+                self.assertEqual((h.impl_turns(), h.ov.loop_failed), (4, False))
+                self.assertEqual(printed.count(self.VERIFY + "a.txt."), 3)
+                self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v4")
+
+    def test_what_a_verify_command_that_was_interrupted_changed_does_not_pause_the_loop(self) -> None:
+        h = self.loop(lambda h, n: write(h, "a.txt", f"v{n}\n"), verify_command=self.FORMATTER + "; sleep 30")
+        asked = h.ov._stop_is_requested
+
+        def interrupt() -> bool:
+            if h.impl_turns() == 1 and "formatted" in (h.repo / "a.txt").read_text(encoding="utf-8"):
+                raise KeyboardInterrupt
+            return asked()
+
+        with mock.patch.object(h.ov, "_stop_is_requested", interrupt), self.assertRaises(KeyboardInterrupt):
+            self._run(h)
+        h.ov.config.verify_command = ""
+        self.assertNotIn(self.BOTH, self._run(h))
+        self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v2")
+
+    def test_edits_that_the_user_had_before_the_verify_command_stay_the_users(self) -> None:
+        def turn(h: LoopHarness, n: int) -> str:
+            if n == 1:
+                write(h, "b.txt")
+                return "OVERSEER_NEXT: CONTINUE\n"
+            write(h, "README.md", "agent\n")
+            return "OVERSEER_NEXT: DONE\n"
+
+        h = self.loop(turn, verify_command=self.FORMATTER, pre=lambda repo: (repo / "README.md").write_text("WIP\n", encoding="utf-8") and None)
+        printed = self._run(h, max_steps=2)
+        self.assertIn(self.BOTH + "README.md,", printed)
+        self.assertEqual((h.impl_turns(), h.ov.loop_failed), (2, True))
+        self.assertEqual(self.committed(h), ["b.txt"])
+
+    def test_an_edit_made_after_the_verify_command_pauses_the_loop(self) -> None:
+        def turn(h: LoopHarness, n: int) -> None:
+            write(h, "a.txt", f"v{n}\n")
+
+        h = self.loop(turn, verify_command=self.FORMATTER)
+        self._run(h)
+        write(h, "a.txt", "WIP\n")
+        self.assertIn(self.BOTH + "a.txt,", self._run(h))
+        self.assertTrue(h.ov.loop_failed)
+        self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v1")
 
 
 class TestCommitThatTakesFilesOfTheUser(TrackingCase):
@@ -337,6 +894,12 @@ class TestCommitThatTakesFilesOfTheUser(TrackingCase):
         for name, commands in {
             "amend": [("commit", "-q", "--amend", "--no-edit")],
             "merge": [("commit", "-q", "-m", "a"), ("merge", "-q", "--no-ff", "--no-edit", "topic")],
+            "merge of what it made on an older commit": [
+                ("commit", "-q", "-m", "a"),
+                ("worktree", "add", "-q", "-b", "older", "../older", "HEAD~2"),
+                ("-C", "../older", "commit", "-q", "--allow-empty", "-m", "b"),
+                ("merge", "-q", "--no-ff", "--no-edit", "older"),
+            ],
             "squash": [("reset", "-q", "--soft", "HEAD~"), ("commit", "-q", "-m", "all in one")],
         }.items():
             with self.subTest(name):
@@ -374,6 +937,22 @@ class TestCommitThatTakesFilesOfTheUser(TrackingCase):
         h = self.loop(lambda h, _n: write(h, "a.txt"), pre=pre)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self._assert_paused(h)
+
+    def test_what_the_user_did_while_the_verify_command_ran_pauses_the_next_loop(self) -> None:
+        def turn(h: LoopHarness, n: int) -> None:
+            write(h, f"f{n}.txt")
+            if n == 2:
+                self._commit_all(h, "f2.txt")
+
+        h = self.loop(turn, verify_command="echo private > mine.txt")
+        h.ov.run_autonomous_loop("Build feature", max_steps=1)
+        self.assertFalse(h.ov.loop_failed)
+        h.ov.config.run_verify = False
+        h.ov.run_autonomous_loop("Build feature", max_steps=1)
+        self.assertIn("1 uncommitted path(s) that no agent touched", h.out.getvalue())
+        self.assertIn("has files that you had not committed, or that the verify command or a hook had changed: mine.txt.", h.out.getvalue())
+        self.assertTrue(h.ov.loop_failed)
+        self.assertNotIn("mine.txt", h.remote_files())
 
     def test_what_the_verify_command_leaves_behind_is_not_the_users(self) -> None:
         def turn(h: LoopHarness, n: int) -> str:
