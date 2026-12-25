@@ -96,7 +96,7 @@ a.btn { text-decoration: none; color: inherit; } .btn { display: inline-flex; al
 .watcher.busy .o-pupil { animation: scan 1.5s ease-in-out infinite; }
 .beam { position: absolute; inset: 0; width: 100%; height: 340px; z-index: -1; pointer-events: none; opacity: 0; transition: opacity .5s; } .beam.on { opacity: 1; }
 .crew { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
-.member { position: relative; display: grid; grid-template-rows: 340px 1fr; min-width: 0; text-decoration: none; color: inherit; }
+.member { position: relative; display: grid; grid-template-rows: 340px 1fr; min-width: 0; cursor: pointer; } .member h2 a { text-decoration: none; color: inherit; } .member code { cursor: text; }
 .member .spot { position: relative; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; }
 .member .mascot { width: min(236px, 88%); }
 .member .plate { background: var(--panel); padding: 14px 18px 16px; border-top: 5px solid var(--own); border-left: 1px solid var(--line); min-width: 0; }
@@ -115,7 +115,8 @@ a.btn { text-decoration: none; color: inherit; } .btn { display: inline-flex; al
 .bar { position: relative; height: 12px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 13%, transparent); overflow: hidden; }
 .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--own); transition: width .6s; } .bar i.high { background: var(--warn); } .bar i.full { background: var(--bad); }
 .bar u { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .6; }
-.gauge b { text-align: right; } .gauge .when { grid-column: 2 / -1; color: var(--soft); font-size: .8rem; margin-top: -2px; } .when span { display: block; } .when .out { color: var(--warn); }
+.gauge b { text-align: right; } .gauge .when { grid-column: 2 / -1; color: var(--soft); font-size: .8rem; margin-top: -2px; } .login { display: grid; gap: 8px; justify-items: start; margin-top: 8px; } .login code { padding: 8px 11px; border-radius: 10px; background: var(--page); border: 1px solid var(--line); overflow-wrap: anywhere; user-select: all; }
+.when span { display: block; } .when .out { color: var(--warn); }
 
 /* The mascots */
 .mascot { display: block; transition: transform .25s; } .mascot svg, .face svg { overflow: visible; display: block; width: 100%; } .face svg { width: 62px; }

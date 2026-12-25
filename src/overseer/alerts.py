@@ -226,6 +226,9 @@ def news(before: Optional[Seen], seen: Seen) -> List[Tuple[str, str]]:
     asked = [title for key, title in seen["decisions"].items() if key not in before["decisions"]]
     if asked:
         found.append((f"{name}: your call", asked[0] if len(asked) == 1 else f"{asked[0]}, and {len(asked) - 1} more"))
+    locked = [who for who in seen.get("logins", {}) if who not in before.get("logins", {})] if seen["running"] else []
+    if locked:
+        found.append((f"{name}: {' and '.join(who.capitalize() for who in locked)} need{'s' if len(locked) == 1 else ''} you to log in", "No work goes there until you do. Overseer shows the command."))
     if before["running"] and not seen["running"]:
         if not _BY_THE_USER_RE.search(seen["ended"]):
             found.append((f"{name}: the run ended", seen["ended"] or "Open Overseer to see why."))

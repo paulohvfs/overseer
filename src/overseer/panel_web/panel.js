@@ -168,6 +168,23 @@ const link = (project, agent = '', tab = '', log = '') => `#/${[project, agent, 
 
 const data = { projects: [], found: null, version: '', overview: null, turn: null, about: null };
 const drafts = new Map();
+// A page that stays open while Overseer is updated takes the new one by itself. What was typed goes along, and it waits
+// while a window is open, something plays, or somebody types.
+const page = { version: '', before: '', kept: false }; // kept: it came from this browser, because the panel was closed
+const CARRIED = 'overseer-carried';
+try {
+  const carried = JSON.parse(sessionStorage.getItem(CARRIED) || 'null');
+  sessionStorage.removeItem(CARRIED);
+  if (carried) { page.before = carried.version; for (const [key, value] of carried.drafts) drafts.set(key, value); }
+} catch { /* The browser blocks storage. */ }
+function renew() {
+  if (!page.version && page.before && page.before !== data.version) toast(`Overseer was updated to ${data.version}`);
+  page.version ||= page.kept ? 'kept' : data.version;
+  if (page.version === data.version || sheet.open || zoom.open || document.activeElement?.matches('textarea, input, select')) return;
+  if ([...document.querySelectorAll('audio')].some((a) => !a.paused) || [...drafts.values()].some((value) => value?.size)) return;
+  try { sessionStorage.setItem(CARRIED, JSON.stringify({ version: page.kept ? '' : page.version, drafts: [...drafts].filter(([, value]) => !(value instanceof Map)) })); } catch { if ([...drafts.values()].some((value) => value)) return; }
+  location.reload();
+}
 const opened = new Set();
 let ticks = 0;
 let busy = false;
@@ -176,7 +193,7 @@ async function refresh() {
   if (busy) return;
   busy = true;
   try {
-    if (ticks % 3 === 0 || !data.projects.length || !route.project) Object.assign(data, await call('/api/projects'));
+    if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await call('/api/projects')); renew(); }
     ticks += 1;
     if (!data.projects.some((p) => p.id === route.project)) route.project = '';
     const asked = { ...route };
@@ -218,6 +235,7 @@ function drawTrouble(error) {
   const lost = error.message === 'missing_token' || error.message === 'forbidden';
   const view = document.getElementById('view');
   if (!lost && error.message !== 'gone') { toast(error.message, true); return; }
+  if (!lost && !page.version) page.kept = true;
   shown = '';
   paint(view, [error.message], () => h('section', { class: 'card' }, h('div', { class: 'stack' }, mascot('antigravity', { state: 'resting' }), h('h1', {}, lost ? 'This browser isn’t connected yet' : 'The panel is closed'),
     h('p', { class: 'soft' }, lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working. Run `overseer panel` in a terminal to open it again.'))));
@@ -227,10 +245,10 @@ function drawTrouble(error) {
 // --- The rail
 function drawRail() {
   const overview = data.overview;
-  const agents = (overview?.agents || []).map((a) => [a.name, a.state, a.role, a.next, overview.live.phase === 'verify' && overview.turns[0]?.provider === a.name]);
+  const agents = (overview?.agents || []).map((a) => [a.name, a.state, a.role, a.next, overview.live.phase === 'verify' && overview.turns[0]?.provider === a.name, Boolean(a.login)]);
   paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, overview?.decisions.filter((d) => !d.answer).length, alerts.on], () => {
     const waiting = overview?.decisions.filter((d) => !d.answer).length || 0;
-    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: () => 'Not available', left_out: () => 'Left out', gone: () => 'Rest in peace', ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
+    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => 'Rest in peace', ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
     return [
       h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, face(''), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small clip' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
@@ -365,6 +383,8 @@ function drawOverview(o) {
     if (!o.running) return starter(o);
     if (live.phase === 'waiting') {
       const broke = live.detail === 'nobody has quota to work now';
+      const locked = / a new login, and nobody else can work now$/.test(live.detail || '') && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
+      if (locked) return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, locked.length ? `Waiting for you: ${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.'), h('p', { class: 'soft' }, `Nobody else can work now. The command is next to ${locked.length === 1 ? 'the agent' : 'each agent'}. Without you, it tries again at ${clock(live.until)}.`))];
       const asks = waitingFor(o);
       return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? 'Everyone is dead. Insert a coin to bring one back.' : broke ? 'Everyone is out of quota.' : asks ? `Waiting for you: ${plural(asks, 'decision is', 'decisions are')} open.` : 'Two rounds without a commit, so Overseer is taking a break.'),
         h('p', { class: 'soft' }, broke ? `Next try at ${clock(live.until)}. There is nothing you need to do.` : asks ? `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.` : `Next try at ${clock(live.until)}, or sooner if you send a message.`))];
@@ -428,6 +448,9 @@ const PLAIN = [
   [/^no `OVERSEER_NEXT/, () => 'The run ended: the agent didn’t say what comes next', 'i-stop'],
   [/^reached max steps/, () => 'All requested steps are done', 'i-ok'],
   [/^nobody has quota to work now: the next try is at ([\d:]+)/, (m) => `Everyone is out of quota. Next try at ${m[1]}`, 'i-clock'],
+  [/^(.+) needs? a new login, and nobody else can work now: the next try is at ([\d:]+)/, (m) => `Waiting for you to log in to ${listed(m[1].split(' and ').map(nameOf))}. Next try at ${m[2]}`, 'i-pause'],
+  [/^(\S+) hit (\w+); failing over to next provider/, (m) => (m[2] === 'AUTH_ERROR' ? `${nameOf(m[1])} is logged out` : m[2] === 'PLAN_ENDED' ? `The plan of ${nameOf(m[1])} ended` : `${nameOf(m[1])} hit its limit`), 'i-warn'],
+  [/^handover (\S+) → (\S+)/, (m) => `${nameOf(m[2])} takes over from ${nameOf(m[1])}`, 'i-agent'],
   [/^two rounds in a row brought no commit: the next try is at ([\d:]+)/, (m) => `Two rounds without a commit. Next try at ${m[1]}`, 'i-clock'],
   [/^the loop goes on: another round/, () => 'A new round started', 'i-again'],
   [/^this round found nothing left to do/, () => 'Nothing left to do, so the run ended', 'i-ok'],
@@ -550,13 +573,13 @@ function drawStage(o) {
   const crew = stage.querySelector('.crew');
   if (crew.children.length !== agents.length) {
     crew.style.setProperty('--n', String(agents.length || 1));
-    crew.replaceChildren(...agents.map(() => h('a', { class: 'member' }, h('div', { class: 'spot' }), h('div', { class: 'plate' }))));
+    crew.replaceChildren(...agents.map(() => h('div', { class: 'member' }, h('div', { class: 'spot' }), h('div', { class: 'plate' }))));
   }
   agents.forEach((a, i) => {
     const member = crew.children[i];
     const wears = a.state === 'working' ? a.role : a.state === 'ready' && a.next && o.running ? a.next : '';
     member.className = `member ${ownOf(a.name)} ${a.state}`;
-    member.href = link(o.id, a.name);
+    member.onclick = (event) => { if (!event.target.closest('a, button, code')) location.href = link(o.id, a.name); };
     const sign = a.state === 'working' ? (o.now?.now?.label || DOING[a.role]) : '';
     paint(member.children[0], [a.name, a.state, wears], () => [h('span', { class: 'sign', hidden: true }), mascot(a.name, { role: wears, state: a.state }), a.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
     const board = member.children[0].querySelector('.sign');
@@ -599,12 +622,18 @@ function revive(o, a) {
 const epitaph = (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}`;
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
 function plate(o, a) {
-  if (a.state === 'gone') return [h('h2', {}, nameOf(a.name), h('span', { class: 'state gone' }, 'R.I.P.')), h('p', { class: 'role small' }, epitaph(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
-  const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: 'Away', left_out: 'Left out' };
+  const name = h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name));
+  if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, 'R.I.P.')), h('p', { class: 'role small' }, epitaph(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
+  const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
     : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
-      : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
-  return [h('h2', {}, nameOf(a.name), h('span', { class: `state ${a.state}` }, states[a.state])), h('p', { class: 'role small clip', title: says }, says), gauges(a.quota, o.limits)];
+      : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
+  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), h('p', { class: 'role small clip', title: says }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits)];
+}
+// Only the user can log in, on the computer where the agents run
+function loginOf(o, a) {
+  return h('div', { class: 'login' }, h('p', { class: 'small' }, a.login.command ? 'Its login ran out. On the computer it runs on, type:' : 'Its login ran out. Log in again with its own CLI, on the computer it runs on.'), a.login.command ? h('code', {}, a.login.command) : '',
+    h('button', { class: 'btn', title: 'Overseer gives it work again', 'data-k': `${a.name}-login`, onclick: () => act(() => call('/api/login', { project: o.id, agent: a.name }), `${nameOf(a.name)} gets work again`) }, 'I logged in'));
 }
 function gauges(quota, limits) {
   const rows = [['five_hour', limits.five_hour, 'The 5-hour window'], ['weekly', limits.weekly, 'The week']].filter(([key]) => quota[key]);
@@ -678,8 +707,8 @@ function drawAgent(o) {
   const [stage, words] = parts.hero.children;
   stage.classList.toggle('on', agent.state === 'working');
   paint(stage.lastChild, [agent.name, agent.state, wears], () => [mascot(agent.name, { role: wears, state: agent.state }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
-  paint(words, [agent.state, agent.plan, agent.detail, agent.quota, d.story, turn?.ended, turn?.began, o.limits], () => {
-    const states = { working: 'Working', ready: 'Ready', resting: `Resting${agent.quota.back_at ? ` until ${clock(agent.quota.back_at)}` : ''}`, away: 'Away', left_out: 'Left out' };
+  paint(words, [agent.state, agent.plan, agent.login, agent.detail, agent.quota, d.story, turn?.ended, turn?.began, o.limits], () => {
+    const states = { working: 'Working', ready: 'Ready', resting: `Resting${agent.quota.back_at ? ` until ${clock(agent.quota.back_at)}` : ''}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
     if (agent.state === 'gone') {
       return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, 'R.I.P.')), h('div', { class: 'story' }, h('p', { class: 'lead' }, epitaph(agent.name)), h('p', {}, obituary(agent)),
         h('p', {}, `It gets no turns, reviews or messages, in any project that uses the account in ${agent.account}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];
@@ -687,7 +716,7 @@ function drawAgent(o) {
     return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
       turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
       turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '10px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '10px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
-      h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
+      agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
   });
   parts.say.hidden = agent.state === 'gone';
   if (agent.state !== 'gone') drawSay(o, agent);
@@ -1009,7 +1038,7 @@ function alertsOffer() {
 function showAlerts() {
   const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
   const blocked = alerts.able && Notification.permission === 'denied';
-  openSheet('Alerts on this device', h('div', { class: 'stack' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
+  openSheet('Alerts on this device', h('div', { class: 'stack' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
     !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
       : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
         : alerts.on ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => change(async () => tellPanel('test', await subscription()), 'Sent. It shows up in a few seconds.') }, icon('i-bell'), 'Send a test'), h('button', { class: 'btn bare', onclick: () => change(turnOff, 'Alerts are off on this device') }, 'Turn off'))

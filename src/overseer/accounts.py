@@ -1,5 +1,5 @@
-"""What is known of an account: that its plan ended (the user stopped paying, or the agent's own CLI says so), and how much
-of it was used, when the CLI tells that while it works.
+"""What is known of an account: that its plan ended (the user stopped paying, or the agent's own CLI says so), that its login
+ran out, and how much of it was used, when the CLI tells that while it works.
 
 A plan belongs to an account and not to a repository, so what is kept here holds in every repository that uses the
 account. Such an agent gets no turn, no review and no message until its plan is back.
@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import os
 import pathlib
+import shlex
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -23,6 +24,8 @@ from .state import atomic_write_json, finite_number, private_dir
 ACCOUNTS_NAME = "accounts.json"
 # What a CLI says may be a payment that is late by a day: then it is asked again. What the user says holds.
 RETRY_SECONDS = 6 * 3600.0
+# How each CLI logs in, and what says where it keeps the login.
+_LOGINS = {"claude": ("claude", "auth login", "CLAUDE_CONFIG_DIR", ".claude"), "codex": ("codex", "login", "CODEX_HOME", ".codex"), "antigravity": ("agy", "login", "HOME", "")}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -73,7 +76,8 @@ def _save(plans: List[EndedPlan]) -> None:
     if base is None:
         raise OSError("there is no home directory to keep this in")
     private_dir(base)
-    atomic_write_json(base / ACCOUNTS_NAME, {"ended": [{"provider": p.provider, "account": p.account, "since": p.since, "by": "user" if p.by_user else "cli"} for p in plans]})
+    kept = read_json(base / ACCOUNTS_NAME)
+    atomic_write_json(base / ACCOUNTS_NAME, {**(kept if isinstance(kept, dict) else {}), "ended": [{"provider": p.provider, "account": p.account, "since": p.since, "by": "user" if p.by_user else "cli"} for p in plans]})
 
 
 def ended_plans(config: OverseerConfig, envs: Mapping[str, Mapping[str, str]], *, home_dir: Optional[pathlib.Path] = None, now: Optional[float] = None) -> Dict[str, EndedPlan]:
@@ -98,6 +102,49 @@ def renew_plan(provider: str, account: str) -> None:
     after = [p for p in before if (p.provider, p.account) != (provider, account)]
     if after != before:
         _save(after)
+
+
+def _lost() -> Dict[str, float]:
+    base = user_state_dir()
+    data = read_json(base / ACCOUNTS_NAME if base else None)
+    found = data.get("logged_out") if isinstance(data, dict) else None
+    since = {key: finite_number(at) for key, at in found.items()} if isinstance(found, dict) else {}
+    return {key: at for key, at in since.items() if at is not None}
+
+
+def login_answered(provider: str, account: str, ok: bool, *, now: Optional[float] = None) -> None:
+    """Keeps whether the CLI took its login in the last turn, in any repository. Only the user can log in again."""
+    lost, key, base = _lost(), f"{provider} {account}", user_state_dir()
+    if base is None or ok == (key not in lost):
+        return
+    after = {k: at for k, at in lost.items() if k != key} if ok else {**lost, key: time.time() if now is None else now}
+    kept = read_json(base / ACCOUNTS_NAME)
+    with contextlib.suppress(OSError):  # no reason to stop the others
+        private_dir(base)
+        atomic_write_json(base / ACCOUNTS_NAME, {**(kept if isinstance(kept, dict) else {}), "logged_out": after})
+
+
+def lost_logins(config: OverseerConfig, envs: Mapping[str, Mapping[str, str]], *, home_dir: Optional[pathlib.Path] = None) -> Dict[str, float]:
+    """The agents of this repository whose login ran out, by name, and since when."""
+    lost = _lost()
+    keys = {name: f"{name} {account_of(name, config, env, home_dir)}" for name, env in envs.items()} if lost else {}
+    return {name: lost[key] for name, key in keys.items() if key in lost}
+
+
+def login_command(provider: str, config: OverseerConfig, account: str, *, home_dir: Optional[pathlib.Path] = None) -> str:
+    """What the user types to log in again to this account, or "" for a CLI that Overseer does not know."""
+    if provider not in _LOGINS:
+        return ""
+    binary, words, variable, folder = _LOGINS[provider]
+    home = os.path.realpath(home_dir or pathlib.Path.home())
+    named = config.providers[provider].binary if provider in config.providers else ""
+    command = f"{shlex.quote(named or binary)} {words}"
+    place = os.path.realpath(account)
+    if place == os.path.realpath(os.path.join(home, folder)):
+        return command
+    inside = os.path.relpath(place, home)
+    short = f"~/{inside}" if not inside.startswith("..") and shlex.quote(inside) == inside else shlex.quote(account)
+    return f"{variable}={short} {command}"
 
 
 def _usage_path(account: str) -> Optional[pathlib.Path]:

@@ -2,6 +2,21 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+### Added
+
+- An agent whose login ran out shows as logged out, with the command that logs in to the right account and a button for when you did. You get an alert, too.
+- A panel that stays open, such as the app on a phone, takes a new version of Overseer by itself. It keeps what you typed, and waits while a window is open, something plays, or you type.
+
+### Changed
+
+- The time when a quota runs out stays on the page between turns, also when the last reading is old. The page still says that it may be out of date.
+
+### Fixed
+
+- When nobody could work because of a login, a nonstop run said that everyone was out of quota and that there was nothing to do. It says who has to log in, and "Retry now" tries at once, also in the first minute.
+
 ## [0.9.0] - 2026-12-25
 
 A nonstop run works past the decisions that wait for you, and the panel tells when a quota runs out.

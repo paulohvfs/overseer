@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import __version__, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
-from .accounts import account_of, end_plan, ended_plans, renew_plan
+from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, watch
 from .config import ConfigError, OverseerConfig, load_config
@@ -337,8 +337,15 @@ class Project:
         return {
             "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
             "decisions": {f"{item.get('id')}/{_question_digest(item)}": str(item.get("title") or item.get("titulo") or item.get("id") or "") for item in store.open_and_answered()[0]},
+            "logins": self._lost_logins(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
         }
+
+    def _lost_logins(self) -> Dict[str, float]:
+        """The agents that work here and whose login ran out. Whom the user left out needs none."""
+        usage, team = self._usage.get(), load_team(self.root)
+        lost = lost_logins(self.config(), usage["env"]) if usage else {}
+        return {name: at for name, at in lost.items() if len(team.spared.get(name, ())) < len(JOBS)}
 
     def _step(self, live: Dict[str, Any], turns: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """What the agent that works does now."""
@@ -565,6 +572,7 @@ class Project:
         usage = self._usage.get()
         quotas: Dict[str, ProviderQuota] = dict(usage["quotas"]) if usage else {}
         gone = ended_plans(config, usage["env"], now=now) if usage else {}
+        lost = self._lost_logins()
         for name, plan in gone.items():  # maybe since the last reading, in another project with the same account
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
         working = live.get("provider") if live["phase"] == "turn" else ""
@@ -585,9 +593,10 @@ class Project:
         for name, quota in quotas.items():
             account = account_of(name, config, usage["env"].get(name, {}))
             last = next((t for t in turns if t["provider"] == name), None)
-            state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
+            state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "away" if name in lost else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
             agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, account), "last": last,
-                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account)})
+                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account),
+                           "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None})
         step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
         changes = self._changes.get() or {"paths": {}, "branch": ""}
@@ -619,7 +628,7 @@ class Project:
             window = getattr(quota, name)
             if window is not None:
                 told[name] = {"used": window.used_pct, "resets_at": window.resets_at, "label": window_tag(window, label), "pace": None}
-                found = None if quota.stale else pace(account, name, window.used_pct, window.resets_at, (window.window_minutes or minutes) * 60.0, limit, now=now)
+                found = pace(account, name, window.used_pct, window.resets_at, (window.window_minutes or minutes) * 60.0, limit, now=now)
                 if found:
                     told[name]["pace"] = {"per_hour": found.per_hour, "limit_at": found.limit_at}
         told["back_at"] = None if quota.eligible else quota.back_at(now)
@@ -727,6 +736,16 @@ class Project:
                 send_request(self.root, "resume")
         else:
             end_plan(provider, account, by_user=True)
+        self._usage.renew()
+
+    def logged_in(self, provider: str) -> None:
+        """The user says so. If it is not so, the next turn finds out."""
+        usage = self._usage.get()
+        if not usage or provider not in usage["quotas"]:
+            raise Refused(f"unknown agent: {provider}")
+        login_answered(provider, account_of(provider, self.config(), usage["env"].get(provider, {})), True)
+        if self.live().get("phase") == "waiting":
+            send_request(self.root, "resume")
         self._usage.renew()
 
     def choose_team(self, review: Any, jobs: Any, reset: bool) -> None:
@@ -1001,6 +1020,8 @@ class Panel:
             if not isinstance(body.get("paid"), bool):
                 raise Refused("`paid` is true or false")
             return project.pay(told("agent"), body["paid"])
+        if path == "/api/login":
+            return project.logged_in(told("agent"))
         if path == "/api/tune":
             return project.tune(told("agent"), told("role"), *(body[k] if isinstance(body.get(k), str) else None for k in ("model", "effort")))
         raise Refused("not found", 404)

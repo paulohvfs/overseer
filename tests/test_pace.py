@@ -136,6 +136,12 @@ class TestInThePanel(PanelCase):
         self.assertAlmostEqual(claude["five_hour"]["pace"]["limit_at"], now + HOUR, delta=60)
         self.assertEqual((round(claude["weekly"]["pace"]["per_hour"], 2), claude["weekly"]["pace"]["limit_at"]), (0.14, None))
         self.assertTrue(list((self.root / "state" / "overseer" / "usage").glob("*.pace.json")))
+        # Between two turns the last reading gets old. What it told still holds, and the page says that it is old.
+        (home / "usage.json").write_text(json.dumps({**usage, "updated_at": now - 1200}), encoding="utf-8")
+        self.open_panel(h.repo)
+        claude = next(a for a in self.get("overview")["agents"] if a["name"] == "claude")["quota"]
+        self.assertTrue(claude["stale"])
+        self.assertAlmostEqual(claude["five_hour"]["pace"]["limit_at"], now + HOUR, delta=60)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, TextIO, Tuple
 
 from . import __version__, pace
-from .accounts import account_of, end_plan, ended_plans, keep_usage, renew_plan
+from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server
 from .guide import DEFAULT_GOAL, find_guide, load_goal
@@ -1738,7 +1738,8 @@ class Overseer:
         for name in self.store.failed_logins(now):
             if name in quotas and quotas[name].status == "cooldown":
                 quotas[name].status = "login_failed"
-                quotas[name].reason = f"login failed, log in again with its own CLI (tried again after a minute, or at once with /switch {name})"
+                command = login_command(name, self.config, account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir), home_dir=self.home_dir)
+                quotas[name].reason = f"login failed, log in again with {f'`{command}`' if command else 'its own CLI'} (tried again after a minute, or at once with /switch {name})"
         for name, plan in ended.items():
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
         for name, quota in quotas.items():
@@ -2124,6 +2125,9 @@ class Overseer:
                 stopping = self._stop_requested
                 self._pause_requested = stopping
                 trying = self._try_now = self._waiting and not stopping
+            if trying:  # maybe because the user logged in again
+                for provider in self.store.failed_logins(self._now()):
+                    self.store.clear_failed_login(provider)
             self._wake.set()
             if stopping:
                 self._emit(format_notice("already stopping: /stop cannot be cancelled.", kind="warn", color=color))
@@ -2535,6 +2539,8 @@ class Overseer:
                 if result.status == "STEERED":
                     return interrupted(prov, f"{prov} was interrupted before it finished")
 
+                if result.status not in ("CRASH", "TIMEOUT", "PLAN_ENDED"):  # these say nothing of the login
+                    login_answered(prov, account_of(prov, self.config, pf.provider_env.get(prov, {}), self.home_dir), result.status != "AUTH_ERROR", now=self._now())
                 if result.status in ("RATE_LIMIT", "AUTH_ERROR", "PLAN_ENDED"):
                     login = result.status != "RATE_LIMIT"
                     if result.status == "PLAN_ENDED":
@@ -2916,7 +2922,9 @@ class Overseer:
             if not self._somebody_can_build():
                 fruitless = 0
                 while on_time and not self._somebody_can_build():
-                    on_time = self._wait_for_next_round(QUOTA_LOOK_SECONDS, "nobody has quota to work now", for_prompts=False)
+                    locked = sorted(self.store.failed_logins(self._now()))
+                    why = f"{' and '.join(locked)} need{'s' if len(locked) == 1 else ''} a new login, and nobody else can work now" if locked else "nobody has quota to work now"
+                    on_time = self._wait_for_next_round(QUOTA_LOOK_SECONDS, why, for_prompts=False)
             elif fruitless >= 2:
                 on_time = self._wait_for_next_round(FRUITLESS_REST_SECONDS, "two rounds in a row brought no commit", for_prompts=True)
             if not on_time or not self._goes_on():
