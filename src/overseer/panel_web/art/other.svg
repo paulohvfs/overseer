@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -16 284 256" role="img" aria-label="Another agent, a slime">
+  <g class="m-all">
+    <g class="m-head">
+      <path d="M50 214C36 158 82 118 108 78Q120 58 132 78C158 118 204 158 190 214Q184 226 120 226Q56 226 50 214Z" fill="#ab87ee"/>
+      <path d="M72 184C70 158 86 138 102 120" fill="none" stroke="#d9c8fb" stroke-width="8" stroke-linecap="round" opacity=".8"/>
+      <circle cx="166" cy="176" r="6" fill="#c7b0f6"/><circle cx="174" cy="196" r="4" fill="#c7b0f6"/>
+      <g class="m-eyes"><ellipse cx="98" cy="164" rx="8.500" ry="10.500" fill="#2a1a4a"/><ellipse cx="142" cy="164" rx="8.500" ry="10.500" fill="#2a1a4a"/><circle cx="101" cy="160" r="3.200" fill="#fff"/><circle cx="145" cy="160" r="3.200" fill="#fff"/></g>
+      <g class="m-lids" fill="none" stroke="#2a1a4a" stroke-width="4" stroke-linecap="round"><path d="M88 165Q98 173 108 165"/><path d="M132 165Q142 173 152 165"/></g>
+      <path class="m-mouth" d="M109 179Q120 190 131 179" fill="none" stroke="#2a1a4a" stroke-width="3.500" stroke-linecap="round"/>
+      <g class="m-dead"><path d="M90 156L106 172M106 156L90 172M134 156L150 172M150 156L134 172" fill="none" stroke="#2a1a4a" stroke-width="5.500" stroke-linecap="round"/><path d="M118 184V193Q125 203 132 193V184Z" fill="#ff8fa3"/></g>
+      <ellipse cx="80" cy="180" rx="9" ry="5" fill="#ff9fc4" opacity=".6"/><ellipse cx="160" cy="180" rx="9" ry="5" fill="#ff9fc4" opacity=".6"/>
+      <g data-slot="hat" transform="translate(120 100) scale(.820)"/><g data-slot="ears" transform="translate(120 118) scale(1.080)"/>
+    </g>
+    <g class="m-arm"><g data-slot="tool" transform="translate(206 182) rotate(16)"/><circle cx="204" cy="186" r="10" fill="#c7b0f6"/></g>
+  </g>
+</svg>

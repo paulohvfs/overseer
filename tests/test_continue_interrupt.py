@@ -32,7 +32,7 @@ class TestInterruptedContinue(unittest.TestCase):
         """Runs `overseer continue` with prompts typed during the loop: (what the REPL finds queued, stdout)."""
         found: List[str] = []
 
-        def loop(ov: Overseer, _goal: str, *, max_steps: int = 10) -> List[TurnOutcome]:
+        def loop(ov: Overseer, _goal: str, *, max_steps: int = 10, always: bool = False) -> List[TurnOutcome]:
             for prompt in queued:
                 ov.enqueue_prompt(prompt)
             if interrupt:

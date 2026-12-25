@@ -4,7 +4,17 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from typing import Dict, Tuple
+from typing import Dict, Mapping, Tuple
+
+
+# From the least to the most. Not every model of every CLI has all of them.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def split_agy_model(model: str) -> Tuple[str, str]:
+    """Antigravity has the effort at the end of the name of the model: `gemini-4-neon-high`."""
+    family, _, effort = model.rpartition("-")
+    return (family, effort) if family and effort in EFFORTS else (model, "")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -19,12 +29,34 @@ class SpecialistProfile:
     requires_vision: bool = False
     requires_cross_review: bool = False
     write_access: bool = True
+    codex_model: str = ""  # what the configuration of codex says
+
+    def model_and_effort(self, provider: str) -> Tuple[str, str]:
+        if provider == "claude":
+            return self.claude_model, self.claude_effort
+        if provider == "codex":
+            return self.codex_model, self.codex_effort
+        if provider == "antigravity":
+            return split_agy_model(self.agy_model)
+        return "", ""
+
+    def tuned_for(self, provider: str, choice: Mapping[str, str]) -> "SpecialistProfile":
+        """This role with the model and the effort that the user chose for this provider. What is not chosen stays."""
+        model, effort = self.model_and_effort(provider)
+        model, effort = choice.get("model") or model, choice.get("effort") or effort
+        if provider == "claude":
+            return dataclasses.replace(self, claude_model=model, claude_effort=effort)
+        if provider == "codex":
+            return dataclasses.replace(self, codex_model=model, codex_effort=effort)
+        if provider == "antigravity":
+            return dataclasses.replace(self, agy_model=f"{model}-{effort}" if effort else model)
+        return self
 
     def describe_for(self, provider: str) -> str:
         if provider == "claude":
             return f"{self.claude_model}/{self.claude_effort}"
         if provider == "codex":
-            return f"effort={self.codex_effort}"
+            return f"{self.codex_model}/{self.codex_effort}" if self.codex_model else f"effort={self.codex_effort}"
         if provider == "antigravity":
             return self.agy_model
         return self.role

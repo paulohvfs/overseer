@@ -2,6 +2,35 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+A panel in the browser: see what each agent does, talk to it, and choose its model and effort.
+
+### Added
+
+- `overseer panel` opens a local page with every repository where Overseer ran. The overview has the quotas, the agent that works and its role, the current command, the last turns, new assets, and the pending decisions. Each agent has a page with a summary in plain words, its commands, assets, answers, skills and instructions.
+- The panel lists your projects and opens each in its own tab, starts the loop in any of them, and follows several at once. Its address stays the same, and `--also-at` accepts the name of a private network, for a phone.
+- The panel can be installed as an app, with its own icon and window, on a computer and on Android.
+- In the panel you can pause and stop the loop, answer decisions, interrupt an agent, leave a message for the agent and role that you choose, and start a single turn when nothing runs.
+- The Team card chooses which agents build and which review in a repository, down to one agent for everything, and turns cross-review on or off, also while the loop runs. It goes before `cross_review` in `overseer.json`, and `--no-review` goes before it. The terminal says so when a choice holds.
+- An agent whose plan ended is out until it is back, in every repository with the same account: you say so in the panel, or its own CLI does. It gets no turns, reviews, messages or settings, and the panel shows its grave.
+- `overseer continue --always`, the "Run nonstop" switch of the panel, and `/always` keep the loop going: it waits when nobody has quota, begins again after a pause, and ends when nothing is left to do or you stop it.
+- Model and effort can be set per agent and role in the panel. The choice applies from the next turn. The `OVERSEER_*_MODEL` and `OVERSEER_*_EFFORT` variables still win.
+
+### Changed
+
+- The log of a turn of Claude Code in `.overseer/runs` now has each command in full, its time, and whether it worked.
+- A Mac no longer goes to sleep while the loop runs. Its screen still may.
+- Overseer keeps `.overseer/live.json` while it runs, and the choices you make in the panel in `~/.local/state/overseer`.
+
+### Fixed
+
+- When nobody has quota, the time of the next reset waits for every limit of an agent. After a rate limit it could name the end of the pause, with the 5h window still full.
+
+### Known limits
+
+- An Overseer of an older version that is still running can be watched in the panel, but takes no messages, pauses or choices from it.
+
 ## [0.6.0] - 2026-12-25
 
 The loop goes on with whatever providers are left, down to one, and has no step limit.

@@ -32,6 +32,7 @@ STATE_FILES = (
     "agy_usage_cache.tmp",
     "answers.json",
     "answers.lock",
+    "live.json",
     "lock.json",
     "overseer-answers.json",
     "runs",

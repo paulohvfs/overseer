@@ -1,0 +1,96 @@
+"""The accounts whose plan ended: the user stopped paying, or the agent's own CLI says so.
+
+A plan belongs to an account and not to a repository, so what is kept here holds in every repository that uses the
+account. Such an agent gets no turn, no review and no message until its plan is back.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pathlib
+import time
+from typing import Dict, List, Mapping, Optional
+
+from .config import OverseerConfig
+from .live import read_json, user_state_dir
+from .state import atomic_write_json, private_dir
+
+ACCOUNTS_NAME = "accounts.json"
+# What a CLI says may be a payment that is late by a day: then it is asked again. What the user says holds.
+RETRY_SECONDS = 6 * 3600.0
+
+
+@dataclasses.dataclass(frozen=True)
+class EndedPlan:
+    provider: str
+    account: str
+    since: float
+    by_user: bool
+
+    def holds(self, now: float) -> bool:
+        return self.by_user or 0 <= now - self.since < RETRY_SECONDS
+
+    @property
+    def again(self) -> Optional[float]:
+        """When the CLI is asked again, if nobody says anything before."""
+        return None if self.by_user else self.since + RETRY_SECONDS
+
+    @property
+    def reason(self) -> str:
+        if self.again is None:
+            return "you retired it in the panel"
+        return f"its own CLI says that the plan ended (tried again at {time.strftime('%H:%M', time.localtime(self.again))}, or at once with /switch {self.provider})"
+
+
+def account_of(provider: str, config: OverseerConfig, env: Mapping[str, str], home_dir: Optional[pathlib.Path] = None) -> str:
+    """Where the CLI keeps the login: two repositories with the same one use the same plan."""
+    if provider == "claude":
+        return str(config.claude_config_dir(home_dir=home_dir, env=dict(env)))
+    if provider == "codex":
+        return str(config.codex_home_dir(home_dir=home_dir, env=dict(env)))
+    return os.path.realpath(env.get("HOME") or str(home_dir or pathlib.Path.home()))
+
+
+def _load() -> List[EndedPlan]:
+    base = user_state_dir()
+    data = read_json(base / ACCOUNTS_NAME if base else None)
+    found = data.get("ended") if isinstance(data, dict) else None
+    plans = []
+    for item in found if isinstance(found, list) else ():
+        if isinstance(item, dict) and isinstance(item.get("provider"), str) and isinstance(item.get("account"), str):
+            since = item.get("since")
+            plans.append(EndedPlan(item["provider"], item["account"], float(since) if isinstance(since, (int, float)) else 0.0, item.get("by") != "cli"))
+    return plans
+
+
+def _save(plans: List[EndedPlan]) -> None:
+    base = user_state_dir()
+    if base is None:
+        raise OSError("there is no home directory to keep this in")
+    private_dir(base)
+    atomic_write_json(base / ACCOUNTS_NAME, {"ended": [{"provider": p.provider, "account": p.account, "since": p.since, "by": "user" if p.by_user else "cli"} for p in plans]})
+
+
+def ended_plans(config: OverseerConfig, envs: Mapping[str, Mapping[str, str]], *, home_dir: Optional[pathlib.Path] = None, now: Optional[float] = None) -> Dict[str, EndedPlan]:
+    """The agents of this repository that nobody pays for, by name."""
+    ts = time.time() if now is None else now
+    ended = {(p.provider, p.account): p for p in _load() if p.holds(ts)}
+    if not ended:
+        return {}
+    keys = {name: (name, account_of(name, config, env, home_dir)) for name, env in envs.items()}
+    return {name: ended[key] for name, key in keys.items() if key in ended}
+
+
+def end_plan(provider: str, account: str, *, by_user: bool, now: Optional[float] = None) -> None:
+    before = _load()
+    if not by_user and any(p.by_user and (p.provider, p.account) == (provider, account) for p in before):
+        return
+    _save([*(p for p in before if (p.provider, p.account) != (provider, account)), EndedPlan(provider, account, time.time() if now is None else now, by_user)])
+
+
+def renew_plan(provider: str, account: str) -> None:
+    before = _load()
+    after = [p for p in before if (p.provider, p.account) != (provider, account)]
+    if after != before:
+        _save(after)

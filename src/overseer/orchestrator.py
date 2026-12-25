@@ -23,9 +23,12 @@ import time
 import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, TextIO, Tuple
 
+from . import __version__
+from .accounts import account_of, end_plan, ended_plans, renew_plan
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server
-from .preflight import PreflightReport, email_of, forbidden_marker, identity_problem, run_preflight
+from .live import LiveStatus, QueuedPrompt, load_tuning, take_requests
+from .preflight import PreflightReport, build_provider_env, email_of, forbidden_marker, identity_problem, run_preflight
 from .providers import (
     ADAPTER_REGISTRY,
     SIGNAL_COLON,
@@ -45,10 +48,12 @@ from .quotas import ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, select_provider
 from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
-from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_text, commits_made_in, git_dir, make_state_dir, other_worktrees, process_start
+from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, git_dir, make_state_dir, other_worktrees, process_start
+from .team import Team, load_team
 from .ui import (
     LiveTerminalInput,
     LogActivityWatcher,
+    Notice,
     ThinkingSpinner,
     clear_screen,
     format_colored_quota_row,
@@ -94,6 +99,12 @@ TASK_RE = re.compile(
 )
 # A login is solved outside Overseer in a moment. Until then, each try costs a turn that fails at once.
 LOGIN_COOLDOWN_SECONDS = 60
+PANEL_POLL_SECONDS = 0.5
+# `always`: how long until it looks for quota again, how long it rests when rounds bring nothing, and how often it looks
+# for an answer to a decision while it rests.
+QUOTA_LOOK_SECONDS = 600.0
+FRUITLESS_REST_SECONDS = 1800.0
+WAIT_TICK_SECONDS = 5.0
 MAX_STEER_RESTARTS = 20  # of one turn; a person steers a few times, so this only ends a runaway caller
 MARKED_FILES = 2000  # of one commit, in the saved record: it is read and written all the time
 EMPTY_TREES = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
@@ -101,6 +112,25 @@ MIXED = "mixed:"  # before the signature of a file that has edits of the user in
 UNTRACKED = "untracked:"  # before that of one that is as it was, but no longer in the index
 EMPTY_BLOBS = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
 History = Dict[str, List[str]]  # commit id -> its parents
+
+
+@contextlib.contextmanager
+def stay_awake() -> Iterator[None]:
+    """A Mac that nobody touches goes to sleep, and the agents with it. While the loop runs only the screen may. `-w` ends
+    it with Overseer, also when Overseer is killed."""
+    process = None
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError):
+            process = subprocess.Popen(
+                ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+    try:
+        yield
+    finally:
+        if process is not None:
+            process.terminate()
+            process.wait()
 
 
 def _content_of(signature: str) -> str:
@@ -171,8 +201,9 @@ COMMANDS: Dict[str, Command] = {
         Command("/continue [goal]", "start continuous autonomous loop", "prompt"),
         Command("/steer <instruction>", "redirect the active turn now (short form: !<instruction>)", "run"),
         Command("/pause", "pause after the current step", "run"),
-        Command("/resume", "cancel /pause", "run"),
+        Command("/resume", "cancel /pause, or end the wait of /always now", "run"),
         Command("/stop", "stop the active turn and the loop now", "run"),
+        Command("/always [on|off]", "keep the loop going: wait for quota, and begin again after a pause", "run"),
         Command("/queue [clear]", "show or drop the prompts waiting for the next step", "both"),
         Command("/quotas", "show 5h + weekly quotas and routing", "both"),
         Command("/roles", "list specialist profiles", "prompt"),
@@ -326,6 +357,10 @@ class Overseer:
         self._turn_active = False
         self._pause_requested = False
         self._stop_requested = False
+        self._always: Optional[bool] = None  # whether the loop goes on after a round; None outside a loop
+        self._waiting = False  # between two rounds
+        self._try_now = False
+        self._wake = threading.Event()  # something changed for a loop that waits
         # True when the last autonomous loop ended on a failed verify/review gate.
         self.loop_failed = False
         # Uncommitted paths with work of the user when the loop started; None outside a loop.
@@ -343,6 +378,10 @@ class Overseer:
         self._live_input: Optional[LiveTerminalInput] = None
         self._live_status = "idle"
         self._quota_reader: Optional[threading.Thread] = None
+        self.live = LiveStatus(self.store.root, __version__)
+        self._panel_depth = 0
+        self.no_review = False  # the command line said so, for this run
+        self._told_team = ""
 
     def _git(self, *args: str, timeout: Optional[float] = None) -> Tuple[int, str, str]:
         proc = self._git_bytes(*args, timeout=timeout)
@@ -803,7 +842,7 @@ class Overseer:
         if not self.left_uncommitted or not self.config.auto_commit:
             return
         steps = ["commits", "runs the verify command", "has another provider review the commit", "pushes it"]
-        wanted = (True, self.config.run_verify and self.config.verify_command.strip(), self.config.cross_review, self.config.auto_push)
+        wanted = (True, self.config.run_verify and self.config.verify_command.strip(), self.reviews_are_on(), self.config.auto_push)
         steps = [step for step, on in zip(steps, wanted) if on]
         then = " and ".join(filter(None, (", ".join(steps[:-1]), steps[-1])))
         self._emit(format_notice(f"not committed: {_name_paths(self.left_uncommitted)}. A prompt is one turn, with nothing after it. `{command} <goal>` goes on from here and then {then}.", kind="info", color=color))
@@ -1672,9 +1711,10 @@ class Overseer:
         report = pf or self.preflight()
         now = self._now()
         self.store.clear_expired_cooldowns(now)
+        ended = ended_plans(self.config, report.provider_env, home_dir=self.home_dir, now=now)
         pf_status = {
             p: (
-                report.provider_ok(p),
+                report.provider_ok(p) and p not in ended,
                 next((c.detail for c in report.checks if c.name == f"provider_{p}"), ""),
             )
             for p in report.provider_env
@@ -1694,19 +1734,39 @@ class Overseer:
             if name in quotas and quotas[name].status == "cooldown":
                 quotas[name].status = "login_failed"
                 quotas[name].reason = f"login failed, log in again with its own CLI (tried again after a minute, or at once with /switch {name})"
+        for name, plan in ended.items():
+            quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
         return quotas
 
     def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
         """Who implements and who reviews if a turn starts now, the user's pin included."""
         pinned = str(self.session.load().get("pinned_provider") or "")
-        if pinned in quotas and quotas[pinned].eligible:
+        team = load_team(self.repo_root)
+        builders, reviewers = team.quotas_for("implement", quotas), team.quotas_for("review", quotas)
+        if pinned in builders and builders[pinned].eligible:
             implement = RouteDecision(provider=pinned, reason=f"pinned by user ({pinned})")
         else:
-            implement = select_provider("implement", quotas, now=now)
-        review = select_provider("review", quotas, implementer_provider=implement.provider or "", now=now)
+            implement = select_provider("implement", builders, now=now)
+        review = select_provider("review", reviewers, implementer_provider=implement.provider or "", now=now)
         if implement.provider and not review.provider:
-            review = self._pick_author("review", quotas, [implement.provider], now=now)
+            review = self._pick_author("review", reviewers, [implement.provider], now=now)
         return implement, review
+
+    def reviews_are_on(self) -> bool:
+        """The command line goes before the panel, and the panel before overseer.json."""
+        chosen = load_team(self.repo_root).review
+        return not self.no_review and (self.config.cross_review if chosen is None else chosen)
+
+    def _tell_team(self, *, review: bool, color: bool) -> None:
+        """What the user chose in the panel holds for the terminal too, where nothing else shows it."""
+        team = load_team(self.repo_root)
+        verify = self.config.run_verify and bool(self.config.verify_command.strip())
+        names = [name for name, settings in self.config.providers.items() if settings.enabled]
+        words = team.in_words(names, review=review, verify=verify, push=self.config.auto_push) if team != Team() else ""
+        if words != self._told_team:
+            self._emit(format_notice(f"your choice in the panel: {words}" if words else "the choices in the panel are gone: overseer.json holds again.", kind="info", color=color))
+            self._told_team = words
+        self.live.tell(review=review, no_review=self.no_review)
 
     def _show_quotas(self, pf: Optional[PreflightReport] = None, *, color: bool) -> str:
         """Shows the usage and the route, and returns who implements."""
@@ -1734,6 +1794,8 @@ class Overseer:
         self._quota_reader.start()
 
     def _emit(self, msg: str) -> None:
+        if isinstance(msg, Notice):
+            self.live.note(msg.text, msg.kind)
         sp = self._active_spinner
         if sp is not None:
             sp.write_above(msg)
@@ -1767,23 +1829,110 @@ class Overseer:
         with self._live_lock:
             return len(self._steer_queue)
 
-    def enqueue_prompt(self, text: str) -> int:
+    def enqueue_prompt(self, text: str, *, to: str = "", role: str = "") -> int:
+        """`to` and `role` are the agent and the role that the user chose for it, in the panel."""
         cleaned = text.strip()
         if not cleaned:
             return self.queued_prompt_count()
         with self._live_lock:
-            self._steer_queue.append(cleaned)
-            return len(self._steer_queue)
+            self._steer_queue.append(QueuedPrompt.of(cleaned, to=to, role=role))
+            count = len(self._steer_queue)
+        self._wake.set()
+        self._tell_queue()
+        return count
 
     def drain_queued_prompts(self) -> List[str]:
         with self._live_lock:
             items = list(self._steer_queue)
             self._steer_queue.clear()
-            return items
+        self._tell_queue()
+        return items
+
+    def _take_queued_for_one(self) -> List[str]:
+        """The prompts for the next step: those at the front that are for the same agent and role."""
+        with self._live_lock:
+            taken: List[str] = []
+            while self._steer_queue and (not taken or self._meant_for(self._steer_queue[0]) == self._meant_for(taken[0])):
+                taken.append(self._steer_queue.popleft())
+        self._tell_queue()
+        return taken
 
     def _next_queued_prompt(self) -> str:
         with self._live_lock:
-            return self._steer_queue.popleft() if self._steer_queue else ""
+            prompt = self._steer_queue.popleft() if self._steer_queue else ""
+        self._tell_queue()
+        return prompt
+
+    @staticmethod
+    def _meant_for(prompt: str) -> Tuple[str, str]:
+        return (prompt.to, prompt.role) if isinstance(prompt, QueuedPrompt) else ("", "")
+
+    def _tell_queue(self) -> None:
+        with self._live_lock:
+            waiting = [{"text": item[:600], "to": self._meant_for(item)[0], "role": self._meant_for(item)[1]} for item in self._steer_queue]
+        self.live.tell(queue=waiting)
+
+    def _choice_of_user(self, prompt: str) -> Dict[str, str]:
+        """What `ask` needs to give a queued prompt to the agent, and in the role, that the user chose for it."""
+        to, role = self._meant_for(prompt)
+        choice = {"role": role} if role in SPECIALISTS else {}
+        if to:
+            quota = self.quotas().get(to)
+            if quota is not None and quota.eligible:
+                choice.update(forced_provider=to, forced_reason=f"the prompt is for {to}")
+            else:
+                why = plain_line(quota.reason) if quota is not None else "it is not one of the providers here"
+                self._emit(format_notice(f"the prompt was for {to}, which cannot take it now ({why}): another provider gets it.", kind="warn", color=supports_color(self.out)))
+        return choice
+
+    @contextlib.contextmanager
+    def _with_panel(self) -> Iterator[None]:
+        """While Overseer works, the panel sees what it does, and what the user asks there is carried out."""
+        self._panel_depth += 1
+        if self._panel_depth > 1:  # a turn of the loop
+            try:
+                yield
+            finally:
+                self._panel_depth -= 1
+            return
+        done = threading.Event()
+
+        def serve() -> None:
+            while not done.wait(PANEL_POLL_SECONDS):
+                requests: List[Dict[str, Any]] = []
+                with contextlib.suppress(OSError):
+                    requests = take_requests(self.repo_root)
+                for request in requests:
+                    with contextlib.suppress(Exception):  # the next request may be a /stop
+                        self._serve_panel(request)
+
+        self.live.start()
+        reader = threading.Thread(target=serve, name="overseer-panel-requests", daemon=True)
+        reader.start()
+        try:
+            yield
+        finally:
+            done.set()
+            reader.join(timeout=2.0)
+            self._panel_depth -= 1
+            self.live.end()
+
+    def _serve_panel(self, request: Dict[str, Any]) -> None:
+        """One request of the panel, in the way of the same command typed in the terminal."""
+        kind, text = request["kind"], " ".join(request["text"].split()) if request["kind"] == "steer" else request["text"].strip()
+        color = supports_color(self.out)
+        if kind in ("pause", "resume", "stop"):
+            self.handle_live_line(f"/{kind}")
+            self.live.tell(pausing=kind if kind != "resume" else "")
+        elif kind == "always":
+            self.handle_live_line(f"/always {text}")
+        elif kind == "steer" and text:
+            self.handle_live_line(f"/steer {text}")
+        elif kind == "prompt" and text:
+            to = f" for {request['to']}" if request["to"] else ""
+            position = self.enqueue_prompt(text, to=request["to"], role=request["role"])
+            self._emit(format_notice(f'queued{to} (#{position}), from the panel: "{plain_line(text)}"', kind="ok", color=color))
+            self._redraw_spinner()
 
     def _stop_is_requested(self) -> bool:
         with self._live_lock:
@@ -1857,6 +2006,13 @@ class Overseer:
             self.session.set_pinned_provider("")
             self._emit(format_notice("automatic quota routing re-enabled.", kind="ok", color=color))
         elif target in ADAPTER_REGISTRY:
+            env = build_provider_env(target, self.config, base_env=self.base_env, home_dir=self.home_dir)
+            plan = ended_plans(self.config, {target: env}, home_dir=self.home_dir, now=self._now()).get(target)
+            if plan and plan.by_user:
+                self._emit(format_notice(f"{target} gets no turn: {plan.reason}. Bring it back there first.", kind="warn", color=color))
+                return
+            if plan:
+                renew_plan(target, plan.account)
             self.session.set_pinned_provider(target)
             self._emit(format_notice(f"preferred provider pinned to '{target}'.", kind="ok", color=color))
             if self.store.clear_failed_login(target):
@@ -1952,13 +2108,18 @@ class Overseer:
         if name == "/pause":
             with self._live_lock:
                 self._pause_requested = True
+            self._wake.set()
             self._emit(format_notice("will pause after the current step finishes.", kind="warn", color=color))
         elif name == "/resume":
             with self._live_lock:
                 stopping = self._stop_requested
                 self._pause_requested = stopping
+                trying = self._try_now = self._waiting and not stopping
+            self._wake.set()
             if stopping:
                 self._emit(format_notice("already stopping: /stop cannot be cancelled.", kind="warn", color=color))
+            elif trying:
+                self._emit(format_notice("trying again now.", kind="ok", color=color))
             else:
                 self._emit(format_notice("pause cancelled; continuing.", kind="ok", color=color))
         elif name == "/stop":
@@ -1970,9 +2131,25 @@ class Overseer:
                 self._immediate_steer.clear()
                 self._steer_queue.clear()
                 self._cancel_event.set()
+            self._wake.set()
+            self._tell_queue()
             self._emit(format_notice("stopping active worker immediately...", kind="warn", color=color))
             if dropped:
                 self._emit(format_notice(f"{dropped} instruction(s) typed before /stop discarded.", kind="warn", color=color))
+        elif name == "/always":
+            if argument.lower() not in ("", "on", "off"):
+                self._usage("/always", color=color)
+                return
+            with self._live_lock:
+                in_loop = self._always is not None
+                if in_loop:
+                    self._always = argument.lower() != "off"
+            if not in_loop:
+                self._emit(format_notice("this is a single turn, not the loop: nothing goes on after it.", kind="warn", color=color))
+                return
+            self._wake.set()
+            self.live.tell(always=self._always)
+            self._emit(format_notice("the loop keeps going until the work is done or you stop it." if self._always else "the loop ends when this round does.", kind="ok", color=color))
         elif name == "/steer":
             if not argument:
                 self._usage("/steer", color=color)
@@ -2107,7 +2284,7 @@ class Overseer:
         )
         color = supports_color(self.out)
 
-        with self.store.acquire_lock():
+        with self.store.acquire_lock(), self._with_panel():
             self._warn_of_tracked_state(color=color)
             self._warn_of_missing_agent_files(pf, color=color)
             self._finish_open_turn(color=color)
@@ -2158,7 +2335,10 @@ class Overseer:
             while failovers < max_attempts:
                 if self._stop_is_requested():
                     return interrupted("", "stopped by user request")
-                quotas = self.quotas(pf)
+                quotas = load_team(self.repo_root).quotas_for(effective_role, self.quotas(pf))
+                if forced_provider in quotas and quotas[forced_provider].status == "unpaid" and forced_provider not in tried:
+                    tried.add(forced_provider)
+                    self._emit(format_notice(f"{forced_provider} cannot take this: {quotas[forced_provider].reason}.", kind="warn", color=color))
                 if forced_provider and forced_provider not in tried:
                     prov, reason = forced_provider, forced_reason or f"forced provider ({forced_provider})"
                 else:
@@ -2236,7 +2416,9 @@ class Overseer:
                 with contextlib.suppress(OSError):
                     log_path.unlink()
 
-                spec_tag = f"[{profile.role} · {profile.describe_for(prov)}]"
+                adapters[prov].tuning = load_tuning(self.repo_root).get(prov, {})
+                model_and_effort = adapters[prov].profile_for(profile.role).describe_for(prov)
+                spec_tag = f"[{profile.role} · {model_and_effort}]"
                 if autonomous_step is not None:
                     spin_msg = f"{spec_tag} step {autonomous_step} — thinking..."
                 elif profile.role == "chat":
@@ -2254,6 +2436,23 @@ class Overseer:
                     return interrupted(prov, "stopped by user request")
                 try:
                     self.store.set_open_turn(turn)
+                    self.live.tell(
+                        phase="turn",
+                        provider=prov,
+                        role=profile.role,
+                        detail=model_and_effort,
+                        gate=gate_turn,
+                        authors=authors,
+                        turn=turn_num,
+                        log=log_path.name,
+                        **({"step": autonomous_step} if autonomous_step is not None else {}),
+                        **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
+                    )
+                    with contextlib.suppress(OSError):  # only for the panel
+                        atomic_write_json(
+                            out_path.with_suffix(".turn.json"),
+                            {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "at": time.time()},
+                        )
                     with self._spinner(prov, spin_msg) as sp:
                         adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
                         with LogActivityWatcher(log_path, prov, sp, color=color):
@@ -2277,6 +2476,7 @@ class Overseer:
                 finally:
                     with signals_held():
                         steers = self._end_turn()
+                        self.live.tell(phase="between", provider=prov)
                         self._restore_own_files(decisions, color=color)
                         # Also on Ctrl-C: what an interrupted agent left on disk is still the agent's.
                         strayed = self._track_turn(turn)
@@ -2319,8 +2519,11 @@ class Overseer:
                 if result.status == "STEERED":
                     return interrupted(prov, f"{prov} was interrupted before it finished")
 
-                if result.status in ("RATE_LIMIT", "AUTH_ERROR"):
-                    login = result.status == "AUTH_ERROR"
+                if result.status in ("RATE_LIMIT", "AUTH_ERROR", "PLAN_ENDED"):
+                    login = result.status != "RATE_LIMIT"
+                    if result.status == "PLAN_ENDED":
+                        with contextlib.suppress(OSError):  # then it is tried again after the cooldown, as a login is
+                            end_plan(prov, account_of(prov, self.config, pf.provider_env.get(prov, {}), self.home_dir), by_user=False, now=self._now())
                     cooldown = result.retry_after_seconds or self.config.rate_limit_cooldown_seconds
                     if login:
                         cooldown = min(cooldown, LOGIN_COOLDOWN_SECONDS)
@@ -2592,6 +2795,7 @@ class Overseer:
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, tempfile.TemporaryFile(
             "w+", encoding="utf-8", errors="replace"
         ) as err:
+            self.live.tell(phase="verify", provider="", role="", detail="", command=cmd[:600])
             with self._spinner("overseer", "running verify command..."):
                 try:
                     proc = start_process(
@@ -2614,6 +2818,7 @@ class Overseer:
             out.seek(0)
             err.seek(0)
             tail = (out.read() + "\n" + err.read()).strip()
+        self.live.tell(phase="between")
         if self._stop_is_requested():
             self._emit(format_notice("verify stopped by user request; not approved.", kind="warn", color=color))
             return "NO_RESULT", tail[-2000:]
@@ -2632,19 +2837,21 @@ class Overseer:
         max_steps: Optional[int] = None,
         draw_header: bool = True,
         auto_cross_review: Optional[bool] = None,
+        always: bool = False,
     ) -> List[TurnOutcome]:
         """Runs steps until the goal is done or something needs the user. The repository stays locked for
         the whole run: commits, verify and push happen between turns, and another Overseer that got in
-        there would work in the same tree."""
+        there would work in the same tree. With `always` it then waits, and begins again (see `_run_rounds`)."""
         self.loop_failed = False
         try:
-            with self.store.acquire_lock():
+            with self.store.acquire_lock(), self._with_panel(), stay_awake():
+                self._always = always
+                self.live.tell(loop=True, goal=goal[:2000], max_steps=max_steps, always=always)
                 try:
-                    return self._run_locked_loop(
-                        goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review
-                    )
+                    return self._run_rounds(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
                 finally:
                     self._user_paths = None
+                    self._always = None
         except LockHeldError as exc:
             self.loop_failed = True
             self._emit(format_notice(str(exc), kind="warn", color=supports_color(self.out)))
@@ -2654,20 +2861,96 @@ class Overseer:
             self._emit(format_notice(f"git did not answer ({exc}), so what waits for approval is not known: nothing more is run or pushed — pausing for user. Repair the repository and run the loop again.", kind="error", color=supports_color(self.out)))
             return []
 
-    def _run_locked_loop(
+    def _run_rounds(
         self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool]
+    ) -> List[TurnOutcome]:
+        """One round of steps, or with `always` one after the other. Then the loop ends when a round finds nothing left
+        to do, or when the user stops or pauses it. Without quota it waits. Any other end of a round gets one more try
+        at once, and after that one from time to time, because each may cost a turn. Returns the turns of the last round."""
+        color = supports_color(self.out)
+        fruitless = 0
+        for number in itertools.count(1):
+            before = self.head_sha()
+            self.loop_failed = False
+            outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review, first=number == 1)
+            self._user_paths = None
+            if not self._goes_on():
+                break
+            last = outcomes[-1] if outcomes else None
+            went_well = last is not None and last.ok and last.status != "PAUSED" and not self.loop_failed
+            advanced = self.head_sha() != before
+            if went_well and last and last.control_signal != "CONTINUE" and not advanced and not self.queued_prompt_count():
+                self._emit(format_notice("this round found nothing left to do: the loop ends here.", kind="ok", color=color))
+                break
+            fruitless = 0 if advanced else fruitless + 1
+            on_time = True
+            if not self._somebody_can_build():
+                fruitless = 0
+                while on_time and not self._somebody_can_build():
+                    on_time = self._wait_for_next_round(QUOTA_LOOK_SECONDS, "nobody has quota to work now", for_prompts=False)
+            elif fruitless >= 2:
+                on_time = self._wait_for_next_round(FRUITLESS_REST_SECONDS, "two rounds in a row brought no commit", for_prompts=True)
+            if not on_time or not self._goes_on():
+                break
+            self._emit(format_notice("the loop goes on: another round.", kind="info", color=color))
+            self.live.tell(phase="between", step=None, max_steps=None)
+            max_steps, draw_header = None, False
+        return outcomes
+
+    def _goes_on(self) -> bool:
+        with self._live_lock:
+            return bool(self._always) and not (self._stop_requested or self._pause_requested)
+
+    def _somebody_can_build(self) -> bool:
+        return bool(self.current_route(self.quotas(), self._now())[0].provider)
+
+    def _wait_for_next_round(self, seconds: float, why: str, *, for_prompts: bool) -> bool:
+        """Waits, and returns False when the loop ends instead. The user may cut it short, and so do an answer to a
+        pending decision and a new prompt where they can help (`for_prompts`)."""
+        color = supports_color(self.out)
+        until, deadline = time.time() + seconds, time.monotonic() + seconds
+        answers = len(self.decisions.open_and_answered()[1])
+        with self._live_lock:
+            self._waiting, self._try_now = True, False
+        self._emit(format_notice(f"{why}: the next try is at {time.strftime('%H:%M', time.localtime(until))}. /resume tries now, /stop ends the loop.", kind="warn", color=color))
+        self.live.tell(phase="waiting", provider="", role="", detail=why, until=until)
+        try:
+            with LiveTerminalInput(self.handle_live_line) as live:
+                self._live_input = live
+                while True:
+                    self._wake.clear()
+                    if not self._goes_on():
+                        self._emit(format_notice("the wait is over: the loop ends here.", kind="warn", color=color))
+                        return False
+                    left = deadline - time.monotonic()
+                    helped = for_prompts and (self.queued_prompt_count() or len(self.decisions.open_and_answered()[1]) != answers)
+                    if left <= 0 or self._try_now or helped:
+                        return True
+                    self._wake.wait(min(left, WAIT_TICK_SECONDS))
+        finally:
+            self._live_input = None
+            with self._live_lock:
+                self._waiting = self._try_now = False
+
+    def _run_locked_loop(
+        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool], first: bool = True
     ) -> List[TurnOutcome]:
         outcomes: List[TurnOutcome] = []
         consecutive_errors = 0
         color = supports_color(self.out)
-        cross_review = self.config.cross_review if auto_cross_review is None else auto_cross_review
+
+        def review_wanted() -> bool:  # the user may change it in the panel at any time
+            return self.reviews_are_on() if auto_cross_review is None else auto_cross_review
+
+        cross_review = review_wanted()
 
         with_header = draw_header and color
         pf = self.preflight() if with_header or cross_review else None
         if pf is not None and with_header and pf.ok:
             self._draw_header(pf)
 
-        self._clear_stop_and_pause()
+        if first:  # between two rounds the loop runs too, and what is typed there is about it
+            self._clear_stop_and_pause()
 
         self._ensure_state_dir_ignored()
         verify_on = self.config.run_verify and bool(self.config.verify_command.strip())
@@ -2725,7 +3008,7 @@ class Overseer:
                             self._emit(format_notice("paused by user request.", kind="warn", color=color))
                             break
 
-                    queued = self.drain_queued_prompts()
+                    queued = self._take_queued_for_one()
                     asked = ["\n".join(queued), goal]
                     if queued:
                         joined = "\n".join(f"- {q}" for q in queued)
@@ -2736,10 +3019,16 @@ class Overseer:
                         step_goal = goal
                         record_turn = step == 1
 
+                    cross_review = review_wanted()
                     self._emit("")
+                    self._tell_team(review=cross_review, color=color)
                     self._emit(format_notice(f"autonomous step {step}{'' if max_steps is None else f'/{max_steps}'}", kind="info", color=color))
                     outcome = self.ask(
-                        step_goal, autonomous_step=step, record_user_turn=record_turn, prefer_providers=writers()
+                        step_goal,
+                        autonomous_step=step,
+                        record_user_turn=record_turn,
+                        prefer_providers=writers(),
+                        **(self._choice_of_user(queued[0]) if queued else {}),
                     )
                     outcomes.append(outcome)
 
@@ -2802,6 +3091,8 @@ class Overseer:
                     judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
 
                     if changed and finished:
+                        cross_review = review_wanted()
+                        self._tell_team(review=cross_review, color=color)
                         if not (cross_review or verify_on):
                             gate_ok = True  # the user turned both gates off
                         elif not impl_provider:
@@ -2849,6 +3140,8 @@ class Overseer:
                                     committed_sha = new_sha or committed_sha
                                     continue
 
+                                cross_review = review_wanted()  # the checks may have taken long
+                                self._tell_team(review=cross_review, color=color)
                                 if not cross_review:
                                     gate_ok = True
                                     break
@@ -2857,7 +3150,7 @@ class Overseer:
                                 authors = self._unapproved_authors() or [impl_provider]
                                 implementers = ", ".join(authors)
                                 authors = sorted(authors, key=lambda name: name == impl_provider)  # who wrote last goes last
-                                quotas = self.quotas()
+                                quotas = load_team(self.repo_root).quotas_for(rev_role, self.quotas())
                                 rev_dec = select_provider(rev_role, quotas, exclude=authors, now=self._now())
                                 if not rev_dec.provider:
                                     rev_dec = self._pick_author(rev_role, quotas, authors, now=self._now())
@@ -3135,7 +3428,7 @@ class Overseer:
                 with live:
                     self._live_input = live
                     try:
-                        outcome = self.ask(current_prompt)
+                        outcome = self.ask(current_prompt, **self._choice_of_user(current_prompt))
                     except KeyboardInterrupt:
                         self._discard_queue_on_interrupt(color=color)
                         outcome = None

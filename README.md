@@ -96,8 +96,33 @@ Exit codes: `0` success; `1` failure, pause, or another Overseer already running
 | `/decisions` / `/answer <id> <option> [note]` | View or answer pending human decisions in `.overseer/decisions.json`. An option of several words needs no quotes |
 | `/steer <msg>` / `!<msg>` | Redirect the active worker immediately mid-turn (cancels current run, preserves partial work, pivots right away) |
 | `/pause` / `/resume` / `/stop` | Pause after the current step, cancel the pause, or stop the active turn and the loop now |
+| `/always [on\|off]` | While the loop runs: keep it going, as `overseer continue --always` does, or let it end with this round. During a wait, `/resume` tries again at once |
 | `/queue [clear]` | Show or drop the prompts waiting for the next step |
 | `/status` / `/clear` / `/new` / `/help` / `/exit` | Inspect state, redraw banner, reset session memory, list the commands, or exit |
+
+### The panel
+
+```bash
+overseer panel            # opens this repository, or the list of projects from any other folder
+overseer panel ~/a ~/b    # adds these two to the list
+```
+
+![The panel of Overseer: one mascot per agent, with quotas, the current step and pending decisions](docs/overseer-panel.png)
+
+It opens in the browser and follows the Overseer that runs in each repository. Closing it stops nothing. The browser remembers its key, so after the first time `http://127.0.0.1:4820/` is enough while the panel is open.
+
+- **Projects:** choose one, and it opens in its own tab. The list has every repository where Overseer ran, one where it runs now, and the other repositories next to those or in folders such as `~/Projects`. Several can work at the same time, and one panel follows them all.
+- **Start:** write a goal, choose how many steps, and the loop starts in that repository, as with `overseer continue`. It goes on when you close the panel.
+- **Run nonstop:** a switch next to Start, and at the top while the loop runs. When nobody has quota, Overseer waits and picks up again on its own. After two rounds in a row without a commit it rests for 30 minutes, or until you answer a pending decision or leave a message. It ends when a round finds nothing left to do, or when you stop it. In a terminal it is `overseer continue --always`. A Mac stays awake while the loop runs, with the screen off if you like; on Linux, set the computer not to sleep.
+- **As an app:** Chrome and Edge can install the panel, from the list of projects or from their own menu. It gets its icon and its own window, on a computer and on Android. A phone asks for an `https` address: see [what Overseer does on your machine](#what-overseer-does-on-your-machine). The app shows what `overseer panel` serves, so that has to be running.
+- **Overview:** who works and in which role, the 5h and weekly quotas, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions, which you can answer there. You can pause or stop the loop.
+- **Team:** which agents build and which review, in this repository. Leave one out, let one only review, or work with a single agent. The same card turns cross-review on and off, also while the loop runs. With review off, a commit goes on when the verify command passes, and at once when there is none. An agent that is left out still answers when you write to it.
+- **An agent whose plan you cancelled:** press "Retire" and it is dead: a ghost behind its gravestone, with no turns, reviews, messages or settings, in every repository that uses the same account. The others share its work, down to one that does everything. With nobody left, the loop pauses. "Insert coin" brings it back. When Claude Code or Codex itself says that the plan ended, Overseer does the same, and tries that agent again after 6 hours, or at once with `/switch <agent>`.
+- **One page per agent:** what it is doing in plain words, each command with its time and result, the assets it made (with the version from before), its answer, and the skills and instructions that it reads. The summary comes from the log of the turn: no model is asked, so it uses no quota.
+- **Messages:** interrupt the agent that works, or leave a message for the next step and say which agent and role should take it. When nothing runs, the message starts one turn, which commits nothing.
+- **Model and effort**, per agent and role. A change applies from the next turn of that agent. `OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT` and `OVERSEER_AGY_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Team card, for that run.
+
+An Overseer older than 0.7 that is still running can be watched, but it does not hear the panel until you start it again.
 
 ### When no other provider is left
 
@@ -155,6 +180,7 @@ Read this before the first run:
 - **Pushes go to the branch you are on**, in the remote your Git configuration names for it (`origin` when it names none). Only the approved commit is pushed, without tags and never with `--force`. The push is refused if that destination changed after the loop started. When an agent switches branches, only a branch that did not exist before, here or on the remote, gets the push; for any other, the approved commit stays local until you run the loop on that branch. Commits of your own that were not on the remote yet go along, and Overseer says how many. On a detached `HEAD`, without a remote, or when the push fails, the loop pauses with exit code 1; an approved commit whose push failed is pushed again at the start of the next loop.
 - **The gate is not a security boundary.** Agents run as you, with your credentials, and can run `git push` themselves.
 - **State lives in `.overseer/`** (prompts, answers, session memory, logs), readable only by you and ignored by Git. If Git tracks these files already, because an older version committed them, Overseer warns with the command that stops it. Old turn files are removed as new ones arrive. When an agent cleans the repository (`git clean`), the session memory, the questions, and your answers are put back; so is an answer that an agent erases during the turn in which you gave it, with its question when the agent deleted the file. Overseer says so, and also when the agent took out a question that you answered during the turn. In a `decisions_dir` of your own, a question whose answer the agent had to apply does not come back when it deletes the file; Overseer tells you which one and what you had answered. Only one Overseer runs in a worktree at a time; `overseer status` tells a lock in use from a stale one.
+- **The panel** listens on `127.0.0.1` only, and shows and does nothing without the key in the URL that `overseer panel` prints. The browser keeps the key, and the disk only its digest. To use the panel from your phone, bring the port to a private network, such as with `tailscale serve --bg --tcp 4820 tcp://127.0.0.1:4820`, and start it with `overseer panel --also-at <name>:4820`. To install it there as an app, turn on HTTPS certificates in the admin console of Tailscale (the name of the machine then goes to a public log of certificates), serve with `tailscale serve --bg --https=4820 http://127.0.0.1:4820` instead, and use `--also-at https://<name>:4820`. Who has the key can give orders to your agents, so do not put it on the internet. What you start there runs with the environment of the panel, so set `OVERSEER_CODEX_SANDBOX` and the like for `overseer panel` too. Your messages, your choices of team, model and effort, the agents you retired, and the list of repositories are kept in `~/.local/state/overseer` (or `$XDG_STATE_HOME/overseer`), out of the repository, where an agent in a sandbox cannot write in your name. In `.overseer/` the panel itself writes only the last reading of the Antigravity quota, as `overseer status` does.
 - **The Pending Decisions page** listens on `127.0.0.1` only. Answering requires the token in the URL that Overseer prints, which the browser tab keeps when you reload; other processes on your machine can read the page. A decision without options is answered in writing. An answer belongs to the question it was given to: when an agent changes the question, it is open again, and a page that still shows the old one asks you to reload.
 
 ---

@@ -599,11 +599,20 @@ def format_response_block(
     return "\n" + "\n".join([f"{bar} {badge}", *body]) + "\n"
 
 
+class Notice(str):
+    """A line of Overseer's own, as it goes to the terminal. The panel gets its text without the colors."""
+
+    text: str = ""
+    kind: str = "info"
+
+
 def format_notice(text: str, *, kind: str = "info", color: bool = True) -> str:
     palette = {"info": FG_CYAN, "warn": FG_YELLOW, "error": FG_RED, "ok": FG_GREEN}
     col = palette.get(kind, FG_CYAN)
     prefix = style(f"◈ {APP_SLUG}", BOLD, col, enabled=color)
-    return f"{prefix} {style(strip_control(text), col if kind != 'info' else FG_WHITE, enabled=color)}"
+    notice = Notice(f"{prefix} {style(strip_control(text), col if kind != 'info' else FG_WHITE, enabled=color)}")
+    notice.text, notice.kind = strip_control(text), kind
+    return notice
 
 
 def _typed_end(text: str, width: int) -> str:

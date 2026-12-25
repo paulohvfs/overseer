@@ -1,0 +1,921 @@
+"""The panel: a page on this machine that shows what every Overseer does, agent by agent, and takes the user's word to them.
+
+It reads what Overseer leaves in the repositories, so it also shows one that was already running. It is a process of its own:
+opening, closing or losing it changes nothing in the work.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import http.server
+import io
+import json
+import mimetypes
+import os
+import pathlib
+import re
+import secrets
+import sys
+import threading
+import time
+import urllib.parse
+import webbrowser
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+
+from . import __version__, tell
+from .about import Models, Text, instructions_of, models_of, read_text, skills_of
+from .accounts import account_of, end_plan, ended_plans, renew_plan
+from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
+from .config import ConfigError, OverseerConfig, load_config
+from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _option_id, _question_digest
+from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
+from .orchestrator import Overseer, parse_review_verdict
+from .quotas import ProviderQuota, window_tag
+from .router import select_provider
+from .specialists import EFFORTS, SPECIALISTS
+from .state import atomic_write_json, owner_is_running, private_dir, process_start
+from .team import JOBS, Team, load_team, save_team
+
+DEFAULT_PANEL_PORT = 4820
+WEB_DIR = pathlib.Path(__file__).resolve().parent / "panel_web"
+QUOTA_SECONDS = 15.0
+CHANGES_SECONDS = 5.0
+OWNER_SECONDS = 3.0
+MAX_BODY = 256 * 1024
+KEYS_KEPT = 12
+# Where people keep their repositories. Not the home directory itself, nor its Documents: macOS asks before a program looks there.
+USUAL_FOLDERS = ("Projects", "projects", "Developer", "code", "Code", "src", "dev", "repos", "git", "work", "workspace")
+MAX_FOUND = 60
+MAX_ASSET_BYTES = 40 * 1024 * 1024
+MAX_ASSETS = 60
+REVIEWS = ("review", "re_review", "final_review")
+_LOG_RE = re.compile(r"^turn-(\d+)-([\w.-]+)-out\.md\.log$")
+_LABELS = {profile.label: role for role, profile in SPECIALISTS.items()}
+# Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
+_PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+class Refused(Exception):
+    """A request that cannot be carried out, with what to tell the user."""
+
+    def __init__(self, message: str, code: int = 400) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class _Keys:
+    """The keys that open the panel. The browser keeps its key, so that the same address works again on another day. Here
+    only the digest of each is kept: an agent that reads the file cannot speak in the name of the user."""
+
+    def __init__(self) -> None:
+        base = user_state_dir()
+        self._path = base / "panel.json" if base else None
+        self._own: List[str] = []  # also when there is no home to keep them in
+        self._seen: Set[str] = set()
+        self._lock = threading.Lock()
+
+    def _kept(self) -> Dict[str, Any]:
+        data = read_json(self._path)
+        return data if isinstance(data, dict) else {}
+
+    def _listed(self, name: str) -> List[str]:
+        kept = self._kept().get(name)
+        return [d for d in (kept if isinstance(kept, list) else ()) if isinstance(d, str)]
+
+    def _digests(self) -> List[str]:
+        return [*self._own, *self._listed("keys"), *self._listed("browsers")]
+
+    def _save(self, **changed: Any) -> None:
+        if self._path:
+            with contextlib.suppress(OSError):  # then this key lasts as long as this panel
+                private_dir(self._path.parent)
+                atomic_write_json(self._path, {**self._kept(), **changed})
+
+    def new(self) -> str:
+        key = secrets.token_urlsafe(24)
+        digest = _digest(key)
+        self._save(keys=list(dict.fromkeys([digest, *self._own, *self._listed("keys")]))[:KEYS_KEPT])
+        self._own = [digest]
+        return key
+
+    def opens(self, key: str) -> bool:
+        given = _digest(key)
+        fits = any([hmac.compare_digest(given.encode("ascii"), digest.encode("utf-8", "replace")) for digest in self._digests()])
+        if fits:
+            self._used(given)
+        return fits
+
+    def _used(self, digest: str) -> None:
+        """Each start of the panel prints new keys, and the old ones go. One that a browser uses stays: an installed app has
+        no address bar to paste another link in."""
+        with self._lock:
+            if digest not in self._seen:
+                self._seen.add(digest)
+                self._save(
+                    browsers=list(dict.fromkeys([digest, *self._listed("browsers")]))[:KEYS_KEPT],
+                    keys=[d for d in self._listed("keys") if d != digest],
+                )
+
+    def tell_port(self, port: int) -> None:
+        self._save(panel={"pid": os.getpid(), "process_start": process_start(os.getpid()), "port": port})
+
+    def open_port(self) -> int:
+        """Where another panel of this user listens now, or 0."""
+        found = self._kept().get("panel")
+        port = found.get("port") if isinstance(found, dict) else None
+        return port if isinstance(port, int) and owner_is_running(found) else 0
+
+
+def _digest(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
+
+
+class _Kept:
+    """A value that is made again when it is older than `seconds`. While it is, the one before it is returned."""
+
+    def __init__(self, make: Callable[[], Any], seconds: float, *, first_wait: float) -> None:
+        self._make, self._seconds, self._first_wait = make, seconds, first_wait
+        self._lock = threading.Lock()
+        self._value: Any = None
+        self._made = -1e9
+        self._worker: Optional[threading.Thread] = None
+
+    def get(self) -> Any:
+        with self._lock:
+            old = time.monotonic() - self._made > self._seconds
+            if old and (self._worker is None or not self._worker.is_alive()):
+                self._worker = threading.Thread(target=self._run, daemon=True)
+                self._worker.start()
+            worker, value = self._worker, self._value
+        if value is None and worker is not None:
+            worker.join(timeout=self._first_wait)
+        return self._value
+
+    def _run(self) -> None:
+        try:
+            self._value = self._make()
+        except Exception:  # what was there stays, and the next request tries again
+            pass
+        self._made = time.monotonic()
+
+    def renew(self) -> None:
+        """Makes it now. Who asked has changed something that the value tells."""
+        with self._lock:
+            worker = self._worker
+        if worker is not None:
+            worker.join()
+        self._run()
+
+
+class Project:
+    """One repository, as the panel sees it."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self.root = root
+        self.id = project_id(root)
+        self.state_dir = root / ".overseer"
+        self._lock = threading.Lock()
+        self._logs: Dict[str, TurnLog] = {}
+        self._owner: Tuple[float, Any, bool] = (-1e9, None, False)
+        self._usage = _Kept(self._read_usage, QUOTA_SECONDS, first_wait=6.0)
+        self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
+        self._models: Dict[str, _Kept] = {}
+        self._served: Dict[str, pathlib.Path] = {}  # what /api/file may answer with
+        self._texts: Dict[str, pathlib.Path] = {}
+        self.problem = ""
+
+    # --- What is there
+
+    def config(self) -> OverseerConfig:
+        try:
+            self.problem = ""
+            return load_config(self.root)
+        except ConfigError as exc:
+            self.problem = f"overseer.json is not valid: {exc}"
+            return OverseerConfig(repo_root=self.root)
+
+    def _overseer(self) -> Overseer:
+        return Overseer(self.config(), out_stream=io.StringIO())
+
+    def _read_usage(self) -> Dict[str, Any]:
+        overseer = self._overseer()
+        report = overseer.preflight()
+        quotas = overseer.quotas(report)
+        return {"quotas": quotas, "env": report.provider_env, "problems": [c.detail for c in report.checks if c.fatal and not c.ok]}
+
+    def _read_changes(self) -> Dict[str, Any]:
+        """What is in the working tree, or in commits that no review approved yet."""
+        overseer = self._overseer()
+        base = next((str(r.get("base")) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict) and r.get("base")), "")
+        paths: Dict[str, str] = {}
+        if base:
+            for change, path in self._name_status(overseer, "diff", "--name-status", "-z", "--no-renames", base, "HEAD"):
+                paths[path] = change
+        status = overseer._git_bytes("--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+        for item in status.stdout.decode("utf-8", "replace").split("\0") if status.returncode == 0 else ():
+            if len(item) > 3:
+                paths[item[3:]] = "A" if "?" in item[:2] or "A" in item[:2] else "D" if "D" in item[:2] else "M"
+        return {"base": base or "HEAD", "paths": paths, "branch": overseer.current_branch()}
+
+    @staticmethod
+    def _name_status(overseer: Overseer, *args: str) -> List[Tuple[str, str]]:
+        proc = overseer._git_bytes("--no-optional-locks", *args)
+        fields = proc.stdout.decode("utf-8", "replace").split("\0") if proc.returncode == 0 else []
+        return [(fields[i][:1], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+
+    def state(self) -> Dict[str, Any]:
+        data = read_json(self.state_dir / "state.json")
+        return data if isinstance(data, dict) else {}
+
+    def session(self) -> Dict[str, Any]:
+        data = read_json(self.state_dir / "session.json")
+        return data if isinstance(data, dict) else {}
+
+    def running(self) -> bool:
+        lock = read_json(self.state_dir / "lock.json")
+        if not isinstance(lock, dict):
+            return False
+        checked, seen, alive = self._owner
+        if seen != lock or time.monotonic() - checked > OWNER_SECONDS:
+            alive = owner_is_running(lock)
+            self._owner = (time.monotonic(), lock, alive)
+        return alive
+
+    def live(self) -> Dict[str, Any]:
+        """What the Overseer that runs here says it does. An older version says nothing: then it is worked out from the
+        turn that it recorded, and `talks` is False."""
+        lock, told = read_json(self.state_dir / "lock.json"), read_json(self.state_dir / LIVE_NAME)
+        told = told if isinstance(told, dict) else {}
+        if not self.running():
+            return {"phase": "idle", "talks": False, "goal": told.get("goal") if told.get("loop") else "", "events": told.get("events") or [], "ended": told.get("ended"), "since": told.get("since"), "always": told.get("always")}
+        if isinstance(lock, dict) and told.get("pid") == lock.get("pid") and told.get("phase") != "idle":
+            return {**told, "talks": True}
+        turn = self.state().get("open_turn")
+        latest = next(iter(self.turns()), None)
+        since = lock.get("acquired_at") if isinstance(lock, dict) else None
+        if not isinstance(turn, dict) or not isinstance(turn.get("agent"), dict) or latest is None:
+            return {"phase": "between", "talks": False, "since": since, "began": since, "events": []}
+        return {
+            "phase": "turn", "talks": False, "since": turn.get("at"), "began": since, "events": [], "provider": latest["provider"],
+            "role": latest["role"], "detail": latest["detail"], "turn": latest["turn"], "log": latest["log"], "authors": latest["authors"], "goal": self._last_prompt(),
+        }
+
+    def _last_prompt(self) -> str:
+        turns = self.session().get("turns")
+        return next((str(t.get("content") or "")[:2000] for t in reversed(turns if isinstance(turns, list) else []) if isinstance(t, dict) and t.get("role") == "user"), "")
+
+    # --- Turns
+
+    def turns(self, provider: str = "", limit: int = 60) -> List[Dict[str, Any]]:
+        """The turns whose logs are still kept, the last one first."""
+        found: List[Tuple[float, str, int, str]] = []
+        with contextlib.suppress(OSError):
+            for path in (self.state_dir / "runs").iterdir():
+                named = _LOG_RE.match(path.name)
+                if named and (not provider or named.group(2) == provider):
+                    prompt = path.with_name(path.name.replace("-out.md.log", "-prompt.md"))
+                    with contextlib.suppress(OSError):
+                        found.append(((prompt if prompt.exists() else path).stat().st_mtime, path.name, int(named.group(1)), named.group(2)))
+        return [self._turn(*item) for item in sorted(found, reverse=True)[:limit]]
+
+    def _turn(self, began: float, log: str, number: int, provider: str) -> Dict[str, Any]:
+        runs = self.state_dir / "runs"
+        out = runs / log.removesuffix(".log")
+        about = read_json(out.with_suffix(".turn.json"))
+        if not isinstance(about, dict):
+            about = self._guess_role(out)
+        answer = read_text(out).strip()
+        ended = None
+        with contextlib.suppress(OSError):
+            ended = out.stat().st_mtime if answer else None
+        verdict = parse_review_verdict(answer) if about["role"] in REVIEWS else ""
+        first = _opening(answer)
+        return {
+            "turn": number, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": first if len(first) <= 220 else f"{first[:219].rstrip()}…",
+            **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step")},
+        }
+
+    @staticmethod
+    def _guess_role(out: pathlib.Path) -> Dict[str, Any]:
+        """For a turn of an older version: the prompt tells the role to the agent."""
+        stem = out.name.removesuffix(".md")
+        opening = read_text(out.with_name(f"{stem}.role-prompt.md"))[:200]
+        named = re.match(r"^Overseer · (.+) \((?:effort=)?([^)]+)\)\s*$", opening.split("\n", 1)[0])
+        if named and named.group(1) in _LABELS:
+            return {"role": _LABELS[named.group(1)], "detail": named.group(2), "authors": []}
+        prompt = read_text(out.with_name(f"{stem.removesuffix('-out')}-prompt.md"))[:4000]
+        return {"role": "review" if "Overseer Cross-Review" in prompt else "implement", "detail": "", "authors": []}
+
+    def _entries_of(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """What the turn did until now. A copy: the page asks for the overview and for a turn at the same time."""
+        with self._lock:
+            log = self._logs.pop(turn["log"], None)
+            if log is None or log.provider != turn["provider"]:
+                log = TurnLog(self.state_dir / "runs" / turn["log"], turn["provider"])
+            self._logs[turn["log"]] = log  # the last used goes last
+            while len(self._logs) > 12:
+                self._logs.pop(next(iter(self._logs)))
+            log.refresh()
+            return [dict(entry) for entry in log.entries]
+
+    def turn_detail(self, provider: str, log_name: str = "") -> Dict[str, Any]:
+        turns = self.turns(provider)
+        turn = next((t for t in turns if t["log"] == log_name), None) if log_name else next(iter(turns), None)
+        if turn is None:
+            return {"turns": turns, "turn": None}
+        live = self.live()
+        running = live.get("phase") == "turn" and live.get("log") == turn["log"]
+        entries = self._entries_of(turn)
+        out = self.state_dir / "runs" / turn["log"].removesuffix(".log")
+        answer = "" if running else read_text(out).strip()
+        for entry in entries if not running else ():
+            entry.pop("running", None)  # the turn was stopped in the middle of it
+        story = summarize(entries, running=running, answer=answer)
+        who = provider.capitalize()
+        story["headline"] = headline(who, turn["role"], gate=turn.get("gate") or "", authors=turn.get("authors") or [], step=turn.get("step"), done=not running)
+        prompt = next((p for p in (out.with_suffix(".role-prompt.md"), out.with_name(out.name.replace("-out.md", "-prompt.md"))) if p.is_file()), None)
+        if prompt:
+            self._texts[str(prompt)] = prompt
+        return {
+            "turns": turns, "turn": {**turn, "running": running}, "story": story, "chapters": chapters_of(entries), "answer": answer[:60_000],
+            "assets": self._assets(entries, turn, running), "prompt": str(prompt) if prompt else "",
+        }
+
+    # --- Files
+
+    def _assets(self, entries: List[Dict[str, Any]], turn: Dict[str, Any], running: bool) -> List[Dict[str, Any]]:
+        """The images and sounds of a turn: those that its steps name, and those that changed while it runs."""
+        named = assets_of(entries, self.root)
+        changes = self._changes.get() or {"paths": {}}
+        changed = [self.root / path for path in changes["paths"] if pathlib.Path(path).suffix.lower() in ASSET_SUFFIXES] if running else []
+        began, ended = turn["began"] - 1, turn["ended"] or time.time()
+        found: List[Dict[str, Any]] = []
+        for path in dict.fromkeys([*named, *(p.resolve() for p in changed)]):
+            asset = self._asset(path, changes)
+            if asset is None:
+                continue
+            asset["made"] = began <= asset["at"] <= ended + 5
+            if asset["made"] or path in named:
+                found.append(asset)
+        found.sort(key=lambda a: (a["made"], a["at"]), reverse=True)
+        return found[:MAX_ASSETS]
+
+    def _asset(self, path: pathlib.Path, changes: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        inside = path.is_relative_to(self.root)
+        relative = path.relative_to(self.root).as_posix() if inside else ""
+        self._served[str(path)] = path
+        return {
+            "path": str(path), "name": path.name, "folder": str(pathlib.PurePosixPath(relative).parent) if inside else str(path.parent), "bytes": info.st_size, "at": info.st_mtime,
+            "type": ASSET_SUFFIXES[path.suffix.lower()], "change": changes["paths"].get(relative, ""), "before": changes["paths"].get(relative) == "M" and changes.get("base", ""),
+        }
+
+    def fresh_assets(self) -> List[Dict[str, Any]]:
+        changes = self._changes.get() or {"paths": {}}
+        found = [self._asset((self.root / p).resolve(), changes) for p, change in changes["paths"].items() if change != "D" and pathlib.Path(p).suffix.lower() in ASSET_SUFFIXES]
+        return sorted((a for a in found if a), key=lambda a: a["at"], reverse=True)[:24]
+
+    def file(self, name: str, *, before: bool) -> Tuple[bytes, str]:
+        path = self._served.get(name)
+        if path is None or path.suffix.lower() not in ASSET_SUFFIXES:
+            raise Refused("that file is not in what the panel shows", 404)
+        if before:
+            changes = self._changes.get() or {}
+            proc = self._overseer()._git_bytes("show", f"{changes.get('base', 'HEAD')}:{path.relative_to(self.root).as_posix()}")
+            if proc.returncode:
+                raise Refused("there is no version from before", 404)
+            return proc.stdout, ASSET_SUFFIXES[path.suffix.lower()]
+        try:
+            if path.stat().st_size > MAX_ASSET_BYTES:
+                raise Refused("the file is too big to show", 413)
+            return path.read_bytes(), ASSET_SUFFIXES[path.suffix.lower()]
+        except OSError as exc:
+            raise Refused("the file is gone", 404) from exc
+
+    def text(self, name: str) -> str:
+        if name not in self._texts:
+            raise Refused("that file is not in what the panel shows", 404)
+        return read_text(self._texts[name])
+
+    # --- What the page asks for
+
+    def brief(self) -> Dict[str, Any]:
+        """A line of the list of projects."""
+        live = self.live()
+        opened = DecisionStore(self.root, decisions_dir=self.config().decisions_dir).open_and_answered()[0]
+        return {
+            "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": live["phase"],
+            "provider": live.get("provider") or "", "role": live.get("role") or "", "waiting": len(opened),
+        }
+
+    def overview(self) -> Dict[str, Any]:
+        config, live, now = self.config(), self.live(), time.time()
+        usage = self._usage.get()
+        quotas: Dict[str, ProviderQuota] = dict(usage["quotas"]) if usage else {}
+        gone = ended_plans(config, usage["env"], now=now) if usage else {}
+        for name, plan in gone.items():  # maybe since the last reading, in another project with the same account
+            quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
+        working = live.get("provider") if live["phase"] == "turn" else ""
+        role = str(live.get("role") or "")
+        team, chosen = self._team(live, list(quotas), gone), load_team(self.root)
+        route = dict(zip(("implement", "review"), self._overseer().current_route(quotas, now))) if quotas else {}
+        following: Dict[str, str] = {}
+        if working and role not in REVIEWS:
+            reviewers = chosen.quotas_for("review", quotas)
+            reviewer = (select_provider("review", reviewers, implementer_provider=working, now=now).provider or select_provider("review", reviewers, now=now).provider) if team["review"] else ""
+            following = {reviewer: "review"} if reviewer else {}
+        elif route and route["implement"].provider:
+            following = {route["implement"].provider: "implement"}
+            if not working and team["review"] and route["review"].provider:
+                following.setdefault(route["review"].provider, "review")
+        agents = []
+        turns = self.turns()
+        for name, quota in quotas.items():
+            last = next((t for t in turns if t["provider"] == name), None)
+            state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
+            agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now), "last": last,
+                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account_of(name, config, usage["env"].get(name, {})))})
+        step = None
+        if working:
+            turn = next((t for t in turns if t["log"] == live.get("log")), None)
+            entries = self._entries_of(turn) if turn else []  # it has just begun
+            story = summarize(entries, running=True)
+            story["headline"] = headline(str(working).capitalize(), role, gate=str(live.get("gate") or ""), authors=live.get("authors") or [], step=live.get("step"))
+            step = {**story, "recent": entries[-14:]}
+        store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
+        changes = self._changes.get() or {"paths": {}, "branch": ""}
+        return {
+            "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(usage["problems"] if usage else []),
+            "running": self.running(), "live": live, "agents": agents, "now": step, "turns": turns[:14], "decisions": self._decisions(store), "unread": store.unread_warning(),
+            "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
+            "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct},
+            "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
+            "changed": len(changes["paths"]), "waiting_commits": sum(len(r.get("commits") or []) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict)), "assets": self.fresh_assets(),
+        }
+
+    def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:
+        config, team = self.config(), load_team(self.root)
+        # An Overseer that was started with --no-review, or that is too old to know of a team, goes by its own.
+        fixed = self.running() and bool(live.get("no_review"))
+        review = not fixed and (config.cross_review if team.review is None else team.review)
+        verify = config.run_verify and bool(config.verify_command.strip())
+        return {
+            "review": review, "fixed": fixed, "default": config.cross_review, "chosen": team != Team(), "words": team.in_words([n for n in names if n not in gone], review=review, verify=verify, push=config.auto_push),
+            "jobs": {name: {job: team.takes(name, job) for job in JOBS} for name in names}, "verify": verify, "push": config.auto_push,
+        }
+
+    @staticmethod
+    def _quota(quota: ProviderQuota, now: float) -> Dict[str, Any]:
+        told = quota.to_dict(now)
+        for name, label in (("five_hour", "5h"), ("weekly", "wk")):
+            window = getattr(quota, name)
+            if window is not None:
+                told[name] = {"used": window.used_pct, "resets_at": window.resets_at, "label": window_tag(window, label)}
+        told["back_at"] = None if quota.eligible else quota.back_at(now)
+        return told
+
+    @staticmethod
+    def _decisions(store: DecisionStore) -> List[Dict[str, Any]]:
+        def shown(item: Dict[str, Any], answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            options = item.get("options") or item.get("opcoes")
+            listed = []
+            for option in options if isinstance(options, list) else []:
+                name = _option_id(option)
+                texts = [option.get(k) for k in ("text", "texto", "label", "name", "description", "descricao")] if isinstance(option, dict) else []
+                listed.append({"id": name, "text": " — ".join(dict.fromkeys(str(t) for t in texts if t and str(t) != name))})
+            return {
+                "id": str(item.get("id", "")), "title": str(item.get("title") or item.get("titulo") or item.get("id") or ""), "context": str(item.get("context") or item.get("contexto") or ""),
+                "options": listed, "recommended": str(item.get("recommended") or item.get("recomendada") or ""), "question": _question_digest(item),
+                "answer": " ".join(filter(None, (str(answer.get("option") or ""), str(answer.get("note") or "")))) if answer else "",
+            }
+
+        opened, answered = store.open_and_answered()
+        return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered]
+
+    def about(self, provider: str) -> Dict[str, Any]:
+        config = self.config()
+        usage = self._usage.get()
+        env = (usage["env"] if usage else {}).get(provider, {})
+        skills, instructions = skills_of(provider, config, env), instructions_of(provider, config, env)
+        for text in (*skills, *instructions):
+            self._texts[str(text.path)] = text.path
+        tuning = load_tuning(self.root).get(provider, {})
+        roles = []
+        for role, profile in SPECIALISTS.items():
+            model, effort = profile.model_and_effort(provider)
+            chosen = profile.tuned_for(provider, tuning.get(role, {})).model_and_effort(provider)
+            roles.append({
+                "role": role, "label": profile.label, "writes": profile.write_access, "default": {"model": model, "effort": effort}, "model": chosen[0], "effort": chosen[1],
+                "tuned": bool(tuning.get(role)),
+            })
+
+        def listed(texts: List[Text]) -> List[Dict[str, Any]]:
+            return [text.to_dict() for text in texts]
+
+        return {"provider": provider, "skills": listed(skills), "instructions": listed(instructions), "roles": roles, "models": self.models(provider, config, env), "efforts": list(EFFORTS)}
+
+    def models(self, provider: str, config: OverseerConfig, env: Dict[str, str]) -> Models:
+        kept = self._models.setdefault(provider, _Kept(lambda: models_of(provider, config, env), 3600.0, first_wait=8.0))
+        return kept.get() or []
+
+    # --- What the user asks for
+
+    def tune(self, provider: str, role: str, model: Optional[str], effort: Optional[str]) -> None:
+        self._refuse_if_gone(provider)
+        about = self.about(provider)
+        if role != "*" and role not in SPECIALISTS:
+            raise Refused(f"unknown role: {role}")
+        known = {m["id"]: m["efforts"] for m in about["models"]}
+        if not known:
+            raise Refused(f"the models of {provider} are not known, so there is nothing to choose")
+        if model and model not in known:
+            raise Refused(f"unknown model: {model}")
+        for row in about["roles"]:
+            if role not in ("*", row["role"]):
+                continue
+            chosen = row["default"]["model"] if model == "" else model or row["model"]
+            able = known.get(chosen) or list(EFFORTS)
+            wanted = row["default"]["effort"] if effort == "" else effort or row["effort"]
+            if wanted not in able:
+                if effort:
+                    raise Refused(f"{chosen or provider} takes these efforts: {', '.join(able)}")
+                wanted = min(able, key=lambda e: abs(EFFORTS.index(e) - EFFORTS.index(wanted)))
+            same = row["default"]
+            save_tuning(self.root, provider, row["role"], {"model": "" if chosen == same["model"] else chosen, "effort": "" if wanted == same["effort"] and chosen == same["model"] else wanted})
+
+    def _refuse_if_gone(self, provider: str) -> None:
+        usage = self._usage.get()
+        if usage and provider in ended_plans(self.config(), usage["env"]):
+            raise Refused(f"{provider.capitalize()} is retired. Bring it back first.", 409)
+
+    def pay(self, provider: str, paid: bool) -> None:
+        """Whether the user pays for this agent. It holds for every project that uses the same account."""
+        usage = self._usage.get()
+        if not usage:
+            raise Refused("still reading which agents there are: try again in a moment", 409)
+        if provider not in usage["quotas"]:
+            raise Refused(f"unknown agent: {provider}")
+        account = account_of(provider, self.config(), usage["env"].get(provider, {}))
+        if paid:
+            renew_plan(provider, account)
+            if self.live().get("phase") == "waiting":  # for somebody who can work
+                send_request(self.root, "resume")
+        else:
+            end_plan(provider, account, by_user=True)
+        self._usage.renew()
+
+    def choose_team(self, review: Any, jobs: Any, reset: bool) -> None:
+        usage = self._usage.get()
+        names = list(usage["quotas"]) if usage else []
+        if not names:
+            raise Refused("still reading which agents there are: try again in a moment", 409)
+        given = jobs if isinstance(jobs, dict) else {}
+        for name, choice in given.items():
+            if name not in names:
+                raise Refused(f"unknown agent: {name}")
+            if not isinstance(choice, dict) or not all(job in JOBS and isinstance(takes, bool) for job, takes in choice.items()):
+                raise Refused("a job is `build` or `review`, and is given or not")
+        team = Team() if reset else load_team(self.root).with_choices(review=review if isinstance(review, bool) else "", jobs=given)
+        gone = ended_plans(self.config(), usage["env"])
+        names = [name for name in names if name not in gone] or names
+        if not any(team.takes(name, "build") for name in names):
+            raise Refused("somebody has to build: pick another agent for it first")
+        if (self.config().cross_review if team.review is None else team.review) and not any(team.takes(name, "review") for name in names):
+            raise Refused("somebody has to review: pick another agent for it first, or turn cross-review off")
+        save_team(self.root, team)
+
+    def send(self, provider: str, role: str, text: str, mode: str) -> str:
+        text = text.strip()
+        if not text or len(text) > MAX_PROMPT_CHARS:
+            raise Refused("write something first" if not text else f"the message is longer than {MAX_PROMPT_CHARS} characters")
+        if text.startswith("/"):
+            raise Refused("a message cannot start with `/`: the commands of the terminal are buttons here")
+        if role and role not in SPECIALISTS:
+            raise Refused(f"unknown role: {role}")
+        usage = self._usage.get()
+        if usage and provider not in usage["quotas"]:
+            raise Refused(f"unknown agent: {provider}")
+        self._refuse_if_gone(provider)
+        live = self.live()
+        if self.running():
+            if not live["talks"]:
+                raise Refused("The Overseer that runs here is an older version and does not hear the panel. Type it in its terminal, or restart it.", 409)
+            if mode == "now" and live.get("phase") == "turn" and live.get("provider") == provider:
+                send_request(self.root, "steer", text=text)
+                return "steered"
+            send_request(self.root, "prompt", text=text, to=provider, role=role)
+            return "queued"
+        if usage and not usage["quotas"][provider].eligible:
+            raise Refused(f"{provider.capitalize()} cannot work now: {usage['quotas'][provider].reason}", 409)
+        tell.start(self.root, provider, role, text)
+        return "started"
+
+    def begin(self, goal: str, steps: Any, always: Any) -> None:
+        """Starts the loop, as `overseer continue` does in a terminal."""
+        if self.running():
+            raise Refused("Overseer already runs here", 409)
+        if len(goal) > MAX_PROMPT_CHARS:
+            raise Refused(f"the goal is longer than {MAX_PROMPT_CHARS} characters")
+        if steps is not None and (type(steps) is not int or not 1 <= steps <= 1000):
+            raise Refused("the number of steps is from 1 to 1000")
+        if type(always) is not bool or (always and steps is not None):
+            raise Refused("`always` is true or false, and has no number of steps")
+        self.config()
+        usage = self._usage.get()
+        problem = self.problem or "; ".join(usage["problems"] if usage else [])
+        if problem:
+            raise Refused(f"Overseer cannot start here: {problem}", 409)
+        quotas = usage["quotas"].values() if usage else ()
+        # Quota comes back by itself. A CLI that is not there, or a plan that ended, does not.
+        if usage and not any(q.eligible or (always and q.status not in ("unavailable", "unpaid")) for q in quotas):
+            raise Refused("nobody can work now: " + "; ".join(f"{name}: {q.reason or q.status}" for name, q in usage["quotas"].items()), 409)
+        remember_project(self.root)
+        tell.start_loop(self.root, goal.strip(), steps, always)
+        self._owner = (-1e9, None, False)
+
+    def control(self, action: str) -> None:
+        kind, _, said = action.partition(" ")
+        if action not in ("pause", "resume", "stop", "always on", "always off"):
+            raise Refused(f"unknown action: {action}")
+        if not self.running():
+            raise Refused("nothing is running here", 409)
+        if not self.live()["talks"]:
+            raise Refused(f"The Overseer that runs here is an older version and does not hear the panel. Type /{action} in its terminal.", 409)
+        send_request(self.root, kind, text=said)
+
+    def answer(self, item_id: str, option: str, note: str, question: str) -> str:
+        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
+        try:
+            return str(store.answer(item_id, option, note, shown=question).get("warning") or "")
+        except AnswerRefused as exc:
+            raise Refused(str(exc), 409) from exc
+
+
+_STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
+
+
+def _short(path: str) -> str:
+    home = str(pathlib.Path.home())
+    return f"~{path[len(home):]}" if path == home or path.startswith(home + os.sep) else path
+
+
+def _opening(answer: str) -> str:
+    """The first sentence of an answer that tells something. The state that some skills ask for on top does not."""
+    for raw in answer.splitlines():
+        line = _STATUS_RE.sub("", re.sub(r"[*#`>]+|(?<!\w)_+|_+(?!\w)", "", raw).strip()).strip()
+        if len(line) > 12 and " " in line:
+            return line
+    return ""
+
+
+class Panel:
+    """All the projects, and what the page may ask about them."""
+
+    def __init__(self, roots: List[pathlib.Path]) -> None:
+        self._projects: Dict[str, Project] = {}
+        self._lock = threading.Lock()
+        self._extra = [root.resolve() for root in roots]  # also when there is no home to keep the list in
+
+    def projects(self) -> List[Project]:
+        roots = dict.fromkeys([*self._extra, *known_projects()])
+        with self._lock:
+            return [self._projects.setdefault(project_id(root), Project(root)) for root in roots if root.is_dir()]
+
+    def project(self, name: str) -> Project:
+        found = next((p for p in self.projects() if p.id == name), None)
+        if found is None:
+            raise Refused("that project is not in the list", 404)
+        return found
+
+    def add(self, path: str) -> str:
+        root = pathlib.Path(path.strip()).expanduser()
+        if not path.strip() or not root.is_absolute() or not root.is_dir():
+            raise Refused("give the full path of a folder that exists")
+        if not (root / ".git").exists():
+            raise Refused("that folder is not the top of a git repository")
+        remember_project(root)
+        self._extra = [root.resolve(), *(r for r in self._extra if r != root.resolve())]
+        return project_id(root)
+
+    def found(self) -> List[Dict[str, Any]]:
+        """Repositories of this machine that are not in the list: next to those that are, and in the usual folders.
+        One where Overseer runs now goes to the list by itself: an older version did not put it there."""
+        listed, home = {p.root for p in self.projects()}, pathlib.Path.home().resolve()
+        places: Dict[Tuple[int, int], pathlib.Path] = {}  # by file number: `Projects` and `projects` may be the same folder
+        for place in (*(root.parent for root in listed), *(home / name for name in USUAL_FOLDERS)):
+            with contextlib.suppress(OSError):
+                about = place.stat()
+                if place not in (home, pathlib.Path(place.anchor)):
+                    places.setdefault((about.st_dev, about.st_ino), place.resolve())
+        seen: Dict[pathlib.Path, Dict[str, Any]] = {}
+        for place in places.values():
+            with contextlib.suppress(OSError):
+                for child in sorted(place.iterdir()):
+                    if not child.name.startswith(".") and child.resolve() not in listed and (child / ".git").exists():
+                        owner = read_json(child / ".overseer" / "lock.json")
+                        if isinstance(owner, dict) and owner_is_running(owner):
+                            self.add(str(child))
+                            continue
+                        seen[child.resolve()] = {"path": str(child.resolve()), "shown": _short(str(child)), "name": child.name, "used": (child / ".overseer").is_dir()}
+        return sorted(seen.values(), key=lambda repo: (not repo["used"], repo["name"].lower()))[:MAX_FOUND]
+
+    def forget(self, name: str) -> None:
+        root = self.project(name).root
+        self._extra = [r for r in self._extra if r != root]
+        forget_project(root)
+
+    def get(self, path: str, query: Dict[str, str]) -> Any:
+        if path == "/api/projects":
+            return {"version": __version__, "projects": [p.brief() for p in self.projects()]}
+        if path == "/api/found":
+            return {"found": self.found()}
+        project = self.project(query.get("project", ""))
+        if path == "/api/overview":
+            return project.overview()
+        if path == "/api/turn":
+            return project.turn_detail(query.get("agent", ""), query.get("log", ""))
+        if path == "/api/about":
+            return project.about(query.get("agent", ""))
+        if path == "/api/text":
+            return {"text": project.text(query.get("path", ""))}
+        raise Refused("not found", 404)
+
+    def post(self, path: str, body: Dict[str, Any]) -> Any:
+        def told(key: str) -> str:
+            return str(body.get(key) or "")
+
+        if path == "/api/projects/add":
+            return {"id": self.add(told("path"))}
+        project = self.project(told("project"))
+        if path == "/api/projects/forget":
+            return self.forget(project.id)
+        if path == "/api/send":
+            return {"result": project.send(told("agent"), told("role"), told("text"), told("mode"))}
+        if path == "/api/start":
+            return project.begin(told("goal"), body.get("steps"), body.get("always", False))
+        if path == "/api/control":
+            return project.control(told("action"))
+        if path == "/api/answer":
+            return {"warning": project.answer(told("id"), told("option"), told("note"), told("question"))}
+        if path == "/api/team":
+            return project.choose_team(body.get("review"), body.get("jobs"), body.get("reset") is True)
+        if path == "/api/plan":
+            if not isinstance(body.get("paid"), bool):
+                raise Refused("`paid` is true or false")
+            return project.pay(told("agent"), body["paid"])
+        if path == "/api/tune":
+            return project.tune(told("agent"), told("role"), *(body[k] if isinstance(body.get(k), str) else None for k in ("model", "effort")))
+        raise Refused("not found", 404)
+
+
+def _web_files() -> Dict[str, pathlib.Path]:
+    return {f"/{path.relative_to(WEB_DIR).as_posix()}": path for path in WEB_DIR.rglob("*") if path.is_file() and not path.name.startswith(".")}
+
+
+def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
+    files = _web_files()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 60
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _from_the_page(self) -> bool:
+            """The Host check stops DNS rebinding (a foreign name that resolves to 127.0.0.1), the Origin check the scripts
+            and forms of other sites."""
+            port = self.server.server_address[1]
+            names = [f"127.0.0.1:{port}", f"localhost:{port}", *([also_at.lower()] if also_at else [])]
+            origin = self.headers.get("Origin", "").strip().lower()
+            return self.headers.get("Host", "").strip().lower() in names and (not origin or origin.partition("://")[2] in names)
+
+        def _has_token(self) -> bool:
+            """Another user of this machine, or a sandboxed process, can reach the port too."""
+            return keys.opens(self.headers.get("X-Overseer-Token", ""))
+
+        def _send(self, code: int, body: bytes, kind: str, policy: str = "default-src 'none'; sandbox") -> None:
+            self.send_response(code)
+            for name, value in (
+                ("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", policy),
+            ):
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, code: int, value: Any) -> None:
+            self._send(code, json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"), "application/json; charset=utf-8")
+
+        def _answer(self, make: Callable[[], Any]) -> None:
+            try:
+                made = make()
+                if isinstance(made, tuple):
+                    self._send(200, *made)
+                else:
+                    self._json(200, {"ok": True} if made is None else made)
+            except Refused as exc:
+                self._json(exc.code, {"error": str(exc)})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            except Exception as exc:
+                self._json(500, {"error": f"the panel could not do that: {type(exc).__name__}: {exc}"})
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            if not self._from_the_page():
+                self._json(403, {"error": "forbidden"})
+                return
+            page = files.get("/index.html" if parsed.path == "/" else parsed.path)
+            if page is not None:  # the same for everybody, and with nothing of the user in it
+                kind = "application/manifest+json" if page.suffix == ".webmanifest" else mimetypes.guess_type(page.name)[0] or "application/octet-stream"
+                self._send(200, page.read_bytes(), f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
+                return
+            if not self._has_token():
+                self._json(403, {"error": "missing_token"})
+                return
+            query = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+            if parsed.path == "/api/file":
+                self._answer(lambda: panel.project(query.get("project", "")).file(query.get("path", ""), before=query.get("before") == "1"))
+                return
+            self._answer(lambda: panel.get(parsed.path, query))
+
+        def do_POST(self) -> None:  # noqa: N802
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if not 0 <= length <= MAX_BODY:
+                self.close_connection = True
+                self._json(400, {"error": "invalid_length"})
+                return
+            raw = self.rfile.read(length)
+            # JSON is not a "simple" request: from another site the browser asks first, and gets no leave.
+            if not self._from_the_page() or not self._has_token() or self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                self._json(403, {"error": "forbidden"})
+                return
+            try:
+                body = json.loads(raw or b"{}")
+            except (ValueError, RecursionError):
+                body = None
+            if not isinstance(body, dict):
+                self._json(400, {"error": "invalid_json"})
+                return
+            self._answer(lambda: panel.post(urllib.parse.urlparse(self.path).path, body))
+
+    return Handler
+
+
+def _address(port: int, key: str = "", project: str = "", *, at: str = "") -> str:
+    at = at or f"{DEFAULT_HOST}:{port}"
+    return f"{at if '://' in at else f'http://{at}'}/" + (f"#token={key}" if key else "") + (f"&project={project}" if key and project else "")
+
+
+def open_server(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, keys: Optional[_Keys] = None, also_at: str = "") -> Tuple[Any, str]:
+    """The server, not started yet, and the address with the key that the page needs. It listens on this machine only:
+    `also_at` is the name that a private network, such as Tailscale, gives to what it brings here, with `https://` before
+    it when that is how the network brings it."""
+    keys = keys or _Keys()
+    also_at = also_at.rpartition("://")[2].rstrip("/")
+    server = _bind_server(DEFAULT_HOST, port, _make_handler(Panel(roots), keys, also_at))
+    return server, _address(server.server_port, keys.new())
+
+
+def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page: bool = True, also_at: str = "") -> int:
+    """Opens the first of `roots`, or the list of projects when there is none."""
+    keys, project = _Keys(), project_id(roots[0]) if roots else ""
+
+    def show(at: int) -> None:
+        url = _address(at, keys.new(), project)
+        print(f"Overseer panel: {url}\nThis browser remembers it: from now on {_address(at)} is enough, while the panel is open.", flush=True)
+        if open_page:
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=not already).start()
+
+    already = keys.open_port()
+    if already:
+        show(already)
+        return 0
+    try:
+        server, _ = open_server(roots, port=port, keys=keys, also_at=also_at)
+    except RuntimeError as exc:
+        print(f"[overseer] {exc}", file=sys.stderr)
+        return 1
+    keys.tell_port(server.server_port)
+    show(server.server_port)
+    if also_at:
+        print(f"From another device: {_address(0, keys.new(), project, at=also_at.rstrip('/'))}", flush=True)
+    print("Ctrl+C closes the panel; the agents go on.", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\npanel closed.")
+        return 0
+    finally:
+        server.server_close()
+    return 0

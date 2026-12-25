@@ -172,7 +172,8 @@ class TestEventStream(unittest.TestCase):
 
     def test_a_long_command_is_cut_and_the_session_told_once(self) -> None:
         log = self._events(INIT, INIT, used("Bash", command="x" * 3000), result("ok"))[1]
-        self.assertEqual(log, f"session id: {SESSION}\n▸ $ {'x' * 2000}\n")
+        shown = [line for line in log.splitlines() if not line.startswith("· ")]
+        self.assertEqual(shown, [f"session id: {SESSION}", f"▸ $ {'x' * 2000}"])
 
 
 class TestWhileItWorks(EventsCase):

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -16 284 256" role="img" aria-label="Codex, a frog">
+  <g class="m-all">
+    <g class="m-body">
+      <path d="M58 226Q52 212 72 208L104 212Q108 226 100 227Z" fill="#2c8f50"/><path d="M182 226Q188 212 168 208L136 212Q132 226 140 227Z" fill="#2c8f50"/>
+      <path d="M72 218C60 178 84 144 120 144C156 144 180 178 168 218Q120 231 72 218Z" fill="#48b970"/>
+      <path d="M120 160C145 160 153 184 147 210Q120 220 93 210C87 184 95 160 120 160Z" fill="#daf6cf"/>
+      <path d="M120 176L134 190L120 204L106 190Z" fill="none" stroke="#48b970" stroke-width="4.500" stroke-linejoin="round"/><path d="M120 184L126 190L120 196L114 190Z" fill="#48b970"/>
+      <path d="M86 172Q70 184 78 204" fill="none" stroke="#379f5c" stroke-width="17" stroke-linecap="round"/>
+    </g>
+    <g class="m-head">
+      <ellipse cx="120" cy="118" rx="72" ry="45" fill="#48b970"/>
+      <g data-slot="hat" transform="translate(120 82) scale(.820)"/>
+      <circle cx="75" cy="76" r="26" fill="#48b970"/><circle cx="165" cy="76" r="26" fill="#48b970"/>
+      <circle cx="75" cy="76" r="18.500" fill="#fff"/><circle cx="165" cy="76" r="18.500" fill="#fff"/>
+      <g class="m-eyes"><ellipse cx="78" cy="78" rx="9.500" ry="11" fill="#123420"/><ellipse cx="162" cy="78" rx="9.500" ry="11" fill="#123420"/><circle cx="81.500" cy="73.500" r="3.500" fill="#fff"/><circle cx="165.500" cy="73.500" r="3.500" fill="#fff"/></g>
+      <g class="m-lids"><circle cx="75" cy="76" r="19.500" fill="#3aa661"/><circle cx="165" cy="76" r="19.500" fill="#3aa661"/><path d="M60 80Q75 91 90 80M150 80Q165 91 180 80" fill="none" stroke="#123420" stroke-width="4" stroke-linecap="round"/></g>
+      <circle cx="112" cy="108" r="2.400" fill="#1f6b3b"/><circle cx="128" cy="108" r="2.400" fill="#1f6b3b"/>
+      <path class="m-mouth" d="M80 124Q120 152 160 124" fill="none" stroke="#1f6b3b" stroke-width="4.500" stroke-linecap="round"/>
+      <g class="m-dead"><path d="M66 67L84 85M84 67L66 85M156 67L174 85M174 67L156 85" fill="none" stroke="#123420" stroke-width="5.500" stroke-linecap="round"/><path d="M127 137V146Q134 156 141 146V137Z" fill="#ff8fa3"/></g>
+      <ellipse cx="68" cy="122" rx="10" ry="5.500" fill="#ff9fae" opacity=".6"/><ellipse cx="172" cy="122" rx="10" ry="5.500" fill="#ff9fae" opacity=".6"/>
+      <g data-slot="ears" transform="translate(120 74) scale(1.240)"/>
+    </g>
+    <g class="m-arm">
+      <path d="M154 174Q174 182 192 172" fill="none" stroke="#379f5c" stroke-width="17" stroke-linecap="round"/>
+      <g data-slot="tool" transform="translate(196 166) rotate(16)"/>
+      <circle cx="195" cy="169" r="10.500" fill="#48b970"/>
+    </g>
+  </g>
+</svg>

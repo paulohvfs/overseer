@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Overseer</title>
+<link rel="icon" type="image/svg+xml" href="/art/overseer.svg">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="apple-touch-icon" href="/art/app-full-512.png">
+<meta name="theme-color" content="#162a33" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfdfc" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="/panel.css">
+</head>
+<body>
+<div id="art" hidden></div>
+<nav id="rail" aria-label="Agents and projects"></nav>
+<main id="view" tabindex="-1"></main>
+<div id="toasts" role="status" aria-live="polite"></div>
+<dialog id="sheet"></dialog>
+<noscript>The panel needs JavaScript.</noscript>
+<script src="/panel.js" type="module"></script>
+</body>
+</html>

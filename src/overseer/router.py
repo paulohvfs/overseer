@@ -22,7 +22,7 @@ class RouteDecision:
 
 
 def _earliest_reset(quotas: Dict[str, ProviderQuota], now: float) -> Optional[float]:
-    resets = [r for q in quotas.values() if (r := q.earliest_reset(now)) is not None]
+    resets = [r for q in quotas.values() if (r := q.back_at(now)) is not None]
     return min(resets) if resets else None
 
 
@@ -39,9 +39,9 @@ def _pick_best(candidates: Dict[str, ProviderQuota], now: float) -> tuple[str, P
     )
 
 
-def _failed_logins(quotas: Dict[str, ProviderQuota]) -> str:
-    """The providers that only a login keeps out: the user can solve that."""
-    return "".join(f"; {name}: {q.reason}" for name, q in quotas.items() if q.status == "login_failed")
+def _solvable(quotas: Dict[str, ProviderQuota]) -> str:
+    """The providers that a login or a choice of the user keeps out: the user can solve that."""
+    return "".join(f"; {name}: {q.reason}" for name, q in quotas.items() if q.status in ("login_failed", "left_out", "unpaid"))
 
 
 def _quota_brief(q: ProviderQuota, now: float) -> str:
@@ -94,7 +94,7 @@ def select_provider(
     if not eligible:
         return RouteDecision(
             provider=None,
-            reason=f"no eligible provider{_failed_logins(quotas) or ' within quota limits'}",
+            reason=f"no eligible provider{_solvable(quotas) or ' within quota limits'}",
             requires_user_pause=True,
             earliest_reset=_earliest_reset(quotas, ts),
         )
@@ -108,7 +108,7 @@ def select_provider(
                 provider=None,
                 reason=(
                     f"mandatory cross-review: only '{implementer_provider}' has quota, "
-                    f"and the implementer cannot review its own work{_failed_logins(quotas)}"
+                    f"and the implementer cannot review its own work{_solvable(quotas)}"
                 ),
                 cross_review=False,
                 requires_user_pause=True,

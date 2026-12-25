@@ -13,9 +13,9 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, TextIO, Tuple, Type, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
 
-from .specialists import ROLE_ALIASES, get_specialist
+from .specialists import ROLE_ALIASES, SpecialistProfile, get_specialist
 from .state import atomic_write_text
 
 # A phrase such as "rate limit" only reads as an error when the message stops there or says what
@@ -35,6 +35,12 @@ AUTH_BANNERS = (
     r"[^\n]{0,200}(?:run /login|sign in again|log in again)",
     r"failed to authenticate: (?:oauth|your claude\.ai login|this login)\b",
     r"your (?:(?:access |refresh )?token|authentication session) could not be refreshed",
+)
+
+# Not a limit that comes back by itself: the account has no plan that includes the CLI.
+PLAN_BANNERS = (
+    r"claude code can['’]t use your claude subscription\b",
+    r"to use codex with your chatgpt plan, upgrade to\b",
 )
 
 # Technical wording, also common in code and prose: only looked for in a provider's own error message.
@@ -61,6 +67,7 @@ AUTH_ERROR_PATTERNS = (
 _ERROR_KINDS = tuple(
     (status, reason, re.compile("|".join(banners), re.I), re.compile("|".join(banners + patterns), re.I))
     for status, reason, banners, patterns in (
+        ("PLAN_ENDED", "the plan of the account ended", PLAN_BANNERS, ()),
         ("RATE_LIMIT", "rate limit / quota reached", LIMIT_BANNERS, RATE_LIMIT_PATTERNS),
         ("AUTH_ERROR", "provider authentication error", AUTH_BANNERS, AUTH_ERROR_PATTERNS),
     )
@@ -74,8 +81,11 @@ _ERROR_LINE = re.compile(
 )
 # How the log of an agent that prints events tells what it did: the tools that it used, and its own words.
 TOOL_MARK, SAID_MARK = "▸ ", "◦ "
+# What the label of a tool leaves out, as JSON: the command or the path it was called with, and later how it ended.
+# The panel shows it; the terminal does not.
+STEP_MARK = "· "
 # glog info/warning lines: routine noise (agy logs "not logged into Antigravity" on every run).
-_ROUTINE_LOG_LINE = re.compile(rf"[IWD]\d{{4}} \d\d:|{TOOL_MARK}|{SAID_MARK}")
+_ROUTINE_LOG_LINE = re.compile(rf"[IWD]\d{{4}} \d\d:|{TOOL_MARK}|{SAID_MARK}|{STEP_MARK}")
 # The message that explains why a CLI stopped is at the end of its log; what comes before it is the
 # transcript of the work (diffs, sources, test output).
 _ERROR_TAIL_LINES = 20
@@ -88,7 +98,7 @@ STATUS_TOKENS = ("NEEDS_CONTEXT", "BLOCKED", "DONE_WITH_CONCERNS", "DONE")
 class ProviderResult:
     provider: str
     role: str
-    status: str  # DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED | RATE_LIMIT | AUTH_ERROR | TIMEOUT | CRASH
+    status: str  # DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED | RATE_LIMIT | AUTH_ERROR | PLAN_ENDED | TIMEOUT | CRASH
     exit_code: int
     out_path: pathlib.Path
     log_path: pathlib.Path
@@ -502,6 +512,21 @@ def _tool_label(name: str, arguments: object) -> str:
     return f"Running {name.removeprefix('mcp__').replace('__', ' ')}"
 
 
+def _step_note(**told: object) -> str:
+    return STEP_MARK + json.dumps({name: value for name, value in told.items() if value not in (None, "")}, ensure_ascii=True)
+
+
+def _step_details(name: str, arguments: object) -> Dict[str, str]:
+    """What a tool was called with, in full where the label has only a description or the name of a file."""
+    values = arguments if isinstance(arguments, dict) else {}
+    details = {"tool": name}
+    for key, names in (("command", ("command",)), ("path", ("file_path", "notebook_path")), ("query", ("pattern", "query", "url"))):
+        value = next((values[n] for n in names if isinstance(values.get(n), str)), "")
+        if value:
+            details[key] = value[:4000]
+    return details
+
+
 class EventStream:
     """Follows a CLI that prints what happens as it happens, one JSON object to a line (Claude Code, with
     `--output-format stream-json`). What the agent does goes to the log, for the activity panel, and the answer
@@ -523,7 +548,7 @@ class EventStream:
         if last:
             lines.append(self._unfinished)
             self._unfinished = b""
-        notes = [note for line in lines for note in self._take(line.decode("utf-8", "replace"))]
+        notes = [note for line in lines for note in self.notes_of(line.decode("utf-8", "replace"))]
         if last:
             notes += self._say("")
             if self._answers is not None:  # then these are messages of the CLI
@@ -540,7 +565,7 @@ class EventStream:
         before, self._said = self._said, " ".join(text.split())
         return [f"{SAID_MARK}{before[:2000]}"] if before else []
 
-    def _take(self, line: str) -> List[str]:
+    def notes_of(self, line: str) -> List[str]:
         """The lines that the log gets for this one."""
         try:
             event = json.loads(line)
@@ -555,13 +580,24 @@ class EventStream:
         if kind == "result":
             return self._result(event)
         message = event.get("message")
-        blocks = message.get("content") if kind == "assistant" and isinstance(message, dict) else None
+        blocks = message.get("content") if kind in ("assistant", "user") and isinstance(message, dict) else None
+        if kind == "user":  # what the tools answered
+            return [
+                _step_note(id=block.get("tool_use_id"), at=event.get("timestamp"), ok=not block.get("is_error"))
+                for block in (blocks if isinstance(blocks, list) else ())
+                if isinstance(block, dict) and block.get("type") == "tool_result"
+            ]
         notes: List[str] = []
         for block in blocks if isinstance(blocks, list) else ():
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use":
-                notes += [*self._say(""), f"{TOOL_MARK}{_tool_label(str(block.get('name') or 'a tool'), block.get('input'))}"]
+                name = str(block.get("name") or "a tool")
+                notes += [
+                    *self._say(""),
+                    f"{TOOL_MARK}{_tool_label(name, block.get('input'))}",
+                    _step_note(id=block.get("id"), at=event.get("timestamp"), **_step_details(name, block.get("input"))),
+                ]
             text = block.get("text") or block.get("thinking")
             if isinstance(text, str) and text.strip() and not event.get("parent_tool_use_id"):  # not of an agent of the agent
                 notes += self._say(text)
@@ -764,6 +800,12 @@ class ProviderAdapter:
         self.repo_root = repo_root.resolve()
         self.env = dict(env)
         self.agent_files = dict(agent_files or {})
+        # Role -> model and effort that the user chose in the panel for this agent.
+        self.tuning: Mapping[str, Mapping[str, str]] = {}
+
+    def profile_for(self, role: str) -> SpecialistProfile:
+        profile = get_specialist(role)
+        return profile.tuned_for(self.name, self.tuning.get(profile.role, {}))
 
     def _prepare_role_prompt(self, role: str, prompt_path: pathlib.Path, out_path: pathlib.Path) -> pathlib.Path:
         canonical = ROLE_ALIASES.get(role, role)
@@ -782,7 +824,7 @@ class ProviderAdapter:
         if not spec_text:
             return prompt_path
         orig = prompt_path.read_text(encoding="utf-8")
-        profile = get_specialist(role)
+        profile = self.profile_for(role)
         combined = f"Overseer · {profile.label} ({profile.describe_for(self.name)})\n\n{spec_text}\n\n---\n\n{orig}"
         enriched = out_path.with_name(f"{out_path.stem}.role-prompt.md")
         atomic_write_text(enriched, combined)
@@ -949,7 +991,7 @@ class ClaudeAdapter(ProviderAdapter):
         log_path: pathlib.Path,
         resume_id: Optional[str] = None,
     ) -> List[str]:
-        profile = get_specialist(role)
+        profile = self.profile_for(role)
         prompt_text = prompt_path.read_text(encoding="utf-8")
         model = self.env.get("OVERSEER_CLAUDE_MODEL", profile.claude_model)
         effort = self.env.get("OVERSEER_CLAUDE_EFFORT", profile.claude_effort)
@@ -984,7 +1026,7 @@ class CodexAdapter(ProviderAdapter):
         log_path: pathlib.Path,
         resume_id: Optional[str] = None,
     ) -> List[str]:
-        profile = get_specialist(role)
+        profile = self.profile_for(role)
         prompt_text = prompt_path.read_text(encoding="utf-8")
         effort = self.env.get("OVERSEER_CODEX_EFFORT", profile.codex_effort)
         sandbox = self.env.get("OVERSEER_CODEX_SANDBOX", profile.codex_sandbox)
@@ -997,6 +1039,7 @@ class CodexAdapter(ProviderAdapter):
             sandbox,
             "-c",
             f'model_reasoning_effort="{effort}"',
+            *(["-m", profile.codex_model] if profile.codex_model else []),
             "-o",
             str(out_path),
             prompt_text,
@@ -1019,7 +1062,7 @@ class AntigravityAdapter(ProviderAdapter):
         log_path: pathlib.Path,
         resume_id: Optional[str] = None,
     ) -> List[str]:
-        profile = get_specialist(role)
+        profile = self.profile_for(role)
         prompt_text = prompt_path.read_text(encoding="utf-8")
         model = self.env.get("OVERSEER_AGY_MODEL", profile.agy_model)
         cmd = [

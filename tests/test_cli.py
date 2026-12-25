@@ -271,7 +271,7 @@ class TestContinueExitCode(CliCase):
     ) -> Tuple[object, str, bool]:
         """Runs `overseer continue` over a loop that ends as described: (exit code, stderr, REPL opened)."""
 
-        def loop(ov: Overseer, _goal: str, *, max_steps: int = 10) -> List[TurnOutcome]:
+        def loop(ov: Overseer, _goal: str, *, max_steps: int = 10, always: bool = False) -> List[TurnOutcome]:
             for name, value in flags.items():
                 self.assertTrue(hasattr(ov, name), name)
                 setattr(ov, name, value)

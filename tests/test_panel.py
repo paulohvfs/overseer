@@ -1,0 +1,654 @@
+"""The panel: who may use it, what it shows, and that what the user asks there reaches the agents."""
+
+from __future__ import annotations
+
+import contextlib
+import http.client
+import io
+import json
+import os
+import pathlib
+import re
+import tempfile
+import threading
+import unittest
+import xml.etree.ElementTree as ElementTree
+from typing import Any, Dict, Optional, Tuple
+from unittest import mock
+
+from overseer import accounts, live, orchestrator, panel, router, tell
+from overseer.config import OverseerConfig
+from overseer.quotas import ProviderQuota
+from overseer.team import TEAM_NAME, Team, load_team
+from overseer.about import instructions_of, models_of, skills_of
+
+from .helpers import Harness, ScriptedClis, git, implement_then_approve, next_author_date, reply_implemented, result, run_repl, system_path, wait_for
+
+JSON = "application/json"
+
+
+class PanelCase(unittest.TestCase):
+    """A panel over one repository. The state of the user goes to the temporary directory too, and no real agent is in
+    the PATH: a message that nobody hears starts one."""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = pathlib.Path(td.name).resolve()
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state"), "HOME": str(self.root / "home"), "PATH": system_path()})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def in_this_process(self) -> None:
+        """The Overseer of these tests runs in the process of the panel, whose own lock counts as a leftover."""
+        real = panel.owner_is_running
+        patched = mock.patch.object(panel, "owner_is_running", lambda owner: owner.get("pid") == os.getpid() or real(owner))
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def open_panel(self, repo: pathlib.Path) -> None:
+        self.repo, self.id = repo, live.project_id(repo)
+        server, url = panel.open_server([repo], port=0)
+        self.port, self.token = server.server_port, url.split("#token=")[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def ask(self, path: str, body: Optional[Dict[str, Any]] = None, *, raw: bytes = b"", **headers: str) -> Tuple[int, bytes]:
+        sent = {"X-Overseer-Token": self.token, "Content-Type": JSON, **{k.replace("_", "-"): v for k, v in headers.items()}}
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            data = raw or (json.dumps(body).encode() if body is not None else None)
+            connection.request("GET" if data is None else "POST", path, data, sent)
+            reply = connection.getresponse()
+            return reply.status, reply.read()
+        finally:
+            connection.close()
+
+    def get(self, name: str, **query: str) -> Dict[str, Any]:
+        text = "&".join(f"{k}={v}" for k, v in {"project": self.id, **query}.items())
+        code, body = self.ask(f"/api/{name}?{text}")
+        self.assertEqual(code, 200, body)
+        return json.loads(body)
+
+    def post(self, name: str, **body: Any) -> Tuple[int, Dict[str, Any]]:
+        code, reply = self.ask(f"/api/{name}", {"project": self.id, **body})
+        return code, json.loads(reply)
+
+
+class TestWhoMayUseIt(PanelCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.open_panel(Harness(self.root, implement_then_approve).repo)
+
+    def test_only_the_page_with_the_token(self) -> None:
+        self.assertEqual(self.ask("/api/projects")[0], 200)
+        for name, headers in (("no token", {"X_Overseer_Token": ""}), ("another token", {"X_Overseer_Token": "é"}), ("another name", {"Host": f"evil.test:{self.port}"}), ("another site", {"Origin": "https://evil.test"})):
+            with self.subTest(name):
+                headers = {k: v.encode("utf-8").decode("latin-1") for k, v in headers.items()}
+                self.assertEqual(self.ask("/api/projects", **headers)[0], 403)
+                self.assertEqual(self.ask("/api/control", {"project": self.id, "action": "stop"}, **headers)[0], 403)
+        self.assertEqual(self.ask("/api/control", raw=b"action=stop", Content_Type="application/x-www-form-urlencoded")[0], 403)
+        self.assertEqual(self.ask("/api/control", raw=b"[1]")[0], 400)
+
+    def test_a_browser_keeps_its_key_and_the_disk_does_not_have_it(self) -> None:
+        path = self.root / "state" / "overseer" / "panel.json"
+        first = self.token
+        self.assertNotIn(first, path.read_text(encoding="utf-8"))
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.open_panel(self.repo)  # another day, another panel
+        self.assertNotEqual(self.token, first)
+        for key, code in ((first, 200), (self.token, 200), (live.read_json(path)["keys"][0], 403), ("", 403)):
+            with self.subTest(code=code):
+                self.assertEqual(self.ask("/api/projects", X_Overseer_Token=key)[0], code)
+        for text in ("{", "[]", '{"keys": 3}', '{"keys": [1, "é"]}'):
+            path.write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertEqual([self.ask("/api/projects", X_Overseer_Token=key)[0] for key in (first, self.token)], [403, 200])
+
+    def test_a_key_in_use_outlives_the_ones_that_were_only_printed(self) -> None:
+        printed = panel._Keys().new()
+        self.assertEqual(self.ask("/api/projects")[0], 200)  # an app on a phone, which has no address bar for another link
+        for _ in range(panel.KEYS_KEPT):
+            panel._Keys().new()
+        another_day = panel._Keys()
+        self.assertEqual([another_day.opens(key) for key in (self.token, printed)], [True, False])
+        kept = live.read_json(self.root / "state" / "overseer" / "panel.json") or {}
+        self.assertEqual([len(kept[name]) for name in ("keys", "browsers")], [panel.KEYS_KEPT, 1])
+
+    def test_another_name_only_when_the_user_gave_it(self) -> None:
+        name = "mac.tail.ts.net:4820"
+        ways = ({"Host": name}, {"Host": name, "Origin": f"http://{name}"}, {"Host": name, "Origin": "https://evil.test"}, {"Host": name, "X_Overseer_Token": ""}, {"Host": "evil.test"})
+        self.assertEqual({self.ask("/api/projects", **headers)[0] for headers in ways}, {403})
+        server, url = panel.open_server([self.repo], port=0, also_at="Mac.tail.ts.net:4820")
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port, self.token = server.server_port, url.split("#token=")[1]
+        self.assertEqual(server.server_address[0], "127.0.0.1")
+        self.assertEqual([self.ask("/api/projects", **headers)[0] for headers in ways], [200, 200, 403, 403, 403])
+        self.assertEqual(panel._address(0, "k", at=name), f"http://{name}/#token=k")
+
+    def test_the_other_name_may_come_with_https(self) -> None:
+        server, url = panel.open_server([self.repo], port=0, also_at="https://mac.tail.ts.net:4820/")
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port, self.token = server.server_port, url.split("#token=")[1]
+        self.assertEqual(self.ask("/api/projects", Host="mac.tail.ts.net:4820", Origin="https://mac.tail.ts.net:4820")[0], 200)
+        self.assertEqual(panel._address(0, "k", at="https://mac.tail.ts.net:4820"), "https://mac.tail.ts.net:4820/#token=k")
+
+    def test_a_second_panel_opens_the_first(self) -> None:
+        keys = panel._Keys()
+        keys.tell_port(self.port)
+        self.assertEqual(keys.open_port(), 0)  # a file of this very process is a leftover
+        self.in_this_process()
+        said = io.StringIO()
+        with mock.patch.object(panel, "open_server", side_effect=AssertionError("a second server")), contextlib.redirect_stdout(said):
+            self.assertEqual(panel.run([self.repo], open_page=False), 0)
+        url = said.getvalue().split()[2]
+        self.assertTrue(url.startswith(f"http://127.0.0.1:{self.port}/#token=") and url.endswith(f"&project={self.id}"), url)
+        self.assertEqual(self.ask("/api/projects", X_Overseer_Token=url.split("#token=")[1].split("&")[0])[0], 200)
+
+    def test_it_finds_the_other_repositories(self) -> None:
+        for name in ("beta", "alpha", ".hidden", "no-repo"):
+            (self.repo.parent / name / ("x" if name == "no-repo" else ".git")).mkdir(parents=True)
+        usual = pathlib.Path(os.environ["HOME"]) / "Projects" / "game"
+        (usual / ".git").mkdir(parents=True)
+        (usual / ".overseer").mkdir()
+        found = self.get("found")["found"]
+        self.assertEqual([(r["name"], r["used"]) for r in found], [("game", True), ("alpha", False), ("beta", False)])
+        code, made = self.post("projects/add", path=found[1]["path"])
+        self.assertEqual((code, made["id"] in [p["id"] for p in self.get("projects")["projects"]]), (200, True))
+        self.assertNotIn("alpha", [r["name"] for r in self.get("found")["found"]])
+
+    def test_the_page_needs_no_token_and_tells_nothing(self) -> None:
+        code, page = self.ask("/", X_Overseer_Token="")
+        self.assertEqual(code, 200)
+        self.assertNotIn(self.token.encode(), page)
+        self.assertNotIn(self.repo.name.encode() + b"/", page)
+        for path in ("/../panel.py", "/art/../../panel.py", "/%2e%2e/panel.py", "/nothing.js"):
+            self.assertNotEqual(self.ask(path, X_Overseer_Token="")[0], 200, path)
+
+    def test_only_files_that_it_shows(self) -> None:
+        secret = self.root / "secret.png"
+        secret.write_bytes(b"x")
+        for path in (str(secret), "/etc/hosts", "../secret.png"):
+            for name in ("file", "text"):
+                self.assertEqual(self.ask(f"/api/{name}?project={self.id}&path={path}")[0], 404, path)
+        self.assertEqual(self.ask("/api/overview?project=nothing")[0], 404)
+
+    def test_a_project_is_the_top_of_a_repository(self) -> None:
+        for path in ("", "repo", str(self.root / "nothing"), str(self.root)):
+            self.assertEqual(self.post("projects/add", path=path)[0], 400, path)
+        self.assertEqual(self.post("projects/add", path=str(self.repo)), (200, {"id": self.id}))
+        self.assertEqual([p["id"] for p in self.get("projects")["projects"]], [self.id])
+
+
+class TestItsFiles(unittest.TestCase):
+    def test_everything_that_the_page_names_is_there(self) -> None:
+        web = panel.WEB_DIR
+        script = (web / "panel.js").read_text(encoding="utf-8")
+        pictures = {p.stem: ElementTree.parse(p).getroot() for p in (web / "art").glob("*.svg")}
+        names = re.search(r"const names = \[([^\]]+)\]", script)
+        self.assertEqual(set(re.findall(r"'(\w+)'", names.group(1) if names else "")), set(pictures))
+        ids = {e.get("id") for e in pictures["gear"].iter()} | {e.get("id") for e in pictures["icons"].iter()}
+        for role in panel.SPECIALISTS:
+            self.assertLessEqual({f"hat-{role}", f"tool-{role}"}, ids)
+            self.assertIn(f"  {role}: '", script.replace(", ", "\n  "))
+        self.assertLessEqual(set(re.findall(r"icon\('(i-[a-z]+)'\)", script)), ids)
+
+    def test_no_script_or_style_that_the_policy_refuses(self) -> None:
+        page = (panel.WEB_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)|<style|\sstyle=|\son\w+=|https?://", page))
+        self.assertIsNone(re.search(r"\binnerHTML|insertAdjacentHTML|\beval\(|document\.write", (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")))
+
+    def test_it_can_be_installed_as_an_app(self) -> None:
+        files, page = panel._web_files(), (panel.WEB_DIR / "index.html").read_text(encoding="utf-8")
+        app = json.loads((panel.WEB_DIR / "app.webmanifest").read_text(encoding="utf-8"))
+        self.assertIn('<link rel="manifest" href="/app.webmanifest">', page)
+        self.assertEqual((app["start_url"], app["scope"], app["display"]), ("/", "/", "standalone"))
+        self.assertEqual({(i["sizes"], i.get("purpose", "any")) for i in app["icons"]}, {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")})
+        for picture in app["icons"]:
+            head = files[picture["src"]].read_bytes()[:24]
+            self.assertEqual((head[:8], "x".join(str(int.from_bytes(head[at:at + 4], "big")) for at in (16, 20))), (b"\x89PNG\r\n\x1a\n", picture["sizes"]))
+
+    def test_the_worker_keeps_the_page_and_nothing_of_a_project(self) -> None:
+        worker = (panel.WEB_DIR / "worker.js").read_text(encoding="utf-8")
+        kept = set(re.findall(r"'(/[^']*)'", worker.split("const PAGE = [")[1].split("]")[0]))
+        self.assertEqual(kept, {"/", "/panel.css", "/panel.js", *(f"/art/{p.name}" for p in (panel.WEB_DIR / "art").glob("*.svg"))})
+        self.assertIn("!PAGE.includes(pathname)) return;", worker)
+
+    def test_the_plain_words_are_for_what_overseer_still_says(self) -> None:
+        """A notice that is worded in another way would show up in the page as in the terminal."""
+        script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
+        said = "".join(pathlib.Path(m.__file__).read_text(encoding="utf-8") for m in (orchestrator, router))
+        forms = re.findall(r"^  \[/\^(.*?)/s?, \(", script.split("const PLAIN = [")[1].split("\n];")[0], re.M)
+        self.assertGreater(len(forms), 15)
+        for form in forms:
+            words = max((w.strip() for w in re.split(r"\(\?:.*?\)\??|\\[a-zS]\+?|[()\[\]\\.*+?$/]+", form)), key=len)
+            with self.subTest(form=form):
+                for part in words.split(": "):  # a notice may be a reason after what it is about
+                    self.assertIn(part, said)
+
+
+class TestWhileItRuns(PanelCase):
+    """The loop runs in a thread, and stops in the turn of the implementer until the test lets it go on."""
+
+    def start(self, **config: Any) -> Harness:
+        self.in_this_process()
+        self.reached, self.go_on = threading.Event(), threading.Event()
+        self.addCleanup(self.go_on.set)
+
+        def behaviour(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> Any:
+            if role == "implement" and not self.reached.is_set():
+                (h.repo / "lamp.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+                out.with_name(f"{out.name}.log").write_text("codex\nI will draw it.\nexec\n/bin/zsh -lc 'draw lamp.svg' in /r\n", encoding="utf-8")
+                self.reached.set()
+                self.go_on.wait(20)
+            return implement_then_approve(h, provider, role, prompt, out) if role != "explore" else reply_implemented(h, provider, role, out, name="seen.txt")
+
+        h = Harness(self.root, behaviour, **config)
+        self.open_panel(h.repo)
+        self.loop = threading.Thread(target=h.run, kwargs={"max_steps": 2}, daemon=True)
+        self.loop.start()
+        self.addCleanup(self.loop.join, 20)
+        self.addCleanup(self.go_on.set)
+        self.assertTrue(self.reached.wait(20))
+        return h
+
+    def finish(self) -> None:
+        self.go_on.set()
+        self.loop.join(30)
+        self.assertFalse(self.loop.is_alive())
+
+    def test_it_shows_who_works_and_on_what(self) -> None:
+        self.start()
+        seen = self.get("overview")
+        self.assertEqual((seen["running"], seen["live"]["phase"], seen["live"]["provider"], seen["live"]["step"], seen["live"]["goal"]), (True, "turn", "codex", 1, "Build feature"))
+        self.assertEqual({a["name"]: a["state"] for a in seen["agents"]}["codex"], "working")
+        self.assertEqual(seen["now"]["headline"], "Codex is building the next piece (step 1).")
+        turn = self.get("turn", agent="codex")
+        self.assertTrue(turn["turn"]["running"])
+        self.assertEqual((turn["story"]["said"], turn["story"]["now"]["command"]), ("I will draw it.", "draw lamp.svg"))
+        self.assertEqual([(a["name"], a["made"]) for a in turn["assets"]], [("lamp.svg", True)])
+        code, body = self.ask(f"/api/file?project={self.id}&path={turn['assets'][0]['path']}")
+        self.assertEqual((code, body[:4]), (200, b"<svg"))
+        self.finish()
+        self.assertFalse(self.get("overview")["running"])
+        ended = self.get("turn", agent="codex", log=turn["turn"]["log"])
+        self.assertEqual((ended["turn"]["running"], ended["turn"]["role"], ended["turn"]["step"]), (False, "implement", 1))
+        self.assertIn("was", ended["story"]["headline"])
+        self.assertNotIn("running", ended["chapters"][-1]["steps"][-1])
+
+    def test_a_message_reaches_the_agent_and_the_role_that_the_user_chose(self) -> None:
+        h = self.start()
+        self.assertEqual(self.post("send", agent="antigravity", role="explore", text="Where are the lamps?", mode="next"), (200, {"result": "queued"}))
+        self.assertTrue(wait_for(lambda: bool(live.read_json(h.repo / ".overseer" / live.LIVE_NAME).get("queue"))))
+        self.assertEqual(self.get("overview")["live"]["queue"][0]["to"], "antigravity")
+        self.finish()
+        self.assertIn("Where are the lamps?", next(text for name, role, text in h.prompts if (name, role) == ("antigravity", "explore")))
+
+    def test_pause_waits_for_the_step_and_can_be_taken_back(self) -> None:
+        h = self.start()
+        for action, told in (("pause", "pause"), ("resume", ""), ("pause", "pause")):
+            self.assertEqual(self.post("control", action=action)[0], 200)
+            self.assertTrue(wait_for(lambda told=told: live.read_json(h.repo / ".overseer" / live.LIVE_NAME).get("pausing") == told), action)
+        self.finish()
+        self.assertEqual([role for _name, role in h.calls].count("implement"), 1)
+
+    def test_cross_review_turned_off_while_an_agent_builds(self) -> None:
+        h = self.start()
+        self.assertTrue(self.get("overview")["team"]["review"])
+        self.assertEqual(self.post("team", review=False)[0], 200)
+        self.finish()
+        self.assertEqual(h.review_calls(), [])
+        self.assertIn("Nobody reviews", h.notices())
+        self.assertFalse(self.get("overview")["gates"]["review"])
+
+    def test_turned_on_again_before_the_step_ends(self) -> None:
+        h = self.start(cross_review=False)
+        self.assertEqual(self.post("team", review=True)[0], 200)
+        self.finish()
+        self.assertTrue(h.review_calls())
+
+    def test_what_is_refused(self) -> None:
+        self.start()
+        for body in ({"agent": "codex", "text": " "}, {"agent": "codex", "text": "/stop"}, {"agent": "nobody", "text": "hi"}, {"agent": "codex", "role": "boss", "text": "hi"}, {"agent": "codex", "text": "x" * (live.MAX_PROMPT_CHARS + 1)}):
+            self.assertEqual(self.post("send", mode="next", **body)[0], 400, str(body)[:60])
+        self.assertEqual(self.post("control", action="shutdown")[0], 400)
+
+
+class TestWithoutALoop(PanelCase):
+    def test_an_older_overseer_does_not_hear_and_the_user_is_told(self) -> None:
+        self.in_this_process()
+        h = Harness(self.root, implement_then_approve)
+        self.open_panel(h.repo)
+        with h.ov.store.acquire_lock():
+            self.assertFalse(self.get("overview")["live"]["talks"])
+            for name, body in (("send", {"agent": "codex", "text": "hi", "mode": "next"}), ("control", {"action": "stop"})):
+                code, reply = self.post(name, **body)
+                self.assertEqual(code, 409)
+                self.assertIn("older version", reply["error"])
+        self.assertEqual(live.take_requests(h.repo), [])
+
+    def test_nothing_to_stop(self) -> None:
+        self.open_panel(Harness(self.root, implement_then_approve).repo)
+        self.assertEqual(self.post("control", action="stop")[0], 409)
+
+    def test_a_decision_is_answered_once_it_was_read(self) -> None:
+        h = Harness(self.root, implement_then_approve)
+        self.open_panel(h.repo)
+        (h.repo / ".overseer").mkdir(exist_ok=True)
+        (h.repo / ".overseer" / "decisions.json").write_text(json.dumps([{"id": "pier", "title": "Colour?", "options": [{"id": "a", "text": "Amber"}]}]), encoding="utf-8")
+        shown = self.get("overview")["decisions"][0]
+        self.assertEqual((shown["id"], shown["answer"]), ("pier", ""))
+        self.assertEqual(self.post("answer", id="pier", option="a", note="", question="another")[0], 409)
+        self.assertEqual(self.post("answer", id="pier", option="a", note="like honey", question=shown["question"])[0], 200)
+        self.assertIn("honey", self.get("overview")["decisions"][0]["answer"])
+
+    def test_an_asset_and_what_it_was_before(self) -> None:
+        h = Harness(self.root, implement_then_approve)
+        (h.repo / "bay.svg").write_text("<svg>old</svg>", encoding="utf-8")
+        git(h.repo, "add", "-A")
+        next_author_date()
+        git(h.repo, "commit", "-q", "-m", "bay")
+        (h.repo / "bay.svg").write_text("<svg>new</svg>", encoding="utf-8")
+        self.open_panel(h.repo)
+        asset = next(a for a in self.get("overview")["assets"] if a["name"] == "bay.svg")
+        self.assertEqual((asset["change"], bool(asset["before"])), ("M", True))
+        for before, text in (("", b"<svg>new</svg>"), ("1", b"<svg>old</svg>")):
+            self.assertEqual(self.ask(f"/api/file?project={self.id}&path={asset['path']}&before={before}"), (200, text))
+
+
+class TestStart(PanelCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.h = Harness(self.root, implement_then_approve, claude_5h=10.0)
+        self.open_panel(self.h.repo)
+
+    def test_it_starts_the_loop_in_a_process_of_its_own(self) -> None:
+        with mock.patch.object(tell, "_run") as ran, mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": []}):
+            for goal, steps, said in (("Draw", 3, "3"), ("", None, "")):
+                self.assertEqual(self.post("start", goal=goal, steps=steps)[0], 200)
+                ran.assert_called_with([str(self.h.repo), "--loop", said], goal)
+            self.assertEqual(self.post("start", goal="Draw", always=True)[0], 200)
+            ran.assert_called_with([str(self.h.repo), "--loop", "always"], "Draw")
+            for wrong in ({"always": True, "steps": 3}, {"always": "yes"}):
+                self.assertEqual(self.post("start", goal="x", **wrong)[0], 400, wrong)
+            for steps in (0, 1001, "3", True, 1.5):
+                with self.subTest(steps=steps):
+                    self.assertEqual(self.post("start", goal="x", steps=steps)[0], 400)
+            self.assertEqual(ran.call_count, 3)
+
+    def test_always_may_begin_without_quota_and_not_without_agents(self) -> None:
+        def quotas(status: str) -> Dict[str, Any]:
+            return {"quotas": {"codex": ProviderQuota(provider="codex", status=status, reason="why")}, "env": {}, "problems": []}
+
+        for status, always, code in (("limit_reached", False, 409), ("limit_reached", True, 200), ("cooldown", True, 200), ("unavailable", True, 409), ("unpaid", True, 409)):
+            with self.subTest(status=status, always=always), mock.patch.object(tell, "_run") as ran:
+                project = panel.Project(self.h.repo)
+                with mock.patch.object(project, "_usage", mock.Mock(get=lambda: quotas(status))), mock.patch.object(project, "running", lambda: False):
+                    if code == 200:
+                        project.begin("x", None, always)
+                    else:
+                        self.assertRaisesRegex(panel.Refused, "nobody can work now", project.begin, "x", None, always)
+                self.assertEqual(ran.called, code == 200)
+
+    def test_not_twice_and_not_without_anybody(self) -> None:
+        with mock.patch.object(tell, "_run") as ran:
+            code, reply = self.post("start", goal="x", steps=1)  # no agent is installed here
+            self.assertEqual((code, "nobody can work now" in reply["error"] or "cannot start here" in reply["error"]), (409, True), reply)
+            self.in_this_process()
+            with self.h.ov.store.acquire_lock():
+                self.assertEqual(self.post("start", goal="x", steps=1), (409, {"error": "Overseer already runs here"}))
+            ran.assert_not_called()
+
+    def test_the_process_runs_the_loop(self) -> None:
+        with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b" Draw \n"))):
+            made.return_value.loop_failed = False
+            self.assertEqual(tell.main([str(self.h.repo), "--loop", "3"]), 0)
+            made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=3, always=False)
+        with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b"Draw"))):
+            made.return_value.loop_failed = False
+            self.assertEqual(tell.main([str(self.h.repo), "--loop", "always"]), 0)
+            made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=None, always=True)
+
+    def test_a_project_where_overseer_runs_goes_to_the_list_by_itself(self) -> None:
+        other = self.h.repo.parent / "running"
+        (other / ".git").mkdir(parents=True)
+        (other / ".overseer").mkdir()
+        (other / ".overseer" / "lock.json").write_text(json.dumps({"pid": os.getppid()}), encoding="utf-8")
+        self.assertNotIn("running", [r["name"] for r in self.get("found")["found"]])
+        self.assertIn(str(other), [p["path"] for p in self.get("projects")["projects"]])
+
+
+class TestEndedPlan(PanelCase):
+    """An agent that nobody pays for. Without a choice, antigravity and codex share the work."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.h = Harness(self.root, implement_then_approve, claude_5h=10.0)
+        self.open_panel(self.h.repo)
+
+    def pay(self, agent: str, paid: bool) -> int:
+        return self.post("plan", agent=agent, paid=paid)[0]
+
+    def states(self) -> Dict[str, str]:
+        return {a["name"]: a["state"] for a in self.get("overview")["agents"]}
+
+    def test_it_gets_nothing_until_it_is_paid_again(self) -> None:
+        self.assertEqual(self.pay("codex", False), 200)
+        seen = self.get("overview")
+        dead = next(a for a in seen["agents"] if a["name"] == "codex")
+        self.assertEqual((dead["state"], dead["plan"]["by_user"], dead["next"]), ("gone", True, ""))
+        self.assertEqual(seen["team"]["words"], "Claude and Antigravity build and review. Nobody reviews their own work if someone else can.")
+        for name, body in (("send", {"text": "hi", "mode": "next"}), ("tune", {"role": "*", "effort": "high"})):
+            code, reply = self.post(name, agent="codex", **body)
+            self.assertEqual((code, "is retired" in reply["error"]), (409, True), name)
+        self.h.run(max_steps=2)
+        self.assertEqual({who for who, _ in self.h.calls}, {"claude", "antigravity"})
+        self.assertEqual(self.pay("codex", True), 200)
+        self.assertNotEqual(self.states()["codex"], "gone")
+        self.assertTrue(self.h.ov.quotas()["codex"].eligible)
+
+    def test_a_message_that_was_for_it_goes_to_another(self) -> None:
+        self.assertEqual(self.pay("codex", False), 200)
+        outcome = self.h.ov.ask("hello", forced_provider="codex")
+        self.assertEqual((outcome.ok, outcome.provider != "codex"), (True, True))
+        self.assertIn("codex cannot take this: you retired it in the panel", self.h.notices())
+
+    def test_with_one_left_it_does_everything_and_with_none_the_loop_pauses(self) -> None:
+        self.assertEqual([self.pay("codex", False), self.pay("antigravity", False)], [200, 200])
+        self.h.run(max_steps=1)
+        self.assertEqual(set(self.h.calls), {("claude", "implement"), ("claude", "review")})
+        self.assertEqual(self.pay("claude", False), 200)
+        self.assertEqual((set(self.states().values()), self.get("overview")["team"]["words"]), ({"gone"}, "Nobody is left to work here."))
+        self.h.calls.clear()
+        self.h.run(max_steps=1)
+        self.assertEqual(self.h.calls, [])
+        self.assertIn("no eligible provider; claude: you retired it in the panel", self.h.notices())
+
+    def test_the_team_cannot_rest_on_the_dead(self) -> None:
+        self.assertEqual(self.post("team", jobs={"claude": {"build": False}, "antigravity": {"build": False}})[0], 200)
+        self.assertEqual(self.pay("codex", False), 200)
+        self.assertIn("Nobody is left to build", self.get("overview")["team"]["words"])
+        code, reply = self.post("team", jobs={"claude": {"review": False}})
+        self.assertEqual((code, "somebody has to build" in reply["error"]), (400, True))
+        self.assertEqual(self.post("team", jobs={"claude": {"build": True}})[0], 200)
+
+    def test_it_holds_for_the_account_and_not_for_the_repository(self) -> None:
+        self.assertEqual(self.pay("codex", False), 200)
+        for home, gone in (("", True), (str(self.root / "work"), False)):
+            other = OverseerConfig(repo_root=self.root / "other")
+            env = {"HOME": os.environ["HOME"], **({"CODEX_HOME": home} if home else {})}
+            with self.subTest(home=home):
+                self.assertEqual("codex" in accounts.ended_plans(other, {"codex": env}), gone)
+
+    def test_the_cli_says_so(self) -> None:
+        def broke(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> Any:
+            if provider == "codex":
+                return result(provider, role, out, status="PLAN_ENDED", code=1, reason="the plan of the account ended")
+            return implement_then_approve(h, provider, role, prompt, out)
+
+        ov = self.h.new_overseer(broke)
+        outcome = ov.ask("hello", forced_provider="codex")
+        self.assertEqual((outcome.ok, outcome.switched_from), (True, "codex"))
+        quota = ov.quotas()["codex"]
+        self.assertEqual((quota.status, "its own CLI says that the plan ended" in quota.reason), ("unpaid", True))
+        self.h.clock += accounts.RETRY_SECONDS + 1  # it may have been a payment that was late
+        self.assertTrue(ov.quotas()["codex"].eligible)
+
+    def test_switch_tries_again_what_a_cli_said_and_not_what_the_user_said(self) -> None:
+        account = accounts.account_of("codex", self.h.ov.config, {"HOME": os.environ["HOME"]})
+        for by_user, eligible in ((False, True), (True, False)):
+            accounts.end_plan("codex", account, by_user=by_user, now=self.h.clock)
+            self.assertEqual(self.h.ov.quotas()["codex"].status, "unpaid")
+            run_repl(self.h.ov, ["/switch codex"])
+            with self.subTest(by_user=by_user):
+                self.assertEqual(self.h.ov.quotas()["codex"].eligible, eligible)
+        accounts.end_plan("codex", account, by_user=False)  # the word of the user stays
+        self.assertTrue(accounts.ended_plans(self.h.ov.config, {"codex": {"HOME": os.environ["HOME"]}})["codex"].by_user)
+
+    def test_a_damaged_file_kills_nobody(self) -> None:
+        self.assertEqual(self.pay("codex", False), 200)
+        path = self.root / "state" / "overseer" / accounts.ACCOUNTS_NAME
+        for text in ("{", "[]", '{"ended": 3}', '{"ended": [1, {"provider": "codex"}]}'):
+            path.write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertTrue(self.h.ov.quotas()["codex"].eligible)
+
+
+class TestTeam(PanelCase):
+    """All three agents have quota. Without a choice, antigravity and codex share the work."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.h = Harness(self.root, implement_then_approve, claude_5h=10.0)
+        self.open_panel(self.h.repo)
+
+    def choose(self, **jobs: str) -> Tuple[int, Dict[str, Any]]:
+        return self.post("team", jobs={name: {"build": "b" in given, "review": "r" in given} for name, given in jobs.items()})
+
+    def loop(self, **config: Any) -> set:
+        self.h.new_overseer(implement_then_approve, **config)
+        self.h.run(max_steps=1)
+        return set(self.h.calls)
+
+    def test_who_builds_and_who_reviews(self) -> None:
+        self.assertEqual(self.choose(claude="r", codex="b", antigravity="")[0], 200)
+        seen = self.get("overview")
+        self.assertEqual([decision.provider for decision in self.h.ov.current_route(self.h.ov.quotas(), self.h.clock)], ["codex", "claude"])
+        self.assertEqual({a["name"]: a["state"] for a in seen["agents"]}["antigravity"], "left_out")
+        self.assertEqual(seen["team"]["words"], "Codex builds. Claude reviews. Antigravity is left out.")
+        self.assertEqual(self.loop(), {("codex", "implement"), ("claude", "review")})
+
+    def test_only_one_reviews_its_own_work(self) -> None:
+        self.assertEqual(self.choose(claude="br", codex="", antigravity="")[0], 200)
+        self.assertEqual(self.loop(), {("claude", "implement"), ("claude", "review")})
+        self.assertIn("reviews what it wrote itself", self.h.notices())
+
+    def test_only_one_and_no_review(self) -> None:
+        self.assertEqual(self.choose(claude="br", codex="", antigravity="")[0], 200)
+        self.assertEqual(self.post("team", review=False)[0], 200)
+        self.assertEqual(self.loop(), {("claude", "implement")})
+
+    def test_an_author_that_may_not_review_does_not_even_when_nobody_else_can(self) -> None:
+        self.assertEqual(self.choose(claude="r", codex="b", antigravity="")[0], 200)
+        head = self.h.origin_ref()
+        self.h.ov.store.set_cooldown("claude", self.h.clock + 3600)
+        self.h.run(max_steps=1)
+        self.assertEqual(set(self.h.calls), {("codex", "implement")})
+        self.assertIn("does not review", self.h.notices())
+        self.assertEqual(self.h.origin_ref(), head)
+
+    def test_no_review_on_the_command_line_wins_for_that_run(self) -> None:
+        self.assertEqual(self.post("team", review=True)[0], 200)
+        self.h.ov.no_review = True
+        self.h.run(max_steps=1)
+        self.assertEqual(self.h.review_calls(), [])
+
+    def test_somebody_has_to_build_and_to_review(self) -> None:
+        self.assertEqual(self.choose(claude="r", codex="r", antigravity="r")[0], 400)
+        self.assertEqual(self.choose(claude="b", codex="b", antigravity="b")[0], 400)
+        self.assertEqual(self.choose(nobody="b")[0], 400)
+        self.assertEqual(self.post("team", jobs={"claude": {"build": "no"}})[0], 400)
+        self.assertFalse(self.get("overview")["team"]["chosen"])
+        self.assertEqual(self.post("team", review=False)[0], 200)
+        self.assertEqual(self.choose(claude="b", codex="b", antigravity="b")[0], 200)
+        self.assertEqual(self.post("team", review=True)[0], 400)
+        self.assertEqual(self.post("team", reset=True)[0], 200)
+        self.assertEqual((self.get("overview")["team"]["chosen"], self.get("overview")["team"]["review"]), (False, True))
+
+    def test_a_damaged_choice_is_no_choice(self) -> None:
+        self.assertEqual(self.post("team", review=False)[0], 200)
+        path = next((self.root / "state").rglob(TEAM_NAME))
+        for text in ("{", "[]", json.dumps({"review": "off", "spared": {"claude": "build", "codex": ["shell"]}})):
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(load_team(self.h.repo), Team(), text)
+
+
+class TestModelAndEffort(PanelCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.clis = ScriptedClis(self.root)
+        self.open_panel(self.clis.repo)
+
+    def test_the_choice_reaches_the_command_of_the_agent(self) -> None:
+        self.assertEqual(self.post("tune", agent="claude", role="review", model="opus", effort="max")[0], 200)
+        row = next(r for r in self.get("about", agent="claude")["roles"] if r["role"] == "review")
+        self.assertEqual((row["model"], row["effort"], row["tuned"]), ("opus", "max", True))
+        self.clis.overseer().ask("Look at it", role="review", forced_provider="claude", forced_reason="test")
+        argv = self.clis.argv_of("claude")[-1]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("opus", "max"))
+        self.assertEqual(self.post("tune", agent="claude", role="*", model="", effort="")[0], 200)
+        self.assertFalse(any(r["tuned"] for r in self.get("about", agent="claude")["roles"]))
+
+    def test_what_does_not_exist_is_refused(self) -> None:
+        for body in ({"role": "review", "effort": "absurd"}, {"role": "review", "model": "gpt"}, {"role": "boss", "effort": "low"}):
+            self.assertEqual(self.post("tune", agent="claude", **body)[0], 400, body)
+        self.assertEqual(live.load_tuning(self.clis.repo), {})
+
+    def test_one_turn_when_nothing_runs(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": f"{self.clis.bin}{os.pathsep}{system_path()}"}):
+            self.assertEqual(self.post("send", agent="codex", role="chat", text="How many lamps?", mode="next"), (200, {"result": "started"}))
+            self.assertTrue(wait_for(lambda: any("How many lamps?" in " ".join(argv) for argv in self.clis.argv_of("codex")), 30))
+            self.assertTrue(wait_for(lambda: not self.get("overview")["running"], 30))
+
+    def test_that_turn_imports_nothing_from_the_repository(self) -> None:
+        with mock.patch.object(tell.subprocess, "Popen") as popen:
+            popen.return_value.stdin = mock.MagicMock()
+            tell.start(self.clis.repo, "codex", "", "hi")
+        self.assertEqual(pathlib.Path(popen.call_args.kwargs["cwd"]), pathlib.Path(tell.__file__).resolve().parents[1])
+
+
+class TestAbout(unittest.TestCase):
+    def test_skills_instructions_and_models(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td).resolve()
+            home, repo = root / "home", root / "repo"
+            for path, text in (
+                (home / ".claude/skills/lamps/SKILL.md", "---\nname: lamps\ndescription: >\n  How lamps\n  are drawn.\n---\n# Lamps\n"),
+                (repo / ".claude/skills/bay/SKILL.md", "# no front matter\n"), (repo / "CLAUDE.md", "Be brief.\n"), (repo / "AGENTS.md", "Be kind.\n"),
+                (home / ".codex/config.toml", 'model = "a"\n[profiles.x]\nmodel = "b"\n'),
+                (home / ".codex/models_cache.json", json.dumps({"models": [{"slug": s, "visibility": v, "supported_reasoning_levels": [{"effort": e} for e in levels]} for s, v, levels in (("a", "list", ["low", "high"]), ("b", "list", ["low"]), ("c", "hide", []))]})),
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            config, env = OverseerConfig(repo_root=repo), {"HOME": str(home), "PATH": "/nonexistent"}
+            with mock.patch.dict(os.environ, env):
+                self._check(repo, config, env)
+
+    def _check(self, repo: pathlib.Path, config: OverseerConfig, env: Dict[str, str]) -> None:
+        skills = {s.title: s.summary for s in skills_of("claude", config, env)}
+        self.assertEqual(skills["lamps"], "How lamps are drawn.")
+        self.assertIn("bay", skills)
+        self.assertIn(repo / "CLAUDE.md", [pathlib.Path(t.path) for t in instructions_of("claude", config, env)])
+        self.assertIn(repo / "AGENTS.md", [pathlib.Path(t.path) for t in instructions_of("codex", config, env)])
+        self.assertEqual([(m["id"], m["efforts"]) for m in models_of("codex", config, env)], [("", ["low", "high"]), ("a", ["low", "high"]), ("b", ["low"])])
+
+
+if __name__ == "__main__":
+    unittest.main()

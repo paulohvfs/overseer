@@ -18,13 +18,15 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import __version__
 from .config import CONFIG_FILENAMES, ConfigError, load_config
+from .live import remember_project
 from .orchestrator import Overseer, TurnOutcome, command_meant
+from .panel import DEFAULT_PANEL_PORT, run as run_panel
 from .preflight import find_executable, path_outside_repo
 from .quotas import format_quota_line
-from .state import LockHeldError, StateDirError, owner_is_running
+from .state import LockHeldError, StateDirError, git_dir, owner_is_running
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
-KNOWN_SUBCOMMANDS = {"chat", "continue", "doctor", "quotas", "status", "decisions", "answer", "init"}
+KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "quotas", "status", "decisions", "answer", "init"}
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, what a shell reports for a command stopped with Ctrl+C
 # More than it takes to stop what is running and release the lock. A process that is still here after
 # this lost the exception that was to end it: Python drops one raised inside a finalizer.
@@ -71,7 +73,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cont = sub.add_parser("continue", help="Run continuous autonomous loop with quota balancing and cross-review")
     p_cont.add_argument("goal", nargs="*", help="Optional goal override")
-    p_cont.add_argument("--max-steps", type=int, help="Maximum autonomous steps per run (default: no limit)")
+    how_far = p_cont.add_mutually_exclusive_group()
+    how_far.add_argument("--max-steps", type=int, help="Maximum autonomous steps per run (default: no limit)")
+    how_far.add_argument("--always", action="store_true", help="Keep going: wait when nobody has quota, and begin again after a pause, until nothing is left to do")
+
+    p_panel = sub.add_parser("panel", help="Open the panel: every project and agent, live, in the browser")
+    p_panel.add_argument("path", nargs="*", help="Repositories to add to the list (default: this one)")
+    p_panel.add_argument("--port", type=int, default=DEFAULT_PANEL_PORT, help="First port to try (default: %(default)s)")
+    p_panel.add_argument("--also-at", default="", metavar="[https://]NAME[:PORT]", help="Another name that leads here, such as the one of `tailscale serve`: it is accepted too, with the key")
+    p_panel.add_argument("--no-open", action="store_true", help="Print the address and do not open the browser")
 
     sub.add_parser("doctor", help="Check available agent CLIs and Git configuration")
     sub.add_parser("quotas", help="Show 5h + weekly quotas and current routing")
@@ -219,6 +229,13 @@ def _run(raw_argv: List[str]) -> int:
         sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
 
     repo_root = _find_repo_root()
+    if args.command == "panel":
+        roots = [pathlib.Path(path).expanduser().resolve() for path in args.path] or ([repo_root] if git_dir(repo_root) else [])
+        for missing in (root for root in roots if not root.is_dir()):
+            parser.error(f"no such folder: {plain_line(missing)}")
+        for root in reversed(roots):
+            remember_project(root)
+        return run_panel(roots, port=args.port, open_page=not args.no_open, also_at=args.also_at)
     try:
         cfg = load_config(repo_root)
     except ConfigError as exc:
@@ -236,6 +253,7 @@ def _run(raw_argv: List[str]) -> int:
         cfg.cross_review = False
 
     overseer = Overseer(cfg)
+    overseer.no_review = args.no_review
 
     if args.command == "init":
         for name in CONFIG_FILENAMES:
@@ -355,11 +373,12 @@ def _run(raw_argv: List[str]) -> int:
         print(json.dumps({"ok": True, "answer": entry}, indent=2) if args.json else saved)
         return 0
 
+    remember_project(repo_root)  # what is left runs agents here
     if args.command == "continue":
         goal = " ".join(args.goal).strip() or "Continue the project following the current plan."
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
         try:
-            code = _loop_exit_code(overseer, overseer.run_autonomous_loop(goal, max_steps=args.max_steps))
+            code = _loop_exit_code(overseer, overseer.run_autonomous_loop(goal, max_steps=args.max_steps, always=args.always))
         except KeyboardInterrupt:
             if not interactive:
                 raise

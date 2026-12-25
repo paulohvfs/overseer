@@ -45,7 +45,7 @@ class WindowQuota:
 @dataclasses.dataclass
 class ProviderQuota:
     provider: str
-    status: str  # available | limit_reached | cooldown | login_failed | unavailable | no_data
+    status: str  # available | limit_reached | cooldown | login_failed | left_out | unpaid | unavailable | no_data
     five_hour: Optional[WindowQuota] = None
     weekly: Optional[WindowQuota] = None
     stale: bool = False
@@ -83,7 +83,8 @@ class ProviderQuota:
         # it runs: it can take a turn, but the router ranks it below every measured provider.
         return self.status in ("available", "no_data")
 
-    def earliest_reset(self, now: Optional[float] = None) -> Optional[float]:
+    def back_at(self, now: Optional[float] = None) -> Optional[float]:
+        """When nothing holds it back any more: a short cooldown does not end a 5h window that is full."""
         ts = time.time() if now is None else now
         candidates = []
         if self.cooldown_until and self.cooldown_until > ts:
@@ -92,7 +93,7 @@ class ProviderQuota:
             candidates.append(self.five_hour.resets_at)
         if self.weekly and self.weekly.used_pct >= self.weekly_limit_pct and self.weekly.resets_at > ts:
             candidates.append(self.weekly.resets_at)
-        return min(candidates) if candidates else None
+        return max(candidates) if candidates else None
 
     def to_dict(self, now: Optional[float] = None) -> Dict[str, object]:
         return {

@@ -1,0 +1,94 @@
+"""Who works in a repository, as the user chose in the panel: which agents build, which review, and whether anybody does.
+
+Like the other choices of the user it is kept outside the repository. What is not chosen follows `overseer.json`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import pathlib
+from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional
+
+from .live import project_dir, read_json
+from .quotas import ProviderQuota
+from .specialists import get_specialist
+from .state import atomic_write_json, private_dir
+
+JOBS = ("build", "review")
+TEAM_NAME = "team.json"
+
+
+def job_of(role: str) -> str:
+    return "review" if get_specialist(role).requires_cross_review else "build"
+
+
+@dataclasses.dataclass(frozen=True)
+class Team:
+    review: Optional[bool] = None  # None: what `cross_review` in overseer.json says
+    spared: Mapping[str, FrozenSet[str]] = dataclasses.field(default_factory=dict)  # agent -> the jobs it does not get
+
+    def takes(self, provider: str, job: str) -> bool:
+        return job not in self.spared.get(provider, ())
+
+    def quotas_for(self, role: str, quotas: Dict[str, ProviderQuota]) -> Dict[str, ProviderQuota]:
+        """The quotas as the router has to see them for this role: an agent that does not get the job has none."""
+        job = job_of(role)
+        return {
+            name: quota if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}")
+            for name, quota in quotas.items()
+        }
+
+    def with_choices(self, *, review: object = "", jobs: Mapping[str, Mapping[str, bool]] = {}) -> "Team":
+        """`review` is None to follow overseer.json again, and "" to leave it as it is."""
+        spared = {name: set(given) for name, given in self.spared.items()}
+        for name, given in jobs.items():
+            for job, takes in given.items():
+                (spared.setdefault(name, set()).discard if takes else spared.setdefault(name, set()).add)(job)
+        return Team(self.review if review == "" else review, {name: frozenset(given) for name, given in spared.items() if given})  # type: ignore[arg-type]
+
+    def in_words(self, providers: Iterable[str], *, review: bool, verify: bool, push: bool) -> str:
+        """What these choices amount to, for the user."""
+        names = list(providers)
+        if not names:
+            return "Nobody is left to work here."
+        builders, reviewers = ([n for n in names if self.takes(n, job)] for job in JOBS)
+        one, same = len(reviewers) == 1, review and builders == reviewers
+        said = [f"{_named(builders)} build{'s' if len(builders) == 1 else ''}{' and review' + ('s its own work' if one else '') if same else ''}."] if builders else ["Nobody is left to build: pick another agent for it."]
+        if not review:
+            then = "goes up" if push else "counts as approved"
+            said.append(f"Nobody reviews: a commit {then} {'when the checks pass' if verify else 'right away, because there are no checks either'}.")
+        elif not reviewers:
+            said.append("Nobody is left to review: pick another agent for it, or turn cross-review off.")
+        elif not same:
+            said.append(f"{_named(reviewers)} review{'s' if one else ''}{', its own work too' if one and reviewers[0] in builders else ''}.")
+        if same and one:
+            said.append("A second pair of eyes would catch more.")
+        elif review and len(reviewers) > 1 and set(reviewers) & set(builders):
+            said.append("Nobody reviews their own work if someone else can.")
+        idle = [n for n in names if n not in builders and (n not in reviewers or not review)]
+        if idle:
+            said.append(f"{_named(idle)} {'is' if len(idle) == 1 else 'are'} left out.")
+        return " ".join(said)
+
+
+def _named(names: List[str]) -> str:
+    shown = [name.capitalize() for name in names]
+    return " and ".join(filter(None, (", ".join(shown[:-1]), *shown[-1:])))
+
+
+def load_team(repo_root: pathlib.Path) -> Team:
+    directory = project_dir(repo_root)
+    data = read_json(directory / TEAM_NAME if directory else None)
+    if not isinstance(data, dict):
+        return Team()
+    raw, review = data.get("spared"), data.get("review")
+    spared = {name: frozenset(job for job in JOBS if job in given) for name, given in (raw.items() if isinstance(raw, dict) else ()) if isinstance(given, list)}
+    return Team(review if isinstance(review, bool) else None, {name: given for name, given in spared.items() if given})
+
+
+def save_team(repo_root: pathlib.Path, team: Team) -> None:
+    directory = project_dir(repo_root)
+    if directory is None:
+        raise OSError("there is no home directory to keep this in")
+    private_dir(directory)
+    atomic_write_json(directory / TEAM_NAME, {"review": team.review, "spared": {name: sorted(given) for name, given in team.spared.items()}})

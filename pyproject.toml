@@ -34,3 +34,6 @@ version = { attr = "overseer.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+overseer = ["panel_web/**/*"]

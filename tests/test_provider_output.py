@@ -57,6 +57,8 @@ class TestProviderErrors(unittest.TestCase):
             ("RATE_LIMIT", "ERROR: You've hit your usage limit. Upgrade to Plus or try again later."),
             ("AUTH_ERROR", "ERROR: unexpected status 401 Unauthorized: Missing bearer token"),
             ("AUTH_ERROR", "Invalid API key · Please run /login"),
+            ("PLAN_ENDED", "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing"),
+            ("PLAN_ENDED", "ERROR: To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus."),
         ):
             with self.subTest(message=message):
                 self.assertEqual(classify("", code=1, log=f"exec\nmake test\nok\n{message}\n").status, status)

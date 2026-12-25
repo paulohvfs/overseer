@@ -1,0 +1,66 @@
+"""What the user starts in the panel, when no Overseer runs in the repository: one turn of an agent, or the loop.
+
+It is a process of its own (`python -m overseer.tell <repository> <provider> [<role>]`, the prompt in stdin), so that closing
+the panel does not end the work. The turn is the same as for `overseer "<prompt>"`: what it changes stays uncommitted. With
+`--loop [<steps>|always]` in place of the provider, it is the same as `overseer continue "<goal>"`.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+import threading
+from typing import List, Optional
+
+from .config import ConfigError, load_config
+from .orchestrator import Overseer
+from .state import LockHeldError, StateDirError
+
+
+def start(repo_root: pathlib.Path, provider: str, role: str, prompt: str) -> None:
+    _run([str(repo_root), provider, role], prompt)
+
+
+def start_loop(repo_root: pathlib.Path, goal: str, max_steps: Optional[int], always: bool) -> None:
+    _run([str(repo_root), "--loop", "always" if always else str(max_steps or "")], goal)
+
+
+def _run(arguments: List[str], prompt: str) -> None:
+    process = subprocess.Popen(
+        [sys.executable, "-m", "overseer.tell", *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        # Python imports from the directory that `-m` starts in. In the repository, a sandboxed agent could have left a
+        # `json.py` there, and this process has no sandbox.
+        cwd=str(pathlib.Path(__file__).resolve().parents[1]),
+        start_new_session=True,
+    )
+    assert process.stdin is not None
+    with process.stdin as pipe:
+        pipe.write(prompt.encode("utf-8", "replace"))
+    # Until somebody asks how it ended, a process that died still has its number, and would count as one that runs.
+    threading.Thread(target=process.wait, daemon=True).start()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    root, provider, role = [*(sys.argv[1:] if argv is None else argv), "", ""][:3]
+    prompt = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
+    try:
+        overseer = Overseer(load_config(pathlib.Path(root)))
+        if provider == "--loop":
+            always = role == "always"
+            overseer.run_autonomous_loop(*([prompt] if prompt else []), max_steps=int(role) if role and not always else None, always=always)
+            return 1 if overseer.loop_failed else 0
+        outcome = overseer.ask(prompt, role=role, forced_provider=provider, forced_reason=f"the prompt is for {provider}")
+    except (ConfigError, LockHeldError, StateDirError, OSError):
+        return 1
+    return 0 if outcome.ok else 1
+
+
+if __name__ == "__main__":
+    from .cli import _exit_on_termination
+
+    with _exit_on_termination():
+        raise SystemExit(main())

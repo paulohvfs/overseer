@@ -1,0 +1,212 @@
+"""`always`: the loop waits for quota and begins again by itself, until nothing is left to do or the user ends it."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from typing import Callable, Iterator, List
+from unittest import mock
+
+from overseer import live, orchestrator
+from overseer.cli import main
+from overseer.decisions import DecisionStore
+
+from .helpers import REVIEW_ROLES, Harness, ProviderResult, implement_then_approve, reply, reply_implemented, wait_for, write_codex_quota
+
+
+def one_commit(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+    """The first turn has something to do, and the next ones find nothing."""
+    if role in REVIEW_ROLES or not (h.repo / "feature.txt").exists():
+        return implement_then_approve(h, provider, role, prompt, out)
+    return reply(provider, role, out, "Nothing is left.\nOVERSEER_NEXT: DONE\n")
+
+
+def asks_the_user(_h: Harness, provider: str, role: str, _prompt: str, out: pathlib.Path) -> ProviderResult:
+    return reply(provider, role, out, "OVERSEER_NEXT: PAUSE_FOR_USER: which database?\n")
+
+
+class TestAlways(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        state = mock.patch.dict("os.environ", {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+
+    @contextlib.contextmanager
+    def running(self, h: Harness, **how: object) -> Iterator[threading.Thread]:
+        """The loop in the background. It ends with the test, whatever happens in between."""
+        thread = threading.Thread(target=lambda: h.ov.run_autonomous_loop("Build", draw_header=False, **{"always": True, **how}), daemon=True)  # type: ignore[arg-type]
+        thread.start()
+        try:
+            yield thread
+        finally:
+            h.ov.handle_live_line("/stop")
+            thread.join(15)
+            self.assertFalse(thread.is_alive())
+
+    def ends(self, thread: threading.Thread) -> None:
+        thread.join(15)
+        self.assertFalse(thread.is_alive())
+
+    def told(self, h: Harness, name: str) -> object:
+        return (live.read_json(h.repo / ".overseer" / live.LIVE_NAME) or {}).get(name)
+
+    def waits(self, h: Harness, times: int = 1) -> None:
+        self.assertTrue(wait_for(lambda: h.notices().count("the next try is at") == times and self.told(h, "phase") == "waiting"), h.notices())
+
+    @unittest.skipUnless(sys.platform == "darwin", "only a Mac has caffeinate")
+    def test_the_mac_stays_awake_only_while_the_loop_runs(self) -> None:
+        def held() -> bool:
+            listed = subprocess.run(["/bin/ps", "-axo", "ppid=,command="], capture_output=True, text=True, check=True).stdout
+            return any(line.split()[0] == str(os.getpid()) and "caffeinate -i" in line for line in listed.splitlines())
+
+        self.assertFalse(held())
+        with self.running(Harness(self.root, asks_the_user)):
+            self.assertTrue(wait_for(held))
+        self.assertFalse(held())
+
+    def test_it_begins_again_until_a_round_finds_nothing_to_do(self) -> None:
+        for always, rounds in ((True, 2), (False, 1)):
+            with self.subTest(always=always):
+                h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), one_commit)
+                h.ov.run_autonomous_loop("Build", draw_header=False, always=always)
+                self.assertEqual(sum(role not in REVIEW_ROLES for _, role in h.calls), rounds)
+                self.assertEqual("this round found nothing left to do" in h.notices(), always)
+                self.assertFalse(h.ov.loop_failed)
+                self.assertIsNone(h.ov.store.read_lock())
+
+    def test_without_quota_it_waits_and_goes_on_when_there_is_some(self) -> None:
+        h = Harness(self.root, one_commit, codex_5h=95.0, agy=(99.0, 99.0))
+        with self.running(h) as thread:
+            self.waits(h)
+            self.assertEqual(h.calls, [])
+            self.assertIsNotNone(h.ov.store.read_lock())  # nobody else gets into the repository meanwhile
+            h.ov.enqueue_prompt("draw a cat")  # nobody can take it: it must not start a round
+            self.assertFalse(wait_for(lambda: bool(h.calls) or h.notices().count("the next try is at") > 1, timeout=0.4))
+            live.send_request(h.repo, "resume")
+            self.waits(h, times=2)
+            write_codex_quota(h.home, 15.0, 20.0)
+            with mock.patch.object(orchestrator, "QUOTA_LOOK_SECONDS", 0.05):  # from now on, by itself
+                live.send_request(h.repo, "resume")
+                self.ends(thread)
+        self.assertIn("draw a cat", h.prompts[0][2])
+        self.assertIn("this round found nothing left to do", h.notices())
+
+    def test_it_looks_for_quota_from_time_to_time(self) -> None:
+        h = Harness(self.root, one_commit, codex_5h=95.0, agy=(99.0, 99.0))
+        with mock.patch.object(orchestrator, "QUOTA_LOOK_SECONDS", 0.05), self.running(h) as thread:
+            self.assertTrue(wait_for(lambda: h.notices().count("the next try is at") >= 3))
+            write_codex_quota(h.home, 15.0, 20.0)
+            self.ends(thread)
+        self.assertTrue((h.repo / "feature.txt").exists())
+
+    def test_what_ends_the_wait_ends_the_loop(self) -> None:
+        ways: List[Callable[[Harness], object]] = [
+            lambda h: h.ov.handle_live_line("/stop"),
+            lambda h: h.ov.handle_live_line("/pause"),
+            lambda h: live.send_request(h.repo, "stop"),
+            lambda h: live.send_request(h.repo, "always", text="off"),
+        ]
+        for number, end in enumerate(ways):
+            with self.subTest(way=number):
+                h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), one_commit, codex_5h=95.0, agy=(99.0, 99.0))
+                with self.running(h) as thread:
+                    self.waits(h)
+                    end(h)
+                    self.ends(thread)
+                self.assertEqual(h.calls, [])
+                self.assertIsNone(h.ov.store.read_lock())
+
+    def test_a_loop_that_needs_the_user_tries_once_more_and_then_rests(self) -> None:
+        h = Harness(self.root, asks_the_user)
+        with self.running(h):
+            self.waits(h)
+            self.assertEqual(len(h.calls), 2)
+            h.ov.enqueue_prompt("use sqlite")  # this may be what it needs
+            self.waits(h, times=2)
+            self.assertEqual(len(h.calls), 3)
+            self.assertIn("use sqlite", h.prompts[2][2])
+
+    def test_an_answer_ends_the_rest(self) -> None:
+        h = Harness(self.root, asks_the_user)
+        with mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.02), self.running(h):
+            self.waits(h)
+            asked = [{"id": "db", "title": "Which database?", "options": [{"id": "sqlite", "text": "SQLite"}]}]
+            (h.repo / ".overseer" / "decisions.json").write_text(json.dumps(asked), encoding="utf-8")
+            self.assertFalse(wait_for(lambda: len(h.calls) > 2, timeout=0.3))  # a question is not an answer
+            DecisionStore(h.repo).answer("db", "sqlite")
+            self.waits(h, times=2)
+            self.assertEqual(len(h.calls), 3)
+
+    def test_a_stop_in_a_turn_and_one_between_rounds_hold(self) -> None:
+        def stops(h: Harness, provider: str, role: str, _prompt: str, out: pathlib.Path) -> ProviderResult:
+            h.ov.handle_live_line("/stop")
+            return reply_implemented(h, provider, role, out)
+
+        h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), stops)
+        h.ov.run_autonomous_loop("Build", draw_header=False, always=True)
+        self.assertEqual(len(h.calls), 1)
+
+        h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), one_commit)
+        real, seen = h.ov.preflight, []
+
+        def preflight() -> object:  # the second round begins with this
+            seen.append(1)
+            if any(role not in REVIEW_ROLES for _, role in h.calls) and "another round" in h.notices():
+                h.ov.handle_live_line("/stop")
+            return real()
+
+        with mock.patch.object(h.ov, "preflight", preflight):
+            h.ov.run_autonomous_loop("Build", draw_header=False, always=True)
+        self.assertEqual(sum(role not in REVIEW_ROLES for _, role in h.calls), 1, h.notices())
+
+    def test_it_may_be_turned_on_and_off_while_the_loop_runs(self) -> None:
+        for before, line, rounds in ((False, "/always", 2), (False, "/always on", 2), (True, "/always off", 1)):
+            with self.subTest(line=line):
+                def turns(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path, line: str = line) -> ProviderResult:
+                    if len(h.calls) == 1:
+                        h.ov.handle_live_line(line)
+                        self.assertEqual(self.told(h, "always"), line != "/always off")
+                    return one_commit(h, provider, role, prompt, out)
+
+                h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), turns)
+                h.ov.run_autonomous_loop("Build", draw_header=False, max_steps=1, always=before)
+                self.assertEqual(sum(role not in REVIEW_ROLES for _, role in h.calls), rounds)
+
+    def test_a_single_turn_does_not_go_on(self) -> None:
+        def turn(h: Harness, provider: str, role: str, _prompt: str, out: pathlib.Path) -> ProviderResult:
+            h.ov.handle_live_line("/always")
+            h.ov.handle_live_line("/always maybe")
+            return reply_implemented(h, provider, role, out)
+
+        h = Harness(self.root, turn)
+        h.ov.ask("hello")
+        self.assertIn("this is a single turn, not the loop", h.notices())
+        self.assertIn("usage: /always [on|off]", h.notices())
+
+    def test_the_command_line(self) -> None:
+        h = Harness(self.root, one_commit)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(h.repo)
+        with mock.patch("overseer.cli.Overseer") as made, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            made.return_value.run_autonomous_loop.return_value = []
+            for arguments, always in ((["--always"], True), ([], False)):
+                main(["continue", "Build", *arguments])
+                self.assertEqual(made.return_value.run_autonomous_loop.call_args.kwargs["always"], always)
+            with self.assertRaises(SystemExit) as ended:
+                main(["continue", "--always", "--max-steps", "3"])
+        self.assertEqual((ended.exception.code, "not allowed with" in err.getvalue()), (2, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

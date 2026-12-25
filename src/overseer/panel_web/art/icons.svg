@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <g fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round">
+    <symbol id="i-read" viewBox="0 0 20 20"><path d="M10 5C8 3.500 5 3.500 2.500 4V15.500C5 15 8 15 10 16.500C12 15 15 15 17.500 15.500V4C15 3.500 12 3.500 10 5ZM10 5V16.500"/></symbol>
+    <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.500" cy="8.500" r="5.500"/><path d="M12.700 12.700L17.500 17.500"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 20 20"><path d="M3 17L4 13L13.500 3.500L16.500 6.500L7 16ZM11.500 5.500L14.500 8.500"/></symbol>
+    <symbol id="i-test" viewBox="0 0 20 20"><path d="M7.500 2.500H12.500M8.500 2.500V8L3.500 16Q3 17.500 4.500 17.500H15.500Q17 17.500 16.500 16L11.500 8V2.500M6 12.500H14"/></symbol>
+    <symbol id="i-build" viewBox="0 0 20 20"><path d="M3 17L10 10M8 5L12 2.500L17.500 8L15 12L12.500 9.500L10.500 11.500L8.500 9.500L10.500 7.500Z"/></symbol>
+    <symbol id="i-run" viewBox="0 0 20 20"><path d="M3 5L8 10L3 15M10 15.500H17"/></symbol>
+    <symbol id="i-git" viewBox="0 0 20 20"><circle cx="5.500" cy="4.500" r="2"/><circle cx="5.500" cy="15.500" r="2"/><circle cx="14.500" cy="7" r="2"/><path d="M5.500 6.500V13.500M14.500 9C14.500 12 9 11 6 13.600"/></symbol>
+    <symbol id="i-web" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.500"/><path d="M2.500 10H17.500M10 2.500C13.500 6 13.500 14 10 17.500C6.500 14 6.500 6 10 2.500"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 20 20"><circle cx="7.500" cy="7" r="3"/><path d="M2 16.500C2 13 4.500 11.500 7.500 11.500S13 13 13 16.500M13 4.500A3 3 0 0 1 13 10M15 12C17 12.800 18 14.300 18 16.500"/></symbol>
+    <symbol id="i-skill" viewBox="0 0 20 20"><path d="M10 2.500L12.200 7.500L17.500 8.100L13.500 11.700L14.700 17L10 14.300L5.300 17L6.500 11.700L2.500 8.100L7.800 7.500Z"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 20 20"><path d="M3 8V12H6L10.500 15.500V4.500L6 8ZM13.500 7Q15.500 10 13.500 13M15.800 5Q19 10 15.800 15"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 20 20"><circle cx="5.500" cy="4.500" r="2"/><circle cx="5.500" cy="15.500" r="2"/><circle cx="14.500" cy="7" r="2"/><path d="M5.500 6.500V13.500M14.500 9C14.500 12 9 11 6 13.600"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4V16M4 10H16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 20 20"><path d="M5 5L15 15M15 5L5 15"/></symbol>
+    <symbol id="i-play" viewBox="0 0 20 20"><path d="M6.500 3.500V16.500L16.500 10Z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 20 20"><path d="M7 4V16M13 4V16"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 20 20"><path d="M5.500 5.500H14.500V14.500H5.500Z"/></symbol>
+    <symbol id="i-again" viewBox="0 0 20 20"><path d="M16 10A6 6 0 1 1 13.800 5.300M14.500 2.500V6H11"/></symbol>
+    <symbol id="i-send" viewBox="0 0 20 20"><path d="M3 10L17 3.500L12.500 17L9.500 11ZM9.500 11L17 3.500"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 20 20"><path d="M11 2.500L4.500 11H9.500L8.500 17.500L15.500 8.500H10.500Z"/></symbol>
+    <symbol id="i-solo" viewBox="0 0 20 20"><circle cx="10" cy="6.500" r="3.200"/><path d="M4 17C4 13.500 6.500 11.800 10 11.800S16 13.500 16 17"/></symbol>
+    <symbol id="i-ghost" viewBox="0 0 20 20"><path d="M4 17V9C4 5 6.500 2.800 10 2.800S16 5 16 9V17L13.800 15.200L12 17L10 15.200L8 17L6.200 15.200ZM8 8.300V9.300M12 8.300V9.300"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 20 20"><path d="M4 10.500L8.300 14.800L16 6"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3L17.800 16.500H2.200ZM10 8V11.500M10 14V14.100"/></symbol>
+    <symbol id="i-note" viewBox="0 0 20 20"><path d="M3.500 4H16.500V13H9L5.500 16.500V13H3.500ZM7 7.300H13M7 9.800H11"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.500"/><path d="M10 5.500V10L13 12"/></symbol>
+    <symbol id="i-push" viewBox="0 0 20 20"><path d="M10 13V3M6 7L10 3L14 7M3.500 13V17H16.500V13"/></symbol>
+    <symbol id="i-install" viewBox="0 0 20 20"><path d="M10 3V12M6.500 8.800L10 12.300L13.500 8.800M3.500 13V17H16.500V13"/></symbol>
+    <!-- What tells one project from another -->
+    <symbol id="c-0" viewBox="0 0 20 20"><path d="M3 10C3 3 17 3 17 10ZM8 10V15Q8 17 10 17T12 15V10"/></symbol>
+    <symbol id="c-1" viewBox="0 0 20 20"><path d="M6 3H14L18 8L10 17.500L2 8ZM2 8H18M10 17.500L7 8L10 3L13 8Z"/></symbol>
+    <symbol id="c-2" viewBox="0 0 20 20"><path d="M4 16C3 7 9 3 17 3C17 11 13 17 4 16ZM4 16L11 9"/></symbol>
+    <symbol id="c-3" viewBox="0 0 20 20"><path d="M12 2.500C6 3 3.500 7 4 11S9 18 16 15.500C10 14 9 7 12 2.500Z"/></symbol>
+    <symbol id="c-4" viewBox="0 0 20 20"><path d="M11 2L4 11H9.500L8.500 18L16 8.500H10.500Z"/></symbol>
+    <symbol id="c-5" viewBox="0 0 20 20"><circle cx="10" cy="4" r="1.800"/><path d="M10 6V17.500M3 11C3 15 6 17.500 10 17.500S17 15 17 11M6.500 9H13.500"/></symbol>
+    <symbol id="c-6" viewBox="0 0 20 20"><circle cx="6" cy="10" r="3.500"/><path d="M9.500 10H18V13.500M14.500 10V13"/></symbol>
+    <symbol id="c-7" viewBox="0 0 20 20"><path d="M10 17C4 12.500 2.500 9.500 3 6.500S8 3 10 6.500C12 3 16.500 3.500 17 6.500S16 12.500 10 17Z"/></symbol>
+  </g>
+</svg>

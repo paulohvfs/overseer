@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110" role="img" aria-label="Overseer">
+  <path d="M10 55L48 12H112L150 55L112 98H48Z" fill="#0d1a22" stroke="#30d4c1" stroke-width="5" stroke-linejoin="round"/>
+  <g class="o-open">
+    <rect x="40" y="29" width="80" height="52" rx="26" fill="#122a35" stroke="#3abff2" stroke-width="4"/>
+    <g class="o-pupil"><circle cx="80" cy="55" r="16" fill="#44c6f4"/><circle cx="80" cy="55" r="8" fill="#d6feff"/><circle cx="86" cy="49" r="3" fill="#fff"/></g>
+  </g>
+  <path class="o-shut" d="M42 55Q80 80 118 55" fill="none" stroke="#3abff2" stroke-width="5" stroke-linecap="round"/>
+</svg>

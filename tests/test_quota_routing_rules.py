@@ -34,6 +34,14 @@ class TestUnmeasuredProviderInRouting(unittest.TestCase):
         quotas = {"zeta": ProviderQuota("zeta", "no_data", reason="r"), "codex": _measured("codex", 79.0, 89.0)}
         self.assertEqual(select_provider("implement", quotas, now=NOW).provider, "codex")
 
+    def test_an_agent_is_back_when_nothing_holds_it_any_more(self) -> None:
+        full = _measured("antigravity", 100.0, 50.0, status="cooldown")
+        full.cooldown_until = NOW + HOUR / 2
+        self.assertEqual(full.back_at(NOW), NOW + HOUR)
+        rested = _measured("claude", 10.0, 95.0, status="limit_reached")
+        self.assertEqual(rested.back_at(NOW), NOW + 6 * DAY)
+        self.assertEqual(select_provider("implement", {"antigravity": full, "claude": rested}, now=NOW).earliest_reset, NOW + HOUR)
+
     def test_measured_provider_with_only_a_short_window_still_comes_first(self) -> None:
         short_only = ProviderQuota("codex", "available", WindowQuota(10.0, NOW + HOUR), None)
         quotas = {"zeta": ProviderQuota("zeta", "no_data", reason="r"), "codex": short_only}
