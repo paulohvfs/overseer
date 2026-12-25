@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 
+from .accounts import told_usage
 from .config import OverseerConfig
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
 from .providers import signals_held, start_process, stop_process_tree
@@ -206,13 +207,16 @@ def read_claude_quota(
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
 ) -> ProviderQuota:
+    """From usage.json, which a status line of the user may write, or from what the CLI said in its last turn here: the
+    newer one counts, and the other fills in a window that it does not have."""
     ts = time.time() if now is None else now
     try:
-        data = json.loads((config_dir / "usage.json").read_text(encoding="utf-8"))
+        written = json.loads((config_dir / "usage.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
-        data = None
-    if not isinstance(data, dict):
-        data = {}
+        written = None
+    readings = [written if isinstance(written, dict) else {}, told_usage(str(config_dir))]
+    readings.sort(key=lambda reading: finite_number(reading.get("updated_at")) or 0.0)
+    data = {name: value for reading in readings for name, value in reading.items() if value is not None}
     updated_at = finite_number(data.get("updated_at"))
     return _classify(
         "claude",

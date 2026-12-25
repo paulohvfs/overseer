@@ -55,6 +55,8 @@ function h(tag, props, ...children) {
   node.append(...children.flat(3).filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
   return node;
 }
+// `code` and **strong** as agents write them in a line; the rest stays as it is
+const inline = (text) => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part) => (/^`.+`$/.test(part) ? h('code', {}, part.slice(1, -1)) : /^\*\*.+\*\*$/.test(part) ? h('b', {}, part.slice(2, -2)) : part));
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'icon');
@@ -67,6 +69,7 @@ function icon(name) {
 const nameOf = (agent) => AGENTS[agent] || (agent ? agent[0].toUpperCase() + agent.slice(1) : '');
 const ownOf = (agent) => `of-${agent in AGENTS ? agent : 'other'}`;
 const now = () => Date.now() / 1000;
+const listed = (names) => new Intl.ListFormat('en-GB').format(names);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function span(seconds) {
   const s = Math.max(0, Math.round(seconds));
@@ -86,7 +89,10 @@ setInterval(() => { for (const node of document.querySelectorAll('[data-since]')
 
 function toast(text, bad = false) {
   const node = h('div', { class: `toast${bad ? ' bad' : ''}` }, text);
-  document.getElementById('toasts').append(node);
+  const box = document.getElementById('toasts');
+  box.append(node);
+  // Shown again, it comes over a window that was opened since
+  if (box.showPopover) { box.hidePopover(); box.showPopover(); }
   setTimeout(() => node.remove(), bad ? 9000 : 4500);
 }
 async function act(work, done) {
@@ -189,6 +195,7 @@ async function refresh() {
     const [overview, turn] = await Promise.all(wants);
     if (JSON.stringify(asked) !== JSON.stringify(route)) return;
     data.overview = overview;
+    if (!document.hidden) await comeBack(asked.project);
     data.turn = asked.agent ? { ...turn, agent: asked.agent, project: asked.project } : null;
     draw();
   } catch (error) {
@@ -196,6 +203,16 @@ async function refresh() {
   } finally {
     busy = false;
   }
+}
+// What happened since this browser last showed the project
+const AWAY = 20 * 60;
+const away = new Map();
+const remembered = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch { /* The browser blocks storage. */ } return null; };
+async function comeBack(project) {
+  const key = `overseer-seen-${project}`;
+  const before = Number(remembered(key));
+  remembered(key, String(Math.round(now())));
+  if (before && now() - before > AWAY) away.set(project, await call(query('/api/since', { project, at: String(before) })).catch(() => null));
 }
 function drawTrouble(error) {
   const lost = error.message === 'missing_token' || error.message === 'forbidden';
@@ -210,23 +227,23 @@ function drawTrouble(error) {
 // --- The rail
 function drawRail() {
   const overview = data.overview;
-  const agents = (overview?.agents || []).map((a) => [a.name, a.state, a.role, a.next]);
-  paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, overview?.decisions.filter((d) => !d.answer).length], () => {
+  const agents = (overview?.agents || []).map((a) => [a.name, a.state, a.role, a.next, overview.live.phase === 'verify' && overview.turns[0]?.provider === a.name]);
+  paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, overview?.decisions.filter((d) => !d.answer).length, alerts.on], () => {
     const waiting = overview?.decisions.filter((d) => !d.answer).length || 0;
-    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: () => 'Not available', left_out: () => 'Left out', gone: () => 'Rest in peace', ready: (a) => (a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
+    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: () => 'Not available', left_out: () => 'Left out', gone: () => 'Rest in peace', ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
     return [
       h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, face(''), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small clip' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
         face(a[0], { role: a[1] === 'working' ? a[2] : '', state: a[1] }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small clip' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
-      h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
+      h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Alerts', 'aria-label': 'Alerts', 'data-k': 'alerts', class: alerts.on ? 'lit' : '', onclick: showAlerts }, icon('i-bell')), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
       data.projects.map((p) => h('a', { class: 'go', href: link(p.id), 'aria-current': p.id === route.project && 'page', 'data-k': p.id, title: p.path }, crest(p),
         h('span', {}, h('b', { class: 'clip' }, p.name), h('span', { class: 'small clip' }, lately(p))),
         p.waiting && p.id !== route.project ? h('span', { class: 'badge' }, String(p.waiting)) : h('span', { class: `dot${p.running ? ' on' : ''}` }))),
     ];
   });
 }
-const lately = (p) => (p.running ? (p.provider ? `${nameOf(p.provider)}: ${(DOING[p.role] || 'working').toLowerCase()}` : p.phase === 'waiting' ? 'Waiting to retry' : 'Running') : 'Not running');
+const lately = (p) => (p.running ? (p.phase === 'verify' ? 'Running the checks' : p.provider ? `${nameOf(p.provider)}: ${(DOING[p.role] || 'working').toLowerCase()}` : p.phase === 'waiting' ? 'Waiting to retry' : 'Running') : 'Not running');
 async function useProject(path) {
   const made = await act(() => call('/api/projects/add', { path }));
   if (made) { data.found = null; ticks = 0; location.hash = link(made.id); }
@@ -279,25 +296,60 @@ function draw() {
     painted.delete(view);
     view.replaceChildren(...(route.agent
       ? [part('problem', 'div'), part('hero', 'section', `hero ${ownOf(route.agent)}`), part('say', 'section', `card say ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent))]
-      : [part('top', 'header', 'top'), part('problem', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
-        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('log', 'section', 'card'))), part('team', 'section', 'card team'), part('relay', 'section', 'card')]));
+      : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
+        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('log', 'section', 'card'))), part('team', 'section', 'card team'), part('relay', 'section', 'card')]));
     scrollTo(0, 0);
   }
   const problems = [o.problem, o.unread].filter(Boolean);
   if (o.running && !o.live.talks) problems.push('This run uses an older Overseer: you can watch it, but not control it from here. Restart it to use the buttons.');
-  paint(parts.problem, problems, () => problems.map((p) => h('p', { class: 'note' }, p)));
+  const sign = o.running && o.stuck;
+  paint(parts.problem, [problems, sign?.kind, sign?.text, o.live.provider, route.agent, o.live.talks], () => [problems.map((p) => h('p', { class: 'note' }, p)), sign ? stuck(o, sign) : '']);
   if (route.agent) drawAgent(o); else drawOverview(o);
   const worker = o.agents.find((a) => a.state === 'working');
   const waiting = o.decisions.filter((d) => !d.answer).length;
   signTab(o, o.running);
+  navigator.setAppBadge?.(waiting).catch(() => {});
   document.title = `${waiting ? `(${waiting}) ` : ''}${worker ? `${nameOf(worker.name)}: ${(DOING[worker.role] || 'working').toLowerCase()}` : o.live.phase === 'verify' ? 'Running the checks' : o.live.phase === 'waiting' ? `Waiting until ${clock(o.live.until)}` : o.running ? 'Between turns' : 'Not running'} · ${o.name}`;
+}
+
+// It may be fine, so this says what is known and leaves the choice to the user
+function stuck(o, sign) {
+  const who = o.live.provider;
+  const next = { quiet: 'It may be thinking hard, or it may have hung.', command: 'Some builds do take this long. A command that waits for input never ends.', rejected: 'A hint from you may save more rounds.' }[sign.kind];
+  return h('div', { class: 'note stuck', role: 'status' }, icon('i-hourglass'), h('p', {}, h('b', {}, sign.text), ` ${next}`), h('div', { class: 'acts' },
+    who && route.agent !== who ? h('a', { class: 'btn', href: link(o.id, who), 'data-k': 'stuck-see' }, sign.kind === 'rejected' ? `Write to ${nameOf(who)}` : 'See what it is doing') : '',
+    h('button', { class: 'btn stop', disabled: !o.live.talks, 'data-k': 'stuck-stop', onclick: () => stopNow(o) }, icon('i-stop'), 'Stop now')));
+}
+const stopNow = (o) => { if (confirm('Stop now? Changes made so far stay in the working tree.')) act(() => call('/api/control', { project: o.id, action: 'stop' }), 'Stopping'); };
+function welcomeBack(o, was) {
+  const done = [[was.built, 'turn of work', 'turns of work'], [was.commits.length, 'commit'], [was.approved, 'approval'], [was.rejected, 'time sent back', 'times sent back']].filter(([n]) => n);
+  const waiting = waitingFor(o);
+  return h('section', { class: 'card back' }, h('header', {}, h('h2', {}, 'While you were away'), h('button', { class: 'btn bare', 'aria-label': 'Close', 'data-k': 'back-close', onclick: () => { away.delete(o.id); draw(); } }, icon('i-close'))),
+    h('p', { class: 'soft small' }, `Since ${clock(was.at)}${was.seconds >= 60 ? `, ${span(was.seconds)} of work by ${listed(Object.keys(was.agents).map(nameOf))}` : ''}.`),
+    h('div', { class: 'facts' }, done.map(([n, one, many]) => h('span', {}, plural(n, one, many)))),
+    was.commits.length ? h('ul', { class: 'small' }, was.commits.slice(0, 4).map((c) => h('li', { class: 'clip' }, c.subject)), was.commits.length > 4 ? h('li', { class: 'soft' }, `and ${was.commits.length - 4} more`) : '') : '',
+    was.ended ? h('p', {}, `${plainly(was.ended)[0]}.`) : '', waiting ? h('p', {}, h('b', {}, `${plural(waiting, 'decision waits', 'decisions wait')} for you.`)) : '');
+}
+// Why this agent has the turn, from what the router said
+const WHY = [
+  [/^pinned by user/, () => 'you pinned it'], [/^the prompt is for/, () => 'your message was for it'], [/^author of the work/, () => 'it wrote this, so it finishes it'],
+  [/^cross-review/, () => 'it didn’t write this, so it reads it with fresh eyes'], [/^no other provider is left/, () => 'no one else can review right now'],
+  [/^vision-capable/, () => 'it can look at pictures, and has the most quota left for it'], [/^5h\+weekly balanced/, () => 'it has the most quota left'], [/^no quota telemetry/, () => 'it is the one that is free, though its quota is not known'],
+];
+function whyOf(o, agent, reason, job) {
+  const able = o.agents.filter((a) => a.state !== 'gone' && o.team.jobs[a.name]?.[job]);
+  if (able.length === 1 && able[0].name === agent && !/^(pinned|the prompt)/.test(reason)) return `it is the only one that ${job === 'review' ? 'reviews' : 'builds'} here`;
+  return WHY.find(([form]) => form.test(reason))?.[1]() || '';
 }
 
 function drawOverview(o) {
   const live = o.live;
+  const was = away.get(o.id);
+  const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
+  paint(parts.away, [worth ? was : null, waitingFor(o), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
   paint(parts.top, [o.name, o.branch, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
     h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'clip', title: live.goal || '' }, o.branch ? [icon('i-branch'), ` ${o.branch}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : '')),
-    o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { const goal = view.querySelector('[data-k="goal"]'); goal.scrollIntoView({ block: 'center', behavior: 'smooth' }); goal.focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
+    o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { const goal = view.querySelector('[data-k="goal"]'); goal.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
   drawStage(o);
   paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks], () => team(o));
@@ -308,14 +360,28 @@ function drawOverview(o) {
   ]);
   const worker = o.agents.find((a) => a.state === 'working');
   parts.now.className = `card ${worker ? ownOf(worker.name) : 'of-overseer'}`;
-  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates], () => {
+  const why = worker && live.why ? whyOf(o, worker.name, live.why, /review/.test(live.role || '') ? 'review' : 'build') : '';
+  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, o.running ? null : [o.guide, o.goal]], () => {
     if (!o.running) return starter(o);
-    if (live.phase === 'waiting') return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? 'Everyone is dead. Insert a coin to bring one back.' : live.detail === 'nobody has quota to work now' ? 'Everyone is out of quota.' : 'Two rounds without a commit, so Overseer is taking a break.'), h('p', { class: 'soft' }, `Next try at ${clock(live.until)}${live.detail === 'nobody has quota to work now' ? '' : ', or sooner if you answer a decision or send a message'}.`))];
-    if (live.phase === 'verify') return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, 'Running the checks.'), h('div', { class: 'doing' }, icon('i-test'), h('code', { class: 'clip' }, live.command || ''), timer(live.since)))];
+    if (live.phase === 'waiting') {
+      const broke = live.detail === 'nobody has quota to work now';
+      const asks = waitingFor(o);
+      return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? 'Everyone is dead. Insert a coin to bring one back.' : broke ? 'Everyone is out of quota.' : asks ? `Waiting for you: ${plural(asks, 'decision is', 'decisions are')} open.` : 'Two rounds without a commit, so Overseer is taking a break.'),
+        h('p', { class: 'soft' }, broke ? `Next try at ${clock(live.until)}. There is nothing you need to do.` : asks ? `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.` : `Next try at ${clock(live.until)}, or sooner if you send a message.`))];
+    }
+    if (live.phase === 'verify') {
+      const last = o.turns[0];
+      return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, 'Running the project’s checks.'),
+        h('p', {}, `${last?.ended ? `${nameOf(last.provider)} finished its part at ${clock(last.ended)}. ` : ''}No agent works while they run, and there is nothing you need to do.${live.checks_took ? ` Last time they took ${span(live.checks_took)}.` : ''}`),
+        h('div', { class: 'doing' }, icon('i-test'), h('code', { class: 'clip' }, live.command || ''), timer(live.since)))];
+    }
     if (!o.now) return [h('header', {}, h('h2', {}, 'Right now')), h('p', { class: 'empty' }, live.talks ? 'Choosing who goes next.' : 'Checking the work, or choosing who goes next.')];
-    return [h('header', {}, h('h2', {}, 'Right now'), h('a', { href: link(o.id, worker.name), 'data-k': 'more' }, 'See the full story')), story(o.now, live.since),
+    return [h('header', {}, h('h2', {}, 'Right now'), h('a', { href: link(o.id, worker.name), 'data-k': 'more' }, 'See the full story')), story(o.now, live.since), why ? h('p', { class: 'soft small why' }, `Why ${nameOf(worker.name)}: ${why}.`) : '',
       h('div', { class: 'steps', vars: { 'margin-top': '14px' } }, o.now.recent.filter((e) => e.kind !== 'say' && !e.running).slice(-8).reverse().map((e) => stepRow(e)))];
   });
+  parts.commits.hidden = !o.commits.length;
+  paint(parts.commits, [o.commits, opened.has('commits')], () => [h('header', {}, h('h2', {}, 'What changed'), h('span', { class: 'soft small' }, 'Open one to see its files')), h('div', { class: 'steps' }, some(o.commits, 'commits', 5).map((c) =>
+    h('button', { class: 'step', 'data-k': c.sha, onclick: () => showCommit(o, c) }, icon('i-git'), h('span', {}, c.subject, c.waiting ? h('span', { class: 'tag' }, 'Not approved yet') : c.pushed === false ? h('span', { class: 'tag' }, 'Not pushed') : ''), h('span', { class: 't num' }, clock(c.at))))), more(o.commits, 'commits', 5)]);
   parts.fresh.hidden = !o.assets.length;
   paint(parts.fresh, o.assets, () => [h('header', {}, h('h2', {}, 'New assets'), h('span', { class: 'soft small' }, 'Not approved yet')), h('div', { class: 'strip', 'data-scroll': 'fresh' }, o.assets.map((a) => asset(o, a)))]);
   paint(parts.relay, [o.turns, live.log, live.phase === 'turn', opened.has('relay')], () => [h('header', {}, h('h2', {}, 'Who did what')), o.turns.length ? h('ol', { class: 'relay' }, some(o.turns, 'relay', 6).map((t) => h('li', {}, h('a', { href: link(o.id, t.provider, 'story', t.log), 'data-k': t.log },
@@ -365,6 +431,11 @@ const PLAIN = [
   [/^two rounds in a row brought no commit: the next try is at ([\d:]+)/, (m) => `Two rounds without a commit. Next try at ${m[1]}`, 'i-clock'],
   [/^the loop goes on: another round/, () => 'A new round started', 'i-again'],
   [/^this round found nothing left to do/, () => 'Nothing left to do, so the run ended', 'i-ok'],
+  [/^following `(.*?)`: each turn/, (m) => `Following ${m[1]}`, 'i-read'],
+  [/^the goal kept for this project: (.*)$/s, (m) => `Goal: ${m[1]}`, 'i-play'],
+  [/^(\d+) uncommitted path\(s\) that no agent touched(?: \((\d+) changed by the verify command or a hook\))? stay as they are/, (m) => `${plural(Number(m[1]), 'changed file')} of yours ${m[1] === '1' ? 'stays' : 'stay'} as ${m[1] === '1' ? 'it is' : 'they are'}, out of the commits`, 'i-note'],
+  [/^(\d+) uncommitted path\(s\) left by earlier agent turns/, (m) => `${plural(Number(m[1]), 'file')} from earlier turns ${m[1] === '1' ? 'goes' : 'go'} into the next commit`, 'i-note'],
+  [/^approved by (\w+), which wrote (?:it|part of it), and by no other provider/, (m) => `Approved by ${nameOf(m[1])}, which worked on it. No other agent reviewed it`, 'i-ok'],
   [/^the wait is over/, () => 'The run ended', 'i-stop'],
 ];
 function plainly(event) {
@@ -377,23 +448,54 @@ function plainly(event) {
 // Nothing runs here: what it takes to begin
 function starter(o) {
   const key = `${o.id}/goal`;
-  const goal = h('textarea', { placeholder: 'Continue the project following the current plan.', 'aria-label': 'Goal', 'data-k': 'goal', maxLength: 20000, oninput: () => drafts.set(key, goal.value) });
-  goal.value = drafts.get(key) ?? (o.live.goal || '');
+  const keeping = `${o.id}/keep`;
+  const goal = h('textarea', { placeholder: o.guide.there ? 'Leave it empty to follow the guide.' : 'Say what to build or fix.', 'aria-label': 'Goal', 'data-k': 'goal', maxLength: 20000, oninput: () => { drafts.set(key, goal.value); show(); } });
+  // With a guide an empty goal is the usual one, so the last goal is offered and not filled in
+  const last = o.live.goal && o.live.goal !== o.default_goal && o.live.goal !== o.goal ? o.live.goal : '';
+  goal.value = drafts.get(key) ?? (o.goal || (o.guide.there ? '' : last));
+  const again = last ? h('button', { class: 'btn bare clip', 'data-k': 'last-goal', title: last, onclick: () => { goal.value = last; goal.dispatchEvent(new Event('input')); goal.focus(); } }, icon('i-again'), `Last time: ${last}`) : '';
+  const kept = () => Boolean(goal.value.trim()) && (drafts.get(keeping) ?? Boolean(o.goal));
+  const every = h('button', { class: 'job-switch of-overseer', role: 'switch', title: 'It becomes the goal of every run here that starts without another one', 'data-k': 'keep', onclick: () => { drafts.set(keeping, !kept()); show(); } }, h('i'), 'Use it every time');
   const steps = h('select', { 'aria-label': 'How long', 'data-k': 'steps' }, [['', 'Until it’s done'], ['1', 'One step'], ['3', '3 steps'], ['10', '10 steps']].map(([value, label]) => h('option', { value }, label)));
-  const kept = `${o.id}/always`;
-  const always = () => drafts.get(kept) ?? Boolean(o.live.always);
-  const keep = alwaysSwitch(always(), () => { drafts.set(kept, !always()); show(); });
+  const nonstop = `${o.id}/always`;
+  const always = () => drafts.get(nonstop) ?? Boolean(o.live.always);
+  const keep = alwaysSwitch(always(), () => { drafts.set(nonstop, !always()); show(); });
   const about = h('p', { class: 'small soft', vars: { 'margin-top': '10px' } });
   const does = `${o.gates.commit ? 'Each step is committed.' : 'Nothing is committed.'} ${o.gates.push ? `What passes ${o.gates.review ? 'the review' : 'the checks'} is pushed.` : 'Nothing is pushed.'}`;
   const show = () => {
     keep.setAttribute('aria-checked', String(always()));
+    every.setAttribute('aria-checked', String(kept()));
+    every.hidden = !goal.value.trim();
+    if (again) again.hidden = Boolean(goal.value.trim());
     steps.hidden = always();
     about.textContent = `${always() ? 'Runs until nothing is left to do or you stop it. Out of quota, it waits and picks up again on its own.' : 'Ends when the work is done, when it needs you, or when quota runs out.'} ${does}`;
   };
   show();
-  const start = () => act(() => call('/api/start', { project: o.id, goal: goal.value, steps: !always() && steps.value ? Number(steps.value) : null, always: always() }), 'Started');
+  const start = () => act(() => call('/api/start', { project: o.id, goal: goal.value, steps: !always() && steps.value ? Number(steps.value) : null, always: always(), keep: kept() }), 'Started');
   return [h('header', {}, h('h2', {}, 'Start a run')), o.live.ended ? h('p', { class: 'soft small', vars: { 'margin-bottom': '10px' } }, `Last run: ${plainly(o.live.ended)[0].replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}.`) : '',
-    h('div', { class: 'say plain of-overseer' }, h('label', { class: 'small soft' }, 'What should it work on?', goal), h('div', { class: 'row' }, keep, steps, h('button', { class: 'btn main', onclick: start, 'data-k': 'start' }, icon('i-play'), 'Start')), about)];
+    guide(o), h('div', { class: 'say plain of-overseer' }, h('label', { class: 'small soft' }, o.guide.there ? 'Anything specific this time? (optional)' : 'What should it work on?', goal), h('div', { class: 'row' }, every, again), h('div', { class: 'row' }, keep, steps, h('button', { class: 'btn main', onclick: start, 'data-k': 'start' }, icon('i-play'), 'Start')), about)];
+}
+// The document that says what is done and what comes next: every turn gets its beginning
+function guide(o) {
+  const g = o.guide;
+  if (!g.there) {
+    return h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, g.path ? `The guide ${g.path} doesn’t exist yet` : 'This project has no guide yet'), h('p', { class: 'soft small' }, 'A guide says what is done and what comes next, so every agent knows where to pick up.')),
+      g.path ? '' : h('button', { class: 'btn', 'data-k': 'guide-write', onclick: () => writeGuide(o) }, icon('i-edit'), 'Write one'));
+  }
+  const read = () => showText(o, { title: 'Project guide', path: g.file, shown: g.path });
+  return h('div', { class: 'guide' }, icon('i-read'), h('div', {}, h('b', {}, `Follows ${g.path}`), g.fresh ? h('p', { class: 'small tag' }, 'New. Read it before you start.') : '',
+    g.tasks.length ? [h('p', { class: 'soft small' }, 'Next in it:'), h('ol', { class: 'small' }, g.tasks.map((t) => h('li', {}, t))), g.more ? h('p', { class: 'soft small' }, `and ${g.more} more`) : ''] : h('p', { class: 'soft small' }, 'Its list of next tasks wasn’t recognized, but the agents read it all the same.'),
+    g.configured ? '' : h('p', { class: 'soft small' }, 'Found by its name. To follow another file, set ', h('code', {}, 'state_file'), ' in overseer.json.')),
+  h('button', { class: 'btn', 'data-k': 'guide-read', onclick: read }, 'Read it'));
+}
+function writeGuide(o) {
+  const key = `${o.id}/about`;
+  const about = h('textarea', { placeholder: 'A shop for board games. The catalog works; next comes the cart, then payment.', 'aria-label': 'About the project', maxLength: 10000, oninput: () => drafts.set(key, about.value) });
+  about.value = drafts.get(key) || '';
+  const ask = async (event) => { event.preventDefault(); if (await act(() => call('/api/guide', { project: o.id, about: about.value }), (r) => `${nameOf(r.agent)} is writing it`)) { drafts.delete(key); sheet.close(); } };
+  openSheet('Write the project guide', h('form', { class: 'stack say plain', onsubmit: ask }, h('p', {}, `An agent reads the project and writes ${o.guide.new}: what it is, what to do now, and what comes later. You read it before anything runs with it.`),
+    h('label', { class: 'small soft' }, 'What is it, and what do you want next? (optional)', about), h('div', { class: 'acts' }, h('button', { class: 'btn main' }, icon('i-edit'), 'Write it'))));
+  about.focus();
 }
 function alwaysSwitch(on, onclick, disabled = false) {
   return h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(on), disabled, title: 'Waits for quota and picks up again on its own, until nothing is left to do', 'data-k': 'always', onclick }, h('i'), 'Run nonstop');
@@ -425,7 +527,7 @@ function controls(o) {
   return h('div', { class: 'acts' },
     live.loop && live.talks ? alwaysSwitch(Boolean(live.always), () => send(live.always ? 'always off' : 'always on', live.always ? 'Ends when this round does' : 'Running nonstop until you stop it')) : '',
     live.pausing === 'pause' ? h('button', { class: 'btn main of-overseer', disabled: off, onclick: () => send('resume', 'Pause cancelled'), 'data-k': 'pause' }, icon('i-play'), 'Cancel pause') : h('button', { class: 'btn', disabled: off, onclick: () => send('pause', 'Pausing after this step'), 'data-k': 'pause' }, icon('i-pause'), 'Pause after this step'),
-    h('button', { class: 'btn stop', disabled: off || live.pausing === 'stop', 'data-k': 'stop', onclick: () => { if (confirm('Stop now? Changes made so far stay in the working tree.')) send('stop', 'Stopping'); } }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : 'Stop now'));
+    h('button', { class: 'btn stop', disabled: off || live.pausing === 'stop', 'data-k': 'stop', onclick: () => stopNow(o) }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : 'Stop now'));
 }
 
 function drawStage(o) {
@@ -460,7 +562,7 @@ function drawStage(o) {
     const board = member.children[0].querySelector('.sign');
     board.hidden = !sign;
     if (board.textContent !== sign) board.textContent = sign;
-    paint(member.children[1], [a, o.limits, Math.floor(now() / 60)], () => plate(o, a));
+    paint(member.children[1], [a, o.limits, o.live.phase, Math.floor(now() / 60)], () => plate(o, a));
   });
   aim(stage, agents.findIndex((a) => a.state === 'working'));
 }
@@ -501,7 +603,7 @@ function plate(o, a) {
   const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: 'Away', left_out: 'Left out' };
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
     : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
-      : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
+      : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
   return [h('h2', {}, nameOf(a.name), h('span', { class: `state ${a.state}` }, states[a.state])), h('p', { class: 'role small clip', title: says }, says), gauges(a.quota, o.limits)];
 }
 function gauges(quota, limits) {
@@ -536,7 +638,7 @@ addEventListener('resize', () => { if (data.overview && !route.agent && parts.st
 
 // --- What an agent does, in words
 function story(told, since) {
-  return h('div', { class: 'story' }, h('p', { class: 'lead' }, told.headline), told.sentences.map((s) => h('p', {}, s)), told.said ? h('p', { class: 'quote' }, told.said.length > 420 ? `${told.said.slice(0, 420)}…` : told.said) : '',
+  return h('div', { class: 'story' }, h('p', { class: 'lead' }, told.headline), told.sentences.map((s) => h('p', {}, s)), told.said ? h('p', { class: 'quote' }, inline(told.said.length > 420 ? `${told.said.slice(0, 420)}…` : told.said)) : '',
     told.now ? h('div', { class: 'doing' }, icon(`i-${told.now.kind}`), h('span', { class: 'clip' }, told.now.label, told.now.command ? h('code', { class: 'clip' }, told.now.command.split('\n')[0]) : ''), timer(told.now.at || since)) : '');
 }
 function stepRow(e, key = '') {
@@ -633,7 +735,7 @@ function drawTab(o, agent, d) {
   if (route.tab === 'story') {
     const latest = [...d.chapters].reverse();
     paint(body, [at, d.chapters, d.story.files, d.story.counts, opened.has('chapters')], () => h('div', { class: 'split', vars: { 'margin-top': '0' } },
-      h('section', { class: 'card' }, latest.length ? some(latest, 'chapters', 10).map((c) => h('div', { class: 'chapter' }, h('p', {}, c.said || 'Getting started'), h('div', { class: 'steps' }, c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`))))) : h('p', { class: 'empty' }, 'Nothing yet.'), more(latest, 'chapters', 10)),
+      h('section', { class: 'card' }, latest.length ? some(latest, 'chapters', 10).map((c) => h('div', { class: 'chapter' }, h('p', {}, inline(c.said || 'Getting started')), h('div', { class: 'steps' }, c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`))))) : h('p', { class: 'empty' }, 'Nothing yet.'), more(latest, 'chapters', 10)),
       h('div', { class: 'stack' }, h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => d.story.counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${d.story.counts[k]}×`)), d.story.counts.failed ? h('span', { class: 'bad' }, `${d.story.counts.failed} failed`) : '')),
         d.story.files.length ? h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'Files it edited')), h('ul', { class: 'files small' }, d.story.files.map((f) => h('li', { class: 'mono' }, f.replace(`${o.path}/`, ''))))) : '')));
   } else if (route.tab === 'commands') {
@@ -716,25 +818,203 @@ async function showAsset(o, a) {
 function decisions(o) {
   const open = o.decisions.filter((d) => !d.answer);
   const done = o.decisions.filter((d) => d.answer);
-  const send = (d, option, note) => act(() => call('/api/answer', { project: o.id, id: d.id, option, note, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.');
+  const goesOn = o.running && o.live.phase !== 'waiting';
   return [h('header', {}, h('h2', {}, 'Waiting for you'), open.length ? h('span', { class: 'badge' }, String(open.length)) : ''),
+    open.length && goesOn ? h('p', { class: 'soft small ease' }, 'Take your time: the agents go on with what doesn’t depend on these.') : '',
     open.length ? open.map((d, i) => {
       const key = `ask/${o.id}/${d.id}`;
-      const note = h('textarea', { placeholder: d.options.length ? 'Add a note (optional)' : 'Your answer', 'aria-label': `Note for ${d.title}`, 'data-k': `${key}-note`, maxLength: 10000, oninput: () => drafts.set(key, note.value) });
-      note.value = drafts.get(key) || '';
-      const pick = (option) => send(d, option, note.value).then((saved) => { if (saved) drafts.delete(key); });
-      return h('details', { class: 'ask', open: i === 0 || opened.has(key), ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); } }, h('summary', { 'data-k': key }, h('b', { vars: { color: 'var(--ink)' } }, d.title)), d.context ? h('p', { class: 'small' }, d.context) : '', h('div', { class: 'say', vars: { margin: '0', padding: '0' } }, note),
-        d.options.map((option) => h('button', { class: 'pick', 'data-k': `${key}-${option.id}`, onclick: () => pick(option.id) }, h('b', {}, option.text ? `${option.id}. ` : option.id), option.text, d.recommended === option.id ? h('em', {}, 'Recommended') : '')),
-        d.options.length ? '' : h('button', { class: 'btn', vars: { 'margin-top': '8px' }, onclick: () => pick('') }, 'Save answer'));
+      const box = h('details', { class: 'ask', open: i === 0 || opened.has(key), ontoggle: (e) => { if (e.target.open) { opened.add(key); fill(); } else opened.delete(key); } }, h('summary', { 'data-k': key }, h('b', { vars: { color: 'var(--ink)' } }, d.title), d.media ? h('span', { role: 'img', 'aria-label': 'With pictures or sounds', title: 'With pictures or sounds' }, icon('i-image')) : ''));
+      // A closed one asks for no pictures
+      const fill = () => { if (box.children.length === 1) box.append(...question(o, d, false)); };
+      if (box.open) fill();
+      return box;
     }) : h('p', { class: 'empty' }, 'Nothing needs your decision.'),
-    done.length ? h('details', { class: 'ask' }, h('summary', {}, `${plural(done.length, 'answer')} not read by the agents yet`), done.map((d) => h('p', { class: 'small' }, `${d.title}: `, h('span', { class: 'told' }, d.answer)))) : ''];
+    done.length ? h('details', { class: 'ask', open: opened.has(`${o.id}/done`), ontoggle: (e) => { if (e.target.open) opened.add(`${o.id}/done`); else opened.delete(`${o.id}/done`); } }, h('summary', {}, `${plural(done.length, 'answer')} not read by the agents yet`), done.map((d) => h('div', { class: 'row small' }, h('p', {}, `${d.title}: `, h('span', { class: 'told' }, d.answer)),
+      h('button', { class: 'btn bare', 'data-k': `undo-${d.id}`, onclick: () => act(() => call('/api/take-back', { project: o.id, id: d.id }), 'Answer taken back') }, 'Undo')))) : ''];
+}
+// A decision with what it is about in view. `whole` is in a window of its own, with every picture.
+function question(o, d, whole) {
+  const key = `ask/${o.id}/${d.id}`;
+  const note = h('textarea', { placeholder: d.options.length ? 'Add a note (optional)' : 'Your answer', 'aria-label': `Note for ${d.title}`, 'data-k': `${key}-note`, maxLength: 10000, oninput: () => drafts.set(key, note.value) });
+  note.value = drafts.get(key) || '';
+  const chosen = drafts.get(`${key}/pieces`) || new Map();
+  const send = async (option) => {
+    const both = (name, id) => (name === id || !name ? id : `${name} (${id})`);
+    const pieces = [...chosen].map(([id, [name, version, label]]) => `${both(name, id)}: ${both(label, version)}`);
+    const said = [note.value.trim(), pieces.length ? `Chosen: ${pieces.join('; ')}.` : ''].filter(Boolean).join('\n');
+    if (await act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.')) { drafts.delete(key); drafts.delete(`${key}/pieces`); hush(); if (sheet.open) sheet.close(); }
+  };
+  const pictures = h('div', { class: 'media' });
+  const picks = d.options.map((option) => h('button', { class: 'pick', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, h('b', {}, option.text ? `${option.id}. ` : option.id), option.text, d.recommended === option.id ? h('em', {}, 'Recommended') : ''));
+  if (d.media) {
+    pictures.append(h('p', { class: 'empty' }, 'Loading the pictures and sounds'));
+    mediaOf(o, d).then((got) => {
+      const count = got.groups.reduce((n, g) => n + g.pieces.length, 0);
+      const gone = new Set(got.gone);
+      const pick = (piece, version, label) => { if (chosen.get(piece.id)?.[1] === version) chosen.delete(piece.id); else chosen.set(piece.id, [piece.name || piece.id, version, label]); drafts.set(`${key}/pieces`, chosen); };
+      if (!got.groups.length && !Object.keys(got.options).length) pictures.replaceChildren(h('p', { class: 'empty' }, 'Its pictures and sounds can’t be found on this computer.'));
+      else if (whole || count <= 1) pictures.replaceChildren(...got.groups.map((g) => group(o, g, gone, chosen, pick)));
+      else {
+        const [g] = got.groups;
+        const look = () => openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true)));
+        const some = got.groups.flatMap((each) => each.pieces).filter((p) => p.versions.some((v) => v.image)).slice(0, 8);
+        pictures.replaceChildren(some.length ? h('div', { class: 'strip', 'data-scroll': key }, some.map((p) => h('button', { class: 'asset', onclick: look }, still(o, p.versions.findLast((v) => v.image).image, p.name), h('b', { class: 'clip' }, p.name)))) : group(o, { ...g, pieces: g.pieces.slice(0, 1) }, gone, chosen, pick),
+          h('button', { class: 'btn', 'data-k': `${key}-look`, onclick: look }, icon(some.length ? 'i-search' : 'i-sound'), some.length ? `Look at all ${count}, side by side` : `Hear all ${count}`));
+      }
+      picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone)); });
+    }).catch((error) => pictures.replaceChildren(h('p', { class: 'bad small' }, error.message === 'gone' ? 'The panel is closed.' : error.message)));
+  }
+  return [d.context ? h('p', { class: 'small' }, d.context) : '', pictures, h('div', { class: whole ? 'verdict' : '' }, d.why ? h('p', { class: 'small' }, `Why the recommendation: ${d.why}`) : '', h('div', { class: 'say plain' }, note), picks, d.options.length ? '' : h('button', { class: 'btn', vars: { 'margin-top': '8px' }, onclick: () => send('') }, 'Save answer'))].filter(Boolean);
+}
+const galleries = new Map();
+function mediaOf(o, d) {
+  const key = `${o.id}/${d.id}/${d.question}`;
+  if (!galleries.has(key)) {
+    galleries.set(key, call(query('/api/media', { project: o.id, id: d.id })));
+    galleries.get(key).catch(() => galleries.delete(key));
+    setTimeout(() => galleries.delete(key), 120000); // the files may change while the question is open
+  }
+  return galleries.get(key);
+}
+function group(o, g, gone, chosen, pick) {
+  return h('div', { class: 'group' }, g.title ? h('h3', {}, g.title) : '', g.now.length ? h('div', { class: 'piece' }, h('h4', {}, 'As it is now'), versions(o, { name: 'As it is now', versions: g.now }, gone)) : '',
+    g.pieces.map((p) => h('div', { class: 'piece' }, p.name ? h('h4', {}, p.name) : '', p.text ? h('p', { class: 'small soft' }, p.text) : '', versions(o, p, gone, chosen, pick))));
+}
+// The versions of one thing next to each other, to compare them and, when it is a choice, to pick one
+function versions(o, piece, gone, chosen, pick) {
+  const row = h('div', { class: 'versions' });
+  const marks = [];
+  const mark = () => marks.forEach(([button, id]) => { const on = chosen.get(piece.id)?.[1] === id; button.setAttribute('aria-pressed', String(on)); button.lastChild.textContent = on ? 'Chosen' : id === piece.suggested ? 'Choose (suggested)' : 'Choose'; });
+  for (const v of piece.versions) {
+    const name = [piece.name, v.label].filter(Boolean).join(', ');
+    const choose = piece.choose && pick ? h('button', { class: 'btn', 'aria-label': `Choose ${name}`, onclick: () => { pick(piece, v.id, v.label); mark(); } }, h('span', {}, '')) : '';
+    if (choose) marks.push([choose, v.id]);
+    row.append(h('figure', { class: v.image ? '' : 'heard' }, v.label ? h('figcaption', { class: 'small soft' }, v.label) : '', v.image ? (gone.has(v.image) ? h('p', { class: 'empty small' }, 'The file is gone') : h('button', { class: 'zoomer', 'aria-label': `Enlarge: ${name}`, onclick: () => enlarge(o, piece, v) }, still(o, v.image, name))) : '',
+      v.sounds.map(([label, ref]) => (gone.has(ref) ? h('p', { class: 'empty small' }, 'The file is gone') : player(o, ref, label || (v.sounds.length > 1 || v.image ? 'Play' : v.label || 'Play'), name))), choose));
+  }
+  if (chosen) mark();
+  return row;
+}
+// A picture that is fetched when it comes into view: a decision may have a hundred
+const near = new IntersectionObserver((seen) => { for (const { isIntersecting, target } of seen) if (isIntersecting) { near.unobserve(target); target.load(); } }, { rootMargin: '300px' });
+function still(o, ref, alt) {
+  const pic = h('div', { class: 'pic' });
+  pic.load = () => picture(o, { path: ref, at: 0, bytes: 0 }).then((url) => pic.replaceChildren(url ? h('img', { alt: alt || '', decoding: 'async', src: url }) : h('span', { class: 'soft small' }, 'Can’t be shown')));
+  near.observe(pic);
+  return pic;
+}
+const zoom = document.getElementById('zoom');
+zoom.addEventListener('click', (event) => { if (!event.target.closest('.row')) zoom.close(); });
+// The versions take the same place, so that going from one to the other shows what changed
+function enlarge(o, piece, version) {
+  const list = piece.versions.filter((v) => v.image);
+  const show = (v) => {
+    const pic = h('div', { class: 'big' });
+    picture(o, { path: v.image, at: 0, bytes: 0 }).then((url) => pic.append(url ? h('img', { alt: `${piece.name}, ${v.label}`, src: url }) : 'Can’t be shown'));
+    zoom.replaceChildren(pic, h('div', { class: 'row' }, h('b', {}, piece.name), h('div', { class: 'acts' }, list.length > 1 ? list.map((each) => h('button', { class: 'btn', 'aria-pressed': String(each === v), onclick: () => show(each) }, each.label || each.id)) : '', h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => zoom.close() }, icon('i-close')))));
+  };
+  show(version);
+  zoom.showModal();
+}
+let playing = null; // one sound at a time
+function hush() { if (playing) { playing.sound.pause(); playing.button.setAttribute('aria-pressed', 'false'); playing.button.replaceChild(icon('i-play'), playing.button.firstChild); playing = null; } }
+function player(o, ref, label, name) {
+  const button = h('button', { class: 'btn play', 'aria-pressed': 'false', 'aria-label': `Play ${name}${label === 'Play' ? '' : `, ${label}`}`, onclick: async () => {
+    const same = playing?.button === button;
+    hush();
+    if (same) return;
+    const url = await picture(o, { path: ref, at: 0, bytes: 0 });
+    if (!url) { toast('This sound can’t be played', true); return; }
+    hush();
+    const mine = { button, sound: new Audio(url) };
+    playing = mine;
+    button.setAttribute('aria-pressed', 'true');
+    button.replaceChild(icon('i-pause'), button.firstChild);
+    mine.sound.addEventListener('ended', () => { if (playing === mine) hush(); });
+    mine.sound.play().catch(() => { if (playing === mine) { hush(); toast('This sound can’t be played', true); } });
+  } }, icon('i-play'), label);
+  return button;
+}
+
+// --- What a commit changed
+async function showCommit(o, c) {
+  const got = await call(query('/api/commit', { project: o.id, sha: c.sha })).catch((error) => { toast(error.message, true); return null; });
+  if (!got) return;
+  const state = c.waiting ? 'Not approved yet' : c.pushed === false ? 'Not pushed' : c.pushed ? 'Pushed' : '';
+  const total = got.files.reduce(([a, r], f) => [a + (f.added || 0), r + (f.removed || 0)], [0, 0]);
+  openSheet(got.subject, h('div', { class: 'stack' }, h('p', { class: 'soft small' }, [`${c.sha.slice(0, 7)}`, clock(c.at), state, plural(got.files.length, 'file')].filter(Boolean).join(' · '), ' · ', h('b', { class: 'plus' }, `+${total[0]}`), ' ', h('b', { class: 'minus' }, `−${total[1]}`)), got.body ? h('p', { class: 'answer small' }, got.body) : '',
+    h('div', {}, got.files.map((f, i) => {
+      const box = h('details', { class: 'file', open: got.files.length <= 3 && i < 3, ontoggle: () => fill() }, h('summary', {}, h('span', { class: 'mono small' }, f.path), h('span', { class: 'small num' }, f.added === null ? 'binary' : [h('b', { class: 'plus' }, `+${f.added}`), ' ', h('b', { class: 'minus' }, `−${f.removed}`)])));
+      const fill = () => {
+        if (!box.open || box.children.length > 1) return;
+        const shown = [['Before', f.before], ['After', f.after]].filter(([, ref]) => ref);
+        if (f.type) box.append(f.type.startsWith('image/') ? versions(o, { name: f.path.split('/').pop(), versions: shown.map(([label, ref]) => ({ id: label, label, image: ref, sounds: [] })) }, new Set()) : versions(o, { name: f.path, versions: shown.map(([label, ref]) => ({ id: label, label, image: '', sounds: [['', ref]] })) }, new Set()));
+        if (f.patch) box.append(diff(f.patch));
+        if (f.cut) box.append(h('p', { class: 'soft small' }, 'The rest is too long to show here.'));
+        if (!f.type && !f.patch) box.append(h('p', { class: 'soft small' }, f.added === null ? 'Not text, so its changes can’t be shown.' : 'Nothing to show: only its name or mode changed.'));
+      };
+      fill();
+      return box;
+    }))));
+}
+function diff(patch) {
+  return h('div', { class: 'diff', tabindex: '0' }, patch.split('\n').filter((line) => !line.startsWith('\\')).map((line) => h('div', { class: { '+': 'plus', '-': 'minus', '@': 'at' }[line[0]] || '' }, line.startsWith('@@') ? line.replace(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/, 'Line $1') : line || ' ')));
+}
+
+// --- Alerts on this device, also while the page is closed
+const alerts = { on: false, offer: false, able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
+const packed = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unpacked = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function subscription() { return (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription(); }
+const tellPanel = (action, sub) => call('/api/alerts', { action, endpoint: sub.endpoint, secret: packed(sub.getKey('auth')) });
+async function lookAtAlerts() {
+  if (!alerts.able) return;
+  const sub = Notification.permission === 'granted' ? await subscription() : null;
+  if (sub) await tellPanel('on', sub); // the panel may have lost its list
+  alerts.on = Boolean(sub);
+  alerts.offer = !sub && Notification.permission === 'default' && !remembered('overseer-no-alerts');
+}
+async function turnOn() {
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Alerts are blocked for this page. Allow them in the settings of the browser.');
+  const { key } = await call('/api/alerts');
+  const { pushManager } = await navigator.serviceWorker.ready;
+  const options = { userVisibleOnly: true, applicationServerKey: unpacked(key) };
+  const sub = await pushManager.subscribe(options).catch(async (error) => {
+    const old = await pushManager.getSubscription(); // made with the key of another panel
+    if (!old) throw new Error(`This browser could not turn alerts on: ${error.message}`);
+    await old.unsubscribe();
+    return pushManager.subscribe(options);
+  });
+  await tellPanel('on', sub);
+  Object.assign(alerts, { on: true, offer: false });
+}
+async function turnOff() {
+  const sub = await subscription();
+  if (sub) { await tellPanel('off', sub); await sub.unsubscribe(); }
+  alerts.on = false;
+}
+const PRIVACY = 'To wake this device, an empty message goes through the maker of the browser, such as Google. No project name and no text is in it: the device gets those from your computer.';
+function alertsOffer() {
+  return h('section', { class: 'card offer alerts' }, icon('i-bell'), h('p', {}, h('b', {}, 'Get a nudge when it needs you'), h('span', { class: 'soft small' }, 'For a decision, the end of a run, or a run that looks stuck. Also with this page closed.')),
+    h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'alerts-more', onclick: showAlerts }, 'Set up'), h('button', { class: 'btn bare', 'data-k': 'alerts-no', onclick: () => { remembered('overseer-no-alerts', '1'); alerts.offer = false; draw(); } }, 'No thanks')));
+}
+function showAlerts() {
+  const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
+  const blocked = alerts.able && Notification.permission === 'denied';
+  openSheet('Alerts on this device', h('div', { class: 'stack' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
+    !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
+      : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
+        : alerts.on ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => change(async () => tellPanel('test', await subscription()), 'Sent. It shows up in a few seconds.') }, icon('i-bell'), 'Send a test'), h('button', { class: 'btn bare', onclick: () => change(turnOff, 'Alerts are off on this device') }, 'Turn off'))
+          : h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', onclick: () => change(turnOn, 'Alerts are on') }, icon('i-bell'), 'Turn on'))));
 }
 const sheet = document.getElementById('sheet');
 function openSheet(title, content) {
   sheet.replaceChildren(h('header', {}, h('h2', {}, title), h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('i-close'))), h('div', {}, content));
   if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
 }
 sheet.addEventListener('click', (event) => { if (event.target === sheet) sheet.close(); });
+sheet.addEventListener('close', hush);
 
 addEventListener('hashchange', () => { readRoute(); refresh(); });
 readRoute();
@@ -742,6 +1022,7 @@ await loadArt();
 ready = true;
 navigator.serviceWorker?.register('/worker.js').catch(() => {}); // a browser that refuses it shows its own page when the panel is closed
 await refresh();
+lookAtAlerts().then(draw).catch(() => {});
 let beat = 0; // a tab in the background keeps its title and its sign up to date, at a slower pace
 setInterval(() => { beat += 1; if (!document.hidden || beat % 6 === 0) refresh(); }, POLL_MS);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

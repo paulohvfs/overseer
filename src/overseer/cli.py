@@ -375,7 +375,7 @@ def _run(raw_argv: List[str]) -> int:
 
     remember_project(repo_root)  # what is left runs agents here
     if args.command == "continue":
-        goal = " ".join(args.goal).strip() or "Continue the project following the current plan."
+        goal = " ".join(args.goal).strip()
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
         try:
             code = _loop_exit_code(overseer, overseer.run_autonomous_loop(goal, max_steps=args.max_steps, always=args.always))

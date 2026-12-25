@@ -24,9 +24,10 @@ import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, TextIO, Tuple
 
 from . import __version__
-from .accounts import account_of, end_plan, ended_plans, renew_plan
+from .accounts import account_of, end_plan, ended_plans, keep_usage, renew_plan
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server
+from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .live import LiveStatus, QueuedPrompt, load_tuning, take_requests
 from .preflight import PreflightReport, build_provider_env, email_of, forbidden_marker, identity_problem, run_preflight
 from .providers import (
@@ -836,6 +837,9 @@ class Overseer:
         start = process_start(pid)
         if start:
             self.store.set_open_turn({**turn, "agent": {"pid": pid, "start": start}})
+
+    def _note_usage(self, account: str, windows: Mapping[str, Any]) -> None:
+        keep_usage(account, windows, now=self._now())
 
     def tell_uncommitted(self, command: str, *, color: bool) -> None:
         """After a plain prompt: what the agent changed is on no commit, and which command goes on from there."""
@@ -2375,7 +2379,8 @@ class Overseer:
 
                 # Before the prompt tells which ones are answered: the agent may erase what comes after that.
                 decisions = self.decisions.snapshot()
-                state_excerpt = read_state_excerpt(self.repo_root, self.config.state_file)
+                guide = find_guide(self.config)
+                state_excerpt = read_state_excerpt(self.repo_root, guide.path)
                 if gate_turn == "review":
                     prompt_text = build_review_prompt(
                         project_name=self.config.project_name,
@@ -2396,6 +2401,7 @@ class Overseer:
                         head_sha=self.head_sha(),
                         git_status_short=self.git_status_short(),
                         state_excerpt=state_excerpt,
+                        guide_path=guide.path,
                         decisions_excerpt=decisions_excerpt,
                         switched_from=switched_from,
                         switch_reason=switch_reason,
@@ -2405,6 +2411,7 @@ class Overseer:
                         read_only=not profile.write_access,
                         auto_commit=self.config.auto_commit,
                         auto_push=self.config.auto_push,
+                        decisions_file=os.path.relpath(self.decisions.items_path, self.repo_root.resolve()),
                     )
                 self.session.ensure_turns_dir()
                 prompt_path = self.session.turns_dir / f"turn-{turn_num}-{prov}-prompt.md"
@@ -2445,6 +2452,7 @@ class Overseer:
                         authors=authors,
                         turn=turn_num,
                         log=log_path.name,
+                        why=reason,
                         **({"step": autonomous_step} if autonomous_step is not None else {}),
                         **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
                     )
@@ -2455,6 +2463,7 @@ class Overseer:
                         )
                     with self._spinner(prov, spin_msg) as sp:
                         adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
+                        adapters[prov].used = functools.partial(self._note_usage, account_of(prov, self.config, pf.provider_env.get(prov, {}), self.home_dir))  # type: ignore[method-assign]
                         with LogActivityWatcher(log_path, prov, sp, color=color):
                             try:
                                 # An earlier answer under this name must not pass for this one, and an
@@ -2795,6 +2804,7 @@ class Overseer:
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, tempfile.TemporaryFile(
             "w+", encoding="utf-8", errors="replace"
         ) as err:
+            began = time.monotonic()
             self.live.tell(phase="verify", provider="", role="", detail="", command=cmd[:600])
             with self._spinner("overseer", "running verify command..."):
                 try:
@@ -2819,6 +2829,8 @@ class Overseer:
             err.seek(0)
             tail = (out.read() + "\n" + err.read()).strip()
         self.live.tell(phase="between")
+        if not (timed_out or self._stop_is_requested()):
+            self.live.checks_took(time.monotonic() - began)
         if self._stop_is_requested():
             self._emit(format_notice("verify stopped by user request; not approved.", kind="warn", color=color))
             return "NO_RESULT", tail[-2000:]
@@ -2832,7 +2844,7 @@ class Overseer:
 
     def run_autonomous_loop(
         self,
-        goal: str = "Continue the project following the current plan.",
+        goal: str = "",
         *,
         max_steps: Optional[int] = None,
         draw_header: bool = True,
@@ -2843,9 +2855,16 @@ class Overseer:
         the whole run: commits, verify and push happen between turns, and another Overseer that got in
         there would work in the same tree. With `always` it then waits, and begins again (see `_run_rounds`)."""
         self.loop_failed = False
+        kept = "" if goal.strip() else load_goal(self.repo_root)
+        goal = goal.strip() or kept or DEFAULT_GOAL
         try:
             with self.store.acquire_lock(), self._with_panel(), stay_awake():
                 self._always = always
+                if kept:
+                    self._emit(format_notice(f"the goal kept for this project: {plain_line(kept)[:300]}", kind="info", color=supports_color(self.out)))
+                guide = find_guide(self.config)
+                if guide.path and not guide.configured:
+                    self._emit(format_notice(f"following `{plain_line(guide.path)}`: each turn gets its beginning. `state_file` in overseer.json names another file.", kind="info", color=supports_color(self.out)))
                 self.live.tell(loop=True, goal=goal[:2000], max_steps=max_steps, always=always)
                 try:
                     return self._run_rounds(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
@@ -3408,7 +3427,7 @@ class Overseer:
                 if argument.lower() == "help":
                     self._usage("/continue", color=color)
                     continue
-                goal = argument or "Continue the project following the current plan."
+                goal = argument
                 try:
                     outcomes = self.run_autonomous_loop(goal, draw_header=False)
                 except KeyboardInterrupt:

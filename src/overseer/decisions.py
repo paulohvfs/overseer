@@ -459,6 +459,16 @@ class DecisionStore:
         warning = self._record({item_id: entry})
         return {**entry, "warning": warning} if warning else entry
 
+    def withdraw(self, item_id: str) -> None:
+        """Takes back an answer that no agent was given yet, so that the decision is open again."""
+        if not any(str(pair["item"].get("id", "")) == item_id for pair in self.open_and_answered()[1]):
+            raise AnswerRefused("no_answer", f"There is no answer to {item_id} to take back")
+        with _answers_lock(self.repo_root / ".overseer" / "answers.lock"):
+            for path in (self.answers_path, self._record_path):
+                answers, readable = self._read_answers(path)
+                if readable and item_id in answers:
+                    atomic_write_json(path, {k: v for k, v in answers.items() if k != item_id})
+
     def _record(self, entries: Dict[str, Dict[str, Any]]) -> str:
         """Adds these to the answers, and returns the warning to show to the user, or ""."""
         path = self.answers_path

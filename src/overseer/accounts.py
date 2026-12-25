@@ -1,4 +1,5 @@
-"""The accounts whose plan ended: the user stopped paying, or the agent's own CLI says so.
+"""What is known of an account: that its plan ended (the user stopped paying, or the agent's own CLI says so), and how much
+of it was used, when the CLI tells that while it works.
 
 A plan belongs to an account and not to a repository, so what is kept here holds in every repository that uses the
 account. Such an agent gets no turn, no review and no message until its plan is back.
@@ -6,15 +7,17 @@ account. Such an agent gets no turn, no review and no message until its plan is 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import hashlib
 import os
 import pathlib
 import time
-from typing import Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from .config import OverseerConfig
 from .live import read_json, user_state_dir
-from .state import atomic_write_json, private_dir
+from .state import atomic_write_json, finite_number, private_dir
 
 ACCOUNTS_NAME = "accounts.json"
 # What a CLI says may be a payment that is late by a day: then it is asked again. What the user says holds.
@@ -94,3 +97,30 @@ def renew_plan(provider: str, account: str) -> None:
     after = [p for p in before if (p.provider, p.account) != (provider, account)]
     if after != before:
         _save(after)
+
+
+def _usage_path(account: str) -> Optional[pathlib.Path]:
+    base = user_state_dir()
+    return base / "usage" / f"{hashlib.sha256(account.encode('utf-8', 'surrogateescape')).hexdigest()[:16]}.json" if base else None
+
+
+def told_usage(account: str) -> Dict[str, Any]:
+    """What `keep_usage` kept last for this account, in the form of Claude's usage.json."""
+    data = read_json(_usage_path(account))
+    return data if isinstance(data, dict) else {}
+
+
+def keep_usage(account: str, windows: Mapping[str, Any], *, now: Optional[float] = None) -> None:
+    """Keeps what the CLI said about its quota. `windows` is by name, with a use from 0 to 1."""
+    told: Dict[str, Any] = {}
+    for name in ("five_hour", "seven_day"):
+        window = windows.get(name)
+        used, resets_at = (finite_number(window.get(key)) for key in ("utilization", "resetsAt")) if isinstance(window, dict) else (None, None)
+        if used is not None and resets_at is not None:
+            told[name] = {"used_percentage": used * 100, "resets_at": resets_at}
+    path = _usage_path(account)
+    if told and path:
+        with contextlib.suppress(OSError):  # no reason to stop the agent
+            private_dir(path.parent.parent)
+            private_dir(path.parent)
+            atomic_write_json(path, {**told_usage(account), **told, "updated_at": time.time() if now is None else now})

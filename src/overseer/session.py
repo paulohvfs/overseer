@@ -184,6 +184,12 @@ class SessionStore:
         return [SessionTurn.from_dict(item) for item in raw]
 
 
+_HOW_TO_ASK = (
+    "- A choice that only the user can make goes into `{file}`, a JSON list, in the form of the entries there or as `{{\"id\", \"title\", \"context\", \"options\": [{{\"id\", \"text\"}}], \"recommended\"}}`; then go on with what does not depend on it. "
+    "When it is about pictures or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view."
+)
+
+
 def read_state_excerpt(repo_root: pathlib.Path, state_file: str) -> str:
     if not state_file:
         return ""
@@ -205,6 +211,7 @@ def build_prompt(
     head_sha: str,
     git_status_short: str,
     state_excerpt: str = "",
+    guide_path: str = "",
     decisions_excerpt: str = "",
     switched_from: str = "",
     switch_reason: str = "",
@@ -214,6 +221,7 @@ def build_prompt(
     read_only: bool = False,
     auto_commit: bool = False,
     auto_push: bool = False,
+    decisions_file: str = "",
 ) -> str:
     """Builds a unified prompt preserving continuity across Claude, Codex, and Antigravity.
 
@@ -257,7 +265,7 @@ def build_prompt(
         parts.extend(["", "## Working tree (`git status --short`)", "```", git_status_short.strip()[:1200], "```"])
 
     if state_excerpt.strip():
-        parts.extend(["", "## Project state excerpt", state_excerpt.strip()])
+        parts.extend(["", f"## Project state excerpt{f' (the beginning of `{guide_path}`)' if guide_path else ''}", state_excerpt.strip()])
 
     if decisions_excerpt.strip():
         parts.extend(["", "## Pending human decisions", decisions_excerpt.strip()])
@@ -275,6 +283,7 @@ def build_prompt(
                 "",
                 f"## Autonomous loop mode (step {autonomous_step})",
                 f"- Complete one concrete unit of work{'' if read_only else writing}.",
+                *([_HOW_TO_ASK.format(file=decisions_file)] if decisions_file and not read_only else []),
                 "- End your response with exactly one control line:",
                 "  - `OVERSEER_NEXT: CONTINUE` (more steps remain)",
                 "  - `OVERSEER_NEXT: DONE` (goal completed)",

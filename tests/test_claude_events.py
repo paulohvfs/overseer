@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -11,10 +12,11 @@ import threading
 import time
 import unittest
 from typing import Dict, List, Optional, Tuple
+from unittest import mock
 
 from overseer.providers import ClaudeAdapter, EventStream, ProviderResult
 from overseer.ui import parse_live_activity
-from tests.helpers import ScriptedClis
+from tests.helpers import NOW, ScriptedClis, write_claude_quota
 
 SESSION = "0a1b2c3d-1111-4222-8333-444455556666"
 
@@ -218,6 +220,43 @@ class TestWhileItWorks(EventsCase):
         self.assertEqual((outcome.provider, outcome.status, outcome.response_text.strip()), ("claude", "DONE", "the answer"))
         shown = self.box.out.getvalue()
         self.assertEqual((shown.count("Draw the map"), "tool_use" in shown), (1, False))
+
+
+class TestUsage(EventsCase):
+    """The usage.json of Claude is written by a status line, which a turn without a terminal does not have."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+
+    def after(self, windows: object) -> List[object]:
+        """What Overseer reads after a turn in which the CLI said this."""
+        self.box.install("claude", stdout=lines(INIT, {"type": "rate_limit_event", "rate_limit_info": windows}, result("ok")))
+        overseer = self.box.overseer(run_verify=False)
+        self.assertTrue(overseer.ask("the task", forced_provider="claude").ok)
+        quota = overseer.quotas()["claude"]
+        return [window and round(window.used_pct, 3) for window in (quota.five_hour, quota.weekly)] + [quota.stale]
+
+    @staticmethod
+    def window(used: object) -> Dict[str, object]:
+        return {"utilization": used, "resetsAt": NOW + 3600, "status": "allowed"}
+
+    def test_what_the_cli_said_goes_before_an_older_file(self) -> None:
+        write_claude_quota(self.box.home, 30.0, 30.0)
+        usage = self.box.home / ".claude" / "usage.json"
+        old = json.loads(usage.read_text(encoding="utf-8"))
+        usage.write_text(json.dumps({**old, "five_hour": None, "updated_at": NOW - 5000}), encoding="utf-8")
+        self.assertEqual(self.after({"unifiedWindows": {"five_hour": self.window(0.22), "seven_day": self.window(0.07)}}), [22.0, 7.0, False])
+        self.assertEqual(self.after({"unifiedWindows": {"five_hour": self.window(0.5)}}), [50.0, 7.0, False])
+        usage.write_text(json.dumps({**old, "updated_at": NOW + 60}), encoding="utf-8")
+        self.assertEqual(self.after({}), [30.0, 30.0, False])
+
+    def test_what_is_no_reading_changes_nothing(self) -> None:
+        for windows in (None, 5, {}, {"unifiedWindows": 3}, {"unifiedWindows": {}}, {"unifiedWindows": {"five_hour": self.window("much"), "seven_day": 9}}):
+            with self.subTest(windows=windows):
+                self.assertEqual(self.after(windows), [30.0, 30.0, False])
 
 
 if __name__ == "__main__":

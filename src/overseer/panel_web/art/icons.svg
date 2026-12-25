@@ -27,6 +27,9 @@
     <symbol id="i-note" viewBox="0 0 20 20"><path d="M3.500 4H16.500V13H9L5.500 16.500V13H3.500ZM7 7.300H13M7 9.800H11"/></symbol>
     <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.500"/><path d="M10 5.500V10L13 12"/></symbol>
     <symbol id="i-push" viewBox="0 0 20 20"><path d="M10 13V3M6 7L10 3L14 7M3.500 13V17H16.500V13"/></symbol>
+    <symbol id="i-image" viewBox="0 0 20 20"><path d="M3 4H17V16H3ZM3 14L7.500 9.500L11 13L13 11L17 15"/><circle cx="12.700" cy="7.300" r="1.200"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 20 20"><path d="M10 3C6.800 3 5 5.300 5 8.300C5 12 3.500 13 3.500 14.500H16.500C16.500 13 15 12 15 8.300C15 5.300 13.200 3 10 3ZM8 14.500C8 18 12 18 12 14.500"/></symbol>
+    <symbol id="i-hourglass" viewBox="0 0 20 20"><path d="M5 3H15M5 17H15M6 3C6 8 9 8.500 9 10C9 11.500 6 12 6 17M14 3C14 8 11 8.500 11 10C11 11.500 14 12 14 17"/></symbol>
     <symbol id="i-install" viewBox="0 0 20 20"><path d="M10 3V12M6.500 8.800L10 12.300L13.500 8.800M3.500 13V17H16.500V13"/></symbol>
     <!-- What tells one project from another -->
     <symbol id="c-0" viewBox="0 0 20 20"><path d="M3 10C3 3 17 3 17 10ZM8 10V15Q8 17 10 17T12 15V10"/></symbol>

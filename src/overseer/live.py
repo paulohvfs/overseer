@@ -183,13 +183,17 @@ class LiveStatus:
         self._events: Deque[Dict[str, Any]] = collections.deque(maxlen=MAX_EVENTS)
         self._told: Dict[str, Any] = {"schema": LIVE_SCHEMA, "version": version, "phase": "idle"}
         self._on = False
+        before = read_json(self._path)
+        took = before.get("checks_took") if isinstance(before, dict) else None
+        if isinstance(took, (int, float)):  # the next run says how long to expect, too
+            self._told["checks_took"] = took
 
     def start(self) -> None:
         with self._lock:
             self._on = True
             self._events.clear()
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
-            for name in ("provider", "role", "detail", "gate", "turn", "log", "step", "max_steps", "goal", "loop", "command", "queue", "ended", "pausing", "always", "until"):
+            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "queue", "ended", "pausing", "always", "until"):
                 self._told.pop(name, None)
             self._write()
 
@@ -200,6 +204,9 @@ class LiveStatus:
                 what.setdefault("since", time.time())
             self._told.update(what)
             self._write()
+
+    def checks_took(self, seconds: float) -> None:
+        self.tell(checks_took=round(seconds, 1))
 
     def note(self, text: str, kind: str) -> None:
         """Something that Overseer also said in the terminal."""

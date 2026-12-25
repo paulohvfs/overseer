@@ -28,9 +28,12 @@ from . import __version__, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
 from .accounts import account_of, end_plan, ended_plans, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
+from .alerts import Alerts, CannotAlert, Seen, watch
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _option_id, _question_digest
+from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, writing_request
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
+from .media import Gallery, Source, has_media, packed_file
 from .orchestrator import Overseer, parse_review_verdict
 from .quotas import ProviderQuota, window_tag
 from .router import select_provider
@@ -50,6 +53,13 @@ USUAL_FOLDERS = ("Projects", "projects", "Developer", "code", "Code", "src", "de
 MAX_FOUND = 60
 MAX_ASSET_BYTES = 40 * 1024 * 1024
 MAX_ASSETS = 60
+COMMITS_KEPT = 40
+MAX_PATCH_BYTES = 400_000
+MAX_PATCH_LINES = 400  # of one file
+# When to say that a run may be stuck. A command may well take long, such as a build; an agent that says nothing seldom does.
+QUIET_SECONDS = 600.0
+COMMAND_SECONDS = 1800.0
+REJECTIONS = 3
 REVIEWS = ("review", "re_review", "final_review")
 _LOG_RE = re.compile(r"^turn-(\d+)-([\w.-]+)-out\.md\.log$")
 _LABELS = {profile.label: role for role, profile in SPECIALISTS.items()}
@@ -181,9 +191,12 @@ class Project:
         self._owner: Tuple[float, Any, bool] = (-1e9, None, False)
         self._usage = _Kept(self._read_usage, QUOTA_SECONDS, first_wait=6.0)
         self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
+        self._commits = _Kept(self._read_commits, CHANGES_SECONDS, first_wait=4.0)
         self._models: Dict[str, _Kept] = {}
         self._served: Dict[str, pathlib.Path] = {}  # what /api/file may answer with
         self._texts: Dict[str, pathlib.Path] = {}
+        self._packed: Dict[str, Source] = {}  # the same, for what is packed in another file
+        self._in_git: Dict[str, str] = {}  # and for what only a commit has
         self.problem = ""
 
     # --- What is there
@@ -224,6 +237,129 @@ class Project:
         proc = overseer._git_bytes("--no-optional-locks", *args)
         fields = proc.stdout.decode("utf-8", "replace").split("\0") if proc.returncode == 0 else []
         return [(fields[i][:1], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+
+    def _read_commits(self) -> List[Dict[str, Any]]:
+        """The last commits of this branch, the newest first."""
+        overseer = self._overseer()
+
+        def lines(*args: str) -> List[str]:
+            proc = overseer._git_bytes("--no-optional-locks", *args)
+            return proc.stdout.decode("utf-8", "replace").split("\n") if proc.returncode == 0 else []
+
+        listed = [line.split("\0", 3) for line in lines("log", f"--max-count={COMMITS_KEPT}", "--format=%H%x00%ct%x00%an%x00%s", "HEAD")]
+        has_remote = any(lines("for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"))
+        here = set(lines("rev-list", f"--max-count={COMMITS_KEPT * 5}", "HEAD", "--not", "--remotes")) if has_remote else set()
+        return [{"sha": c[0], "at": int(c[1]), "by": c[2], "subject": c[3], "pushed": c[0] not in here if has_remote else None} for c in listed if len(c) == 4]
+
+    def commits(self) -> List[Dict[str, Any]]:
+        waiting = {sha for r in self.state().get("pending_reviews") or [] if isinstance(r, dict) for sha in r.get("commits") or [] if isinstance(sha, str)}
+        return [{**c, "waiting": c["sha"] in waiting} for c in self._commits.get() or []]
+
+    def commit(self, sha: str) -> Dict[str, Any]:
+        """What a commit changed, file by file."""
+        about = next((c for c in self.commits() if c["sha"] == sha), None)
+        if about is None:
+            raise Refused("that commit is not in what the panel shows", 404)
+        overseer = self._overseer()
+
+        def show(*args: str) -> str:
+            # No program that the repository names may run for this.
+            proc = overseer._git_bytes("--no-optional-locks", "show", "--first-parent", "-m", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", *args, sha)
+            if proc.returncode:
+                raise Refused("git could not show that commit", 500)
+            return proc.stdout[: MAX_PATCH_BYTES + 1].decode("utf-8", "replace")
+
+        body = show("-s", "--format=%b")
+        counts = [entry.split("\t", 2) for entry in show("--format=", "--numstat", "-z").split("\0")]
+        whole = show("--format=", "--patch")
+        patches = re.split(r"^(?=diff --git )", whole, flags=re.MULTILINE)[1:]
+        files = []
+        for n, (added, removed, path) in enumerate(entry for entry in (c for c in counts if len(c) == 3)):
+            lines = patches[n].split("\n") if n < len(patches) else []
+            start = next((i for i, line in enumerate(lines) if line.startswith("@@")), len(lines))
+            file: Dict[str, Any] = {
+                "path": path.strip("\n"), "added": int(added) if added.isdigit() else None, "removed": int(removed) if removed.isdigit() else None,
+                "patch": "\n".join(lines[start : start + MAX_PATCH_LINES]).rstrip("\n"), "cut": len(lines) - start > MAX_PATCH_LINES or n >= len(patches) or (n == len(patches) - 1 and len(whole) > MAX_PATCH_BYTES),
+            }
+            kind = ASSET_SUFFIXES.get(pathlib.PurePath(file["path"]).suffix.lower(), "")
+            if kind:
+                new, gone = any(line.startswith("new file") for line in lines[:start]), any(line.startswith("deleted file") for line in lines[:start])
+                for name, there in (("after", "" if gone else sha), ("before", "" if new else f"{sha}^")):
+                    if there:
+                        file[name] = f"{there}:{file['path']}"
+                        self._in_git[file[name]] = kind
+                file["type"] = kind
+            files.append(file)
+        return {**about, "body": body.strip(), "files": files}
+
+    def since(self, at: float) -> Dict[str, Any]:
+        """What was done from then until now, for somebody who comes back."""
+        now = time.time()
+        turns = [t for t in self.turns() if (t["ended"] or now) > at]
+        reviews = [t["verdict"] for t in turns if t["role"] in REVIEWS]
+        agents = {name: sum(t["provider"] == name for t in turns) for name in dict.fromkeys(t["provider"] for t in turns)}
+        live = self.live()
+        return {
+            "at": at, "built": sum(t["role"] not in REVIEWS for t in turns), "approved": reviews.count("APPROVED"), "rejected": reviews.count("REJECTED"), "agents": agents,
+            "seconds": sum(max(0.0, (t["ended"] or t["began"]) - max(at, t["began"])) for t in turns), "commits": [c for c in self.commits() if c["at"] > at],
+            "ended": live.get("ended") if live["phase"] == "idle" and (live.get("ended") or {}).get("at", 0) > at else None,
+        }
+
+    def stuck(self, live: Dict[str, Any], turns: List[Dict[str, Any]], step: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """A sign that this run needs somebody to look at it, or None. Only a sign: the agent may still be fine."""
+        now, who = time.time(), str(live.get("provider") or "").capitalize()
+        if live["phase"] == "turn":
+            doing = (step or {}).get("now")
+            if doing:
+                since = doing.get("at") or live.get("since")
+                if since and now - since >= COMMAND_SECONDS:
+                    return {"kind": "command", "since": since, "text": f"{who} has been waiting on one command for {_minutes(now - since)}."}
+            else:
+                last = live.get("since") or now
+                with contextlib.suppress(OSError):
+                    last = max(last, (self.state_dir / "runs" / str(live.get("log") or "")).stat().st_mtime)
+                if now - last >= QUIET_SECONDS:
+                    return {"kind": "quiet", "since": last, "text": f"No news from {who} for {_minutes(now - last)}."}
+        verdicts = [t["verdict"] for t in turns if t["verdict"] and t["began"] >= (live.get("began") or 0)]
+        rejected = next((n for n, verdict in enumerate(verdicts) if verdict != "REJECTED"), len(verdicts))
+        if live["phase"] != "idle" and rejected >= REJECTIONS:
+            return {"kind": "rejected", "since": None, "text": f"The review sent this work back {rejected} times in a row."}
+        return None
+
+    def seen(self) -> Seen:
+        """What an alert may be about."""
+        live, turns = self.live(), self.turns()
+        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
+        running = self.running()
+        ended = live.get("ended") if not running else None
+        sign = self.stuck(live, turns, self._step(live, turns)) if running else None
+        return {
+            "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
+            "decisions": {f"{item.get('id')}/{_question_digest(item)}": str(item.get("title") or item.get("titulo") or item.get("id") or "") for item in store.open_and_answered()[0]},
+            "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
+        }
+
+    def _step(self, live: Dict[str, Any], turns: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """What the agent that works does now."""
+        if live["phase"] != "turn" or not live.get("provider"):
+            return None
+        turn = next((t for t in turns if t["log"] == live.get("log")), None)
+        entries = self._entries_of(turn) if turn else []  # it has just begun
+        story = summarize(entries, running=True)
+        story["headline"] = headline(str(live["provider"]).capitalize(), str(live.get("role") or ""), gate=str(live.get("gate") or ""), authors=live.get("authors") or [], step=live.get("step"))
+        return {**story, "recent": entries[-14:]}
+
+    def guide(self, changes: Dict[str, Any]) -> Dict[str, Any]:
+        """The document that says what comes next, and what it says."""
+        found = find_guide(self.config())
+        text = read_guide(self.root, found.path) if found.path else None
+        tasks = next_tasks(text or "")
+        if text is not None:
+            self._texts[str(self.root / found.path)] = self.root / found.path
+        return {
+            "path": found.path, "configured": found.configured, "there": text is not None, "tasks": tasks[:3], "more": max(0, len(tasks) - 3), "file": str(self.root / found.path) if text is not None else "",
+            "fresh": bool(found.path) and changes["paths"].get(found.path) == "A", "new": NEW_GUIDE,
+        }
 
     def state(self) -> Dict[str, Any]:
         data = read_json(self.state_dir / "state.json")
@@ -381,6 +517,16 @@ class Project:
         return sorted((a for a in found if a), key=lambda a: a["at"], reverse=True)[:24]
 
     def file(self, name: str, *, before: bool) -> Tuple[bytes, str]:
+        if name in self._packed:
+            found = packed_file(self._packed[name])
+            if found is None:
+                raise Refused("the file is gone", 404)
+            return found
+        if name in self._in_git:
+            proc = self._overseer()._git_bytes("--no-optional-locks", "cat-file", "blob", name)
+            if proc.returncode or len(proc.stdout) > MAX_ASSET_BYTES:
+                raise Refused("git could not show that file", 404)
+            return proc.stdout, self._in_git[name]
         path = self._served.get(name)
         if path is None or path.suffix.lower() not in ASSET_SUFFIXES:
             raise Refused("that file is not in what the panel shows", 404)
@@ -440,13 +586,7 @@ class Project:
             state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
             agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now), "last": last,
                            "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account_of(name, config, usage["env"].get(name, {})))})
-        step = None
-        if working:
-            turn = next((t for t in turns if t["log"] == live.get("log")), None)
-            entries = self._entries_of(turn) if turn else []  # it has just begun
-            story = summarize(entries, running=True)
-            story["headline"] = headline(str(working).capitalize(), role, gate=str(live.get("gate") or ""), authors=live.get("authors") or [], step=live.get("step"))
-            step = {**story, "recent": entries[-14:]}
+        step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
         changes = self._changes.get() or {"paths": {}, "branch": ""}
         return {
@@ -456,6 +596,7 @@ class Project:
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct},
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": sum(len(r.get("commits") or []) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict)), "assets": self.fresh_assets(),
+            "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
         }
 
     def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:
@@ -490,12 +631,26 @@ class Project:
                 listed.append({"id": name, "text": " — ".join(dict.fromkeys(str(t) for t in texts if t and str(t) != name))})
             return {
                 "id": str(item.get("id", "")), "title": str(item.get("title") or item.get("titulo") or item.get("id") or ""), "context": str(item.get("context") or item.get("contexto") or ""),
-                "options": listed, "recommended": str(item.get("recommended") or item.get("recomendada") or ""), "question": _question_digest(item),
+                "why": str(item.get("why") or item.get("porque") or ""), "media": has_media(item), "options": listed, "recommended": str(item.get("recommended") or item.get("recomendada") or ""), "question": _question_digest(item),
                 "answer": " ".join(filter(None, (str(answer.get("option") or ""), str(answer.get("note") or "")))) if answer else "",
             }
 
         opened, answered = store.open_and_answered()
         return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered]
+
+    def media(self, item_id: str) -> Dict[str, Any]:
+        """The pictures and sounds of a decision."""
+        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
+        item = next((i for i in store.load_items() if str(i.get("id", "")) == item_id), None)
+        if item is None:
+            raise Refused("that decision is gone", 404)
+        gallery = Gallery(item, store.root, self.root)
+        for ref, source in gallery.sources.items():
+            if source[1]:
+                self._packed[ref] = source
+            else:
+                self._served[ref] = source[0]
+        return gallery.told()
 
     def about(self, provider: str) -> Dict[str, Any]:
         config = self.config()
@@ -615,8 +770,23 @@ class Project:
         tell.start(self.root, provider, role, text)
         return "started"
 
-    def begin(self, goal: str, steps: Any, always: Any) -> None:
-        """Starts the loop, as `overseer continue` does in a terminal."""
+    def write_guide(self, about: str) -> str:
+        """Asks an agent for the guide that the project does not have. The user reads it before anything runs with it."""
+        if self.running():
+            raise Refused("Overseer already runs here", 409)
+        if find_guide(self.config()).path:
+            raise Refused("this project has a guide already", 409)
+        if len(about) > MAX_PROMPT_CHARS:
+            raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
+        usage = self._usage.get()
+        writer = self._overseer().current_route(usage["quotas"], time.time())[0] if usage else None
+        if writer is None or not writer.provider:
+            raise Refused(f"nobody can write it now: {writer.reason if writer else 'still reading which agents there are'}", 409)
+        self.send(writer.provider, "implement", writing_request(about), "next")
+        return writer.provider
+
+    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None) -> None:
+        """Starts the loop, as `overseer continue` does in a terminal. With `keep` the goal is that of the next runs too."""
         if self.running():
             raise Refused("Overseer already runs here", 409)
         if len(goal) > MAX_PROMPT_CHARS:
@@ -635,6 +805,8 @@ class Project:
         if usage and not any(q.eligible or (always and q.status not in ("unavailable", "unpaid")) for q in quotas):
             raise Refused("nobody can work now: " + "; ".join(f"{name}: {q.reason or q.status}" for name, q in usage["quotas"].items()), 409)
         remember_project(self.root)
+        if isinstance(keep, bool):
+            save_goal(self.root, goal if keep else "")
         tell.start_loop(self.root, goal.strip(), steps, always)
         self._owner = (-1e9, None, False)
 
@@ -655,8 +827,22 @@ class Project:
         except AnswerRefused as exc:
             raise Refused(str(exc), 409) from exc
 
+    def take_back(self, item_id: str) -> None:
+        live = self.live()
+        if live["phase"] == "turn" and live.get("role") not in REVIEWS:
+            raise Refused("The agent that works now was given this answer already. Send it a message instead.", 409)
+        try:
+            DecisionStore(self.root, decisions_dir=self.config().decisions_dir).withdraw(item_id)
+        except AnswerRefused as exc:
+            raise Refused(str(exc), 409) from exc
+
 
 _STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
+
+
+def _minutes(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
 
 
 def _short(path: str) -> str:
@@ -676,7 +862,8 @@ def _opening(answer: str) -> str:
 class Panel:
     """All the projects, and what the page may ask about them."""
 
-    def __init__(self, roots: List[pathlib.Path]) -> None:
+    def __init__(self, roots: List[pathlib.Path], alerts: Optional[Alerts] = None) -> None:
+        self.alerts = alerts or Alerts()
         self._projects: Dict[str, Project] = {}
         self._lock = threading.Lock()
         self._extra = [root.resolve() for root in roots]  # also when there is no home to keep the list in
@@ -691,6 +878,28 @@ class Panel:
         if found is None:
             raise Refused("that project is not in the list", 404)
         return found
+
+    def seen(self) -> Dict[str, Seen]:
+        found = {}
+        for project in self.projects():
+            with contextlib.suppress(Exception):  # one project that cannot be read must not hide the others
+                found[project.id] = project.seen()
+        return found
+
+    def _alert(self, action: str, endpoint: str, secret: str) -> Dict[str, Any]:
+        """Turns the alerts of one browser on or off, or tries them."""
+        try:
+            if action == "on":
+                self.alerts.add(endpoint, secret)
+            elif action == "off":
+                self.alerts.remove(endpoint)
+            elif action == "test":
+                self.alerts.tell("Alerts work", "Overseer will tell you here when it needs you.", only=endpoint)
+            else:
+                raise Refused(f"unknown action: {action}")
+        except CannotAlert as exc:
+            raise Refused(str(exc), 409) from exc
+        return {"ok": True}
 
     def add(self, path: str) -> str:
         root = pathlib.Path(path.strip()).expanduser()
@@ -734,6 +943,11 @@ class Panel:
             return {"version": __version__, "projects": [p.brief() for p in self.projects()]}
         if path == "/api/found":
             return {"found": self.found()}
+        if path == "/api/alerts":
+            try:
+                return {"key": self.alerts.public_key()}
+            except CannotAlert as exc:
+                raise Refused(str(exc), 409) from exc
         project = self.project(query.get("project", ""))
         if path == "/api/overview":
             return project.overview()
@@ -741,6 +955,14 @@ class Panel:
             return project.turn_detail(query.get("agent", ""), query.get("log", ""))
         if path == "/api/about":
             return project.about(query.get("agent", ""))
+        if path == "/api/media":
+            return project.media(query.get("id", ""))
+        if path == "/api/commit":
+            return project.commit(query.get("sha", ""))
+        if path == "/api/since":
+            if not re.fullmatch(r"\d{1,12}(?:\.\d+)?", query.get("at", "")):
+                raise Refused("`at` is a time in seconds")
+            return project.since(float(query["at"]))
         if path == "/api/text":
             return {"text": project.text(query.get("path", ""))}
         raise Refused("not found", 404)
@@ -751,17 +973,23 @@ class Panel:
 
         if path == "/api/projects/add":
             return {"id": self.add(told("path"))}
+        if path == "/api/alerts":
+            return self._alert(told("action"), told("endpoint"), told("secret"))
         project = self.project(told("project"))
         if path == "/api/projects/forget":
             return self.forget(project.id)
         if path == "/api/send":
             return {"result": project.send(told("agent"), told("role"), told("text"), told("mode"))}
         if path == "/api/start":
-            return project.begin(told("goal"), body.get("steps"), body.get("always", False))
+            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"))
+        if path == "/api/guide":
+            return {"agent": project.write_guide(told("about"))}
         if path == "/api/control":
             return project.control(told("action"))
         if path == "/api/answer":
             return {"warning": project.answer(told("id"), told("option"), told("note"), told("question"))}
+        if path == "/api/take-back":
+            return project.take_back(told("id"))
         if path == "/api/team":
             return project.choose_team(body.get("review"), body.get("jobs"), body.get("reset") is True)
         if path == "/api/plan":
@@ -837,6 +1065,10 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
                 kind = "application/manifest+json" if page.suffix == ".webmanifest" else mimetypes.guess_type(page.name)[0] or "application/octet-stream"
                 self._send(200, page.read_bytes(), f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
                 return
+            if parsed.path == "/api/alert":  # asked by the worker of the page, which has no key: only the secret of its alerts
+                known = panel.alerts.knows(self.headers.get("X-Overseer-Alert", ""))
+                self._json(200 if known else 403, panel.alerts.last() if known else {"error": "forbidden"})
+                return
             if not self._has_token():
                 self._json(403, {"error": "missing_token"})
                 return
@@ -883,7 +1115,9 @@ def open_server(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, ke
     it when that is how the network brings it."""
     keys = keys or _Keys()
     also_at = also_at.rpartition("://")[2].rstrip("/")
-    server = _bind_server(DEFAULT_HOST, port, _make_handler(Panel(roots), keys, also_at))
+    panel = Panel(roots)
+    server = _bind_server(DEFAULT_HOST, port, _make_handler(panel, keys, also_at))
+    server.panel = panel  # type: ignore[attr-defined]
     return server, _address(server.server_port, keys.new())
 
 
@@ -911,11 +1145,14 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
     if also_at:
         print(f"From another device: {_address(0, keys.new(), project, at=also_at.rstrip('/'))}", flush=True)
     print("Ctrl+C closes the panel; the agents go on.", flush=True)
+    closed = threading.Event()
+    threading.Thread(target=watch, args=(server.panel.seen, server.panel.alerts, closed), name="overseer-alerts", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\npanel closed.")
         return 0
     finally:
+        closed.set()
         server.server_close()
     return 0

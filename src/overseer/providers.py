@@ -532,8 +532,9 @@ class EventStream:
     `--output-format stream-json`). What the agent does goes to the log, for the activity panel, and the answer
     is kept. Lines that are no events are the answer of a CLI that does not know that format."""
 
-    def __init__(self, printed: TextIO, log_path: pathlib.Path) -> None:
+    def __init__(self, printed: TextIO, log_path: pathlib.Path, tell_usage: Callable[[Mapping[str, Any]], None] = lambda windows: None) -> None:
         self._printed = printed
+        self._tell_usage = tell_usage
         self._log_path = log_path
         self._unfinished = b""
         self._session = ""
@@ -579,6 +580,12 @@ class EventStream:
             return self._system(event)
         if kind == "result":
             return self._result(event)
+        if kind == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            windows = info.get("unifiedWindows") if isinstance(info, dict) else None
+            if isinstance(windows, dict):
+                self._tell_usage(windows)
+            return []
         message = event.get("message")
         blocks = message.get("content") if kind in ("assistant", "user") and isinstance(message, dict) else None
         if kind == "user":  # what the tools answered
@@ -837,6 +844,9 @@ class ProviderAdapter:
         """Called by `run` with the process of the CLI. Overseer puts its own function here, to find an agent that
         goes on working after Overseer was killed."""
 
+    def used(self, windows: Mapping[str, Any]) -> None:
+        """Called by `run` when the CLI says how much of its quota is used. Overseer puts its own function here too."""
+
     def build_command(
         self,
         role: str,
@@ -889,7 +899,7 @@ class ProviderAdapter:
             _open_to_read(stderr_path) as err_reader,
             _open_to_read(stdout_path) as out_reader,
         ):
-            events = EventStream(out_reader, log_path) if self.prints_events else None
+            events = EventStream(out_reader, log_path, lambda windows: self.used(windows)) if self.prints_events else None
 
             def answer() -> TextIO:
                 if events is None:

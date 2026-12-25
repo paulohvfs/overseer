@@ -12,3 +12,29 @@ self.addEventListener('fetch', (event) => {
     return fresh;
   }).catch(async () => (await caches.match(pathname)) || Response.error()));
 });
+
+// The message that wakes this is empty, because it comes through the servers of the browser. What happened is asked of the
+// panel itself, with a secret that only this browser and the panel know.
+self.addEventListener('push', (event) => event.waitUntil(tell()));
+async function tell() {
+  let said = { title: 'Overseer needs you', text: 'Open it to see what happened.', project: '' };
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    const secret = btoa(String.fromCharCode(...new Uint8Array(subscription.getKey('auth')))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const reply = await fetch('/api/alert', { headers: { 'X-Overseer-Alert': secret }, signal: AbortSignal.timeout(8000) });
+    const got = reply.ok ? await reply.json() : {};
+    if (got.title) said = got;
+  } catch { /* The computer is out of reach. */ }
+  await self.registration.showNotification(said.title, { body: said.text, tag: `overseer-${said.project}`, renotify: true, icon: '/art/app-192.png', badge: '/art/badge-96.png', data: said.project });
+}
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const at = event.notification.data ? `/#/${event.notification.data}` : '/';
+    const windows = await self.clients.matchAll({ type: 'window' });
+    const open = windows.find((each) => each.url.includes(at)) || windows[0];
+    if (!open) return self.clients.openWindow(at);
+    await open.focus();
+    return open.navigate(at).catch(() => {});
+  })());
+});
