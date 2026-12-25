@@ -1,11 +1,10 @@
 // The panel. What agents write is only ever put in the page as text, never as markup.
 
 const POLL_MS = 1500;
-const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.' };
 const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const ROLES = {
-  chat: 'Assistant', implement: 'Builder', implement_strong: 'Heavy lifter', review: 'Reviewer', re_review: 'Second look',
-  final_review: 'Final judge', visual: 'Photographer', explore: 'Explorer', investigate: 'Detective',
+  chat: 'Assistant', implement: 'Builder', implement_strong: 'Senior builder', review: 'Reviewer', re_review: 'Fix reviewer',
+  final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator',
 };
 const ROLE_HELP = {
   chat: 'Answers questions and does small tasks.', implement: 'Builds the next piece of the plan.', implement_strong: 'Takes on risky work and earlier failures.',
@@ -29,6 +28,45 @@ try {
   else token = localStorage.getItem('overseer-panel') || '';
 } catch { /* The browser blocks storage: a reload asks for the address again. */ }
 if (given) history.replaceState(null, '', location.pathname + (told.get('project') ? `#/${told.get('project')}` : ''));
+
+const remembered = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch { /* The browser blocks storage. */ } return null; };
+
+// --- Two looks of the same page. Each browser keeps its own: first the colors around the page, in the dark and in the light.
+const LOOKS = {
+  pro: { name: 'Pro', about: 'Sober colors. A mark on each agent tells its job.', around: ['#0c0e11', '#f5f6f8'] },
+  playful: { name: 'Playful', about: 'Drawn mascots that dress for the job.', around: ['#162a33', '#fbfdfc'] },
+};
+const LOOK = 'overseer-look';
+let look = Object.hasOwn(LOOKS, remembered(LOOK)) ? remembered(LOOK) : 'pro';
+function wear() {
+  document.getElementById('pro').disabled = look !== 'pro';
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta, i) => { meta.content = LOOKS[look].around[i]; });
+}
+wear();
+function changeLook(name) {
+  if (!Object.hasOwn(LOOKS, name) || name === look) return;
+  look = name;
+  wear();
+  painted = new WeakMap();
+  shown = '';
+  const at = scrollY;
+  draw();
+  scrollTo(0, at);
+}
+addEventListener('storage', (event) => { if (event.key === LOOK) changeLook(event.newValue); }); // chosen in another tab
+function showLooks() {
+  const putOn = (name) => { remembered(LOOK, name); changeLook(name); };
+  const pick = (name) => { sheet.close(); putOn(name); document.querySelector('[data-k="look"]').focus({ preventScroll: true }); };
+  const turn = (event) => { // the arrows only try a look on: Enter, or a click, takes it
+    if (!/^Arrow/.test(event.key)) return;
+    event.preventDefault();
+    putOn(Object.keys(LOOKS).find((name) => name !== look));
+    showLooks();
+    sheet.querySelector('[aria-checked="true"]').focus();
+  };
+  openSheet('Look', h('div', { class: 'stack' }, h('p', { class: 'soft' }, 'Only for this browser. The page says and does the same in both.'), h('div', { class: 'looks', role: 'radiogroup', 'aria-label': 'Look', onkeydown: turn }, Object.entries(LOOKS).map(([name, l]) =>
+    h('button', { class: name, role: 'radio', 'aria-checked': String(name === look), tabindex: name === look ? '0' : '-1', 'data-k': `look-${name}`, onclick: () => pick(name) }, h('span', { class: 'trio' }, Object.keys(AGENTS).map((agent) => mascot(agent, { still: true, as: name }))), h('b', {}, l.name), h('span', { class: 'soft small' }, l.about))))));
+}
 
 async function call(path, body) {
   const options = { headers: { 'X-Overseer-Token': token } };
@@ -108,7 +146,7 @@ async function act(work, done) {
 }
 
 // Draws a part of the page again only when what it shows changed, so that animations, focus and selections last.
-const painted = new WeakMap();
+let painted = new WeakMap();
 function paint(node, data, build) {
   const seen = JSON.stringify(data);
   if (painted.get(node) === seen) return;
@@ -120,7 +158,7 @@ function paint(node, data, build) {
   for (const [key, top, left] of scrolled) { const n = node.querySelector(`[data-scroll="${CSS.escape(key)}"]`); if (n) { n.scrollTop = top; n.scrollLeft = left; } }
 }
 
-// --- Mascots: the character is the agent, what it wears and holds is the role
+// --- The characters, one for each agent. In the playful look what it wears and holds is its role.
 const art = {};
 async function loadArt() {
   const names = ['claude', 'codex', 'antigravity', 'other', 'overseer', 'gear', 'icons', 'scene'];
@@ -144,14 +182,41 @@ function drawing(agent, role, state, buried) {
   if (role && !asleep) svg.querySelector('[data-slot="tool"]')?.append(gear(`tool-${role}`));
   return svg;
 }
-function mascot(agent, { role = '', state = 'ready', still = false } = {}) {
-  const classes = ['mascot', state === 'resting' && 'asleep', state === 'gone' && 'gone', (state === 'away' || state === 'left_out') && 'away', state === 'working' && `works does-${role}`, still && 'still'];
+// In the pro look the light tells whether it is on, and one mark in the corner what its job is or why it has none.
+const JOBS = { chat: 'i-note', implement: 'i-edit', implement_strong: 'i-bolt', review: 'i-search', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug' };
+const LIGHTS = { resting: 'rest', away: 'off', left_out: 'off', gone: 'gone' };
+const MARKS = { resting: 'i-clock', away: 'i-warn', locked: 'i-key', left_out: 'i-minus' };
+const shots = new Map(); // each is asked for once: the panel lets the browser keep nothing
+function shot(name) {
+  const img = h('img', { alt: '', decoding: 'sync' });
+  if (!shots.has(name)) {
+    shots.set(name, fetch(`/art/pro/${name}.webp`).then(async (reply) => {
+      if (!reply.ok) throw new Error(name);
+      shots.set(name, URL.createObjectURL(await reply.blob()));
+      return shots.get(name);
+    }).catch(() => { shots.delete(name); return ''; }));
+  }
+  const got = shots.get(name);
+  if (typeof got === 'string') img.src = got; else got.then((url) => { if (url) img.src = url; });
+  return img;
+}
+function posed(agent, role, state, moves) {
+  const who = agent in AGENTS ? agent : 'other';
+  const light = LIGHTS[state] || LIGHTS[state === 'locked' && 'away'] || 'on';
+  const mark = MARKS[state] || (role && state !== 'ready' && state !== 'gone' && (JOBS[role] || 'i-agent'));
+  return h('span', { class: `shot ${state || 'plain'} of-${who}` }, shot(`${who}-${light}`), moves ? [shot(`${who}-on-1`), who === 'codex' ? '' : shot(`${who}-on-2`)] : '', mark ? h('i', { class: 'mark' }, icon(mark)) : '');
+}
+function mascot(agent, { role = '', state = 'ready', still = false, as = look } = {}) {
+  if (as === 'pro') return h('span', { class: `mascot${still ? ' still' : ''}` }, posed(agent, role, state, state === 'working' && !still));
+  const classes = ['mascot', state === 'resting' && 'asleep', state === 'gone' && 'gone', ['away', 'locked', 'left_out'].includes(state) && 'away', state === 'working' && `works does-${role}`, still && 'still'];
   return h('span', { class: classes.filter(Boolean).join(' ') }, drawing(agent, role, state, state === 'gone'));
 }
 function face(agent, { role = '', state = '', tiny = false } = {}) {
   if (!agent) return h('span', { class: `face of-overseer${tiny ? ' tiny' : ''}` }, h('span', { class: 'mascot' }, art.overseer.cloneNode(true)));
-  return h('span', { class: `face ${ownOf(agent)}${tiny ? ' tiny' : ''}${state === 'away' || state === 'left_out' ? ' off' : ''}${state === 'resting' ? ' asleep' : state === 'gone' ? ' gone' : ''}` }, drawing(agent, role, state));
+  if (look === 'pro') return h('span', { class: `face ${ownOf(agent)}${tiny ? ' tiny' : ''}` }, posed(agent, role, state, false));
+  return h('span', { class: `face ${ownOf(agent)}${tiny ? ' tiny' : ''}${['away', 'locked', 'left_out'].includes(state) ? ' off' : ''}${state === 'resting' ? ' asleep' : state === 'gone' ? ' gone' : ''}` }, drawing(agent, role, state));
 }
+const stateOf = (state, login) => (state === 'away' && login ? 'locked' : state);
 function crest(project) {
   let n = 7;
   for (const char of project.path) n = (n * 31 + char.codePointAt(0)) >>> 0;
@@ -224,7 +289,6 @@ async function refresh() {
 // What happened since this browser last showed the project
 const AWAY = 20 * 60;
 const away = new Map();
-const remembered = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch { /* The browser blocks storage. */ } return null; };
 async function comeBack(project) {
   const key = `overseer-seen-${project}`;
   const before = Number(remembered(key));
@@ -252,15 +316,16 @@ function drawRail() {
   const agents = (overview?.agents || []).map((a) => [a.name, a.state, a.role, a.next, overview.live.phase === 'verify' && overview.turns[0]?.provider === a.name, Boolean(a.login)]);
   paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, overview?.decisions.filter((d) => !d.answer).length, alerts.on], () => {
     const waiting = overview?.decisions.filter((d) => !d.answer).length || 0;
-    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => 'Rest in peace', ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
+    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => GONE[look].rail, ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
     const elsewhere = data.projects.reduce((n, p) => n + (p.id === route.project ? 0 : p.waiting || 0), 0);
     return [
       h('div', { class: 'masthead' }, h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
         h('a', { class: 'btn bare to-projects', href: '#/', 'aria-current': !route.project && 'page', 'data-k': 'projects' }, icon('i-folder'), 'Projects', elsewhere ? h('span', { class: 'badge', title: `${plural(elsewhere, 'decision waits', 'decisions wait')} in other projects` }, String(elsewhere)) : ''),
+        h('button', { title: 'Look', 'aria-label': 'Look', 'data-k': 'look', class: 'btn bare bell', onclick: showLooks }, icon('i-look')),
         h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: showAlerts }, icon('i-bell'))),
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small clip' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
-        face(a[0], { role: a[1] === 'working' ? a[2] : '', state: a[1] }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small clip' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
+        face(a[0], { role: a[1] === 'working' ? a[2] : '', state: stateOf(a[1], a[5]) }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small clip' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
       h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
       data.projects.map((p) => h('a', { class: 'go to-project', href: link(p.id), 'aria-current': p.id === route.project && 'page', 'data-k': p.id, title: p.path }, crest(p),
         h('span', {}, h('b', { class: 'clip' }, p.name), h('span', { class: 'small clip' }, lately(p))),
@@ -403,7 +468,7 @@ function drawOverview(o) {
       const locked = / a new login, and nobody else can work now$/.test(live.detail || '') && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
       if (locked) return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, locked.length ? `Waiting for you: ${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.'), h('p', { class: 'soft' }, `Nobody else can work now. The command is next to ${locked.length === 1 ? 'the agent' : 'each agent'}. Without you, it tries again at ${clock(live.until)}.`))];
       const asks = waitingFor(o);
-      return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? 'Everyone is dead. Insert a coin to bring one back.' : broke ? 'Everyone is out of quota.' : asks ? `Waiting for you: ${plural(asks, 'decision is', 'decisions are')} open.` : 'Two rounds without a commit, so Overseer is taking a break.'),
+      return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? GONE[look].all : broke ? 'Everyone is out of quota.' : asks ? `Waiting for you: ${plural(asks, 'decision is', 'decisions are')} open.` : 'Two rounds without a commit, so Overseer is taking a break.'),
         h('p', { class: 'soft' }, broke ? `Next try at ${clock(live.until)}. There is nothing you need to do.` : asks ? `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.` : `Next try at ${clock(live.until)}, or sooner if you send a message.`))];
     }
     if (live.phase === 'verify') {
@@ -598,7 +663,7 @@ function drawStage(o) {
     member.className = `member ${ownOf(a.name)} ${a.state}`;
     member.onclick = (event) => { if (!event.target.closest('a, button, code')) location.href = link(o.id, a.name); };
     const sign = a.state === 'working' ? (o.now?.now?.label || DOING[a.role]) : '';
-    paint(member.children[0], [a.name, a.state, wears], () => [h('span', { class: 'sign', hidden: true }), mascot(a.name, { role: wears, state: a.state }), a.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
+    paint(member.children[0], [a.name, a.state, wears, Boolean(a.login)], () => [h('span', { class: 'sign', hidden: true }), mascot(a.name, { role: wears, state: stateOf(a.state, a.login) }), a.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
     const board = member.children[0].querySelector('.sign');
     board.hidden = !sign;
     if (board.textContent !== sign) board.textContent = sign;
@@ -631,18 +696,22 @@ function team(o) {
 function bury(o, a) {
   const name = nameOf(a.name);
   const ask = `Retire ${name}? Do this when its plan ends. It gets no more work or messages in any project that uses ${accountOf(a)}. You can bring it back at any time.`;
-  return h('button', { class: 'btn bare', 'data-k': `${a.name}-bury`, onclick: () => { if (confirm(ask)) act(() => call('/api/plan', { project: o.id, agent: a.name, paid: false }), a.state === 'working' ? `${name} finishes this turn, then retires` : `Rest in peace, ${name}`); } }, icon('i-ghost'), 'Retire');
+  return h('button', { class: 'btn bare', 'data-k': `${a.name}-bury`, onclick: () => { if (confirm(ask)) act(() => call('/api/plan', { project: o.id, agent: a.name, paid: false }), a.state === 'working' ? `${name} finishes this turn, then retires` : GONE[look].bye(name)); } }, icon(look === 'pro' ? 'i-off' : 'i-ghost'), 'Retire');
 }
 function revive(o, a) {
-  return h('button', { class: 'btn coin', title: `Bring ${nameOf(a.name)} back`, 'data-k': `${a.name}-revive`, onclick: () => act(() => call('/api/plan', { project: o.id, agent: a.name, paid: true }), `${nameOf(a.name)} is back from the dead`) }, h('i'), 'Insert coin');
+  return h('button', { class: 'btn coin', title: `Bring ${nameOf(a.name)} back`, 'data-k': `${a.name}-revive`, onclick: () => act(() => call('/api/plan', { project: o.id, agent: a.name, paid: true }), GONE[look].back(nameOf(a.name))) }, look === 'pro' ? icon('i-again') : h('i'), GONE[look].button);
 }
-const epitaph = (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}`;
+const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.' };
+const GONE = {
+  pro: { sign: 'Retired', rail: 'Retired', all: 'Every agent is retired. Bring one back to go on.', button: 'Bring back', bye: (name) => `${name} is retired`, back: (name) => `${name} is back`, words: (name) => `${nameOf(name)} is retired.` },
+  playful: { sign: 'R.I.P.', rail: 'Rest in peace', all: 'Everyone is dead. Insert a coin to bring one back.', button: 'Insert coin', bye: (name) => `Rest in peace, ${name}`, back: (name) => `${name} is back from the dead`, words: (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}` },
+};
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
 // Two accounts of the same CLI look the same but for this
 const accountOf = (a) => a.email || `the account in ${a.account}`;
 function plate(o, a) {
   const name = h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name));
-  if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, 'R.I.P.')), h('p', { class: 'role small' }, epitaph(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
+  if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, GONE[look].sign)), look === 'pro' ? '' : h('p', { class: 'role small' }, GONE[look].words(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
   const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
     : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
@@ -725,11 +794,11 @@ function drawAgent(o) {
   }
   const [stage, words] = parts.hero.children;
   stage.classList.toggle('on', agent.state === 'working');
-  paint(stage.lastChild, [agent.name, agent.state, wears], () => [mascot(agent.name, { role: wears, state: agent.state }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
+  paint(stage.lastChild, [agent.name, agent.state, wears, Boolean(agent.login)], () => [mascot(agent.name, { role: wears, state: stateOf(agent.state, agent.login) }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
   paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, d.story, turn?.ended, turn?.began, o.limits], () => {
     const states = { working: 'Working', ready: 'Ready', resting: `Resting${agent.quota.back_at ? ` until ${clock(agent.quota.back_at)}` : ''}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
     if (agent.state === 'gone') {
-      return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, 'R.I.P.')), h('div', { class: 'story' }, h('p', { class: 'lead' }, epitaph(agent.name)), h('p', {}, obituary(agent)),
+      return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, GONE[look].sign)), h('div', { class: 'story' }, h('p', { class: 'lead' }, GONE[look].words(agent.name)), h('p', {}, obituary(agent)),
         h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];
     }
     return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
@@ -826,8 +895,8 @@ function roles(o, agent, about) {
   h('div', { class: 'roles' }, about.roles.map((r) => {
     const able = about.models.find((m) => m.id === r.model)?.efforts || levels;
     const known = about.models.some((m) => m.id === r.model);
-    return h('section', { class: `card job${agent.role === r.role ? ' at' : ''}` }, h('div', { class: 'shelf' }, mascot(agent.name, { role: r.role, still: agent.role !== r.role, state: agent.role === r.role ? 'working' : 'ready' })),
-      h('div', {}, h('div', { class: 'row' }, h('h2', {}, ROLES[r.role]), h('span', { class: 'soft small' }, r.writes ? 'Can edit' : 'Read-only')), h('p', { class: 'soft small' }, ROLE_HELP[r.role]),
+    return h('section', { class: `card job${agent.role === r.role ? ' at' : ''}` }, look === 'pro' ? '' : h('div', { class: 'shelf' }, mascot(agent.name, { role: r.role, still: agent.role !== r.role, state: agent.role === r.role ? 'working' : 'ready' })),
+      h('div', {}, h('div', { class: 'row' }, h('h2', {}, look === 'pro' ? icon(JOBS[r.role]) : '', ROLES[r.role]), h('span', { class: 'soft small' }, r.writes ? 'Can edit' : 'Read-only')), h('p', { class: 'soft small' }, ROLE_HELP[r.role]),
         h('div', {}, h('div', { class: 'row small' }, h('span', { class: 'soft' }, 'Effort'), h('b', {}, EFFORTS[r.effort] || r.effort, r.tuned && r.effort !== r.default.effort ? h('span', { class: 'soft' }, ` (was ${(EFFORTS[r.default.effort] || r.default.effort).toLowerCase()})`) : '')),
           h('div', { class: 'power', role: 'group', 'aria-label': `Effort as ${ROLES[r.role]}` }, levels.map((level, i) => h('button', { class: `${i <= levels.indexOf(r.effort) ? 'lit' : ''}${level === r.default.effort ? ' base' : ''}`, disabled: !able.includes(level), title: able.includes(level) ? EFFORTS[level] : `${EFFORTS[level]}: not with this model`, 'aria-label': EFFORTS[level], 'aria-pressed': String(level === r.effort), 'data-k': `${r.role}-${level}`, onclick: () => again(() => tune(r.role, { effort: level })) })))),
         h('label', { class: 'row small' }, h('span', { class: 'soft' }, 'Model'), h('select', { 'data-k': `${r.role}-model`, onchange: (e) => again(() => tune(r.role, { model: e.target.value })) }, known ? '' : h('option', { value: r.model, selected: true }, r.model), about.models.map((m) => h('option', { value: m.id, selected: m.id === r.model }, m.label))))));

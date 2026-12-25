@@ -9,7 +9,7 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 ![The panel on a phone: the agents at work, what was done while you were away, and a decision between two drawings](overseer-phone.png)
 
-[Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [On your phone](#on-your-phone) · [Alerts](#alerts)
+[Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [Look](#look) · [On your phone](#on-your-phone) · [Alerts](#alerts)
 
 ## Start a run
 
@@ -89,9 +89,27 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 Lately is the last hour for the 5h window and the last day for the week, or the whole window while there are no readings from that far back. It is an estimate: a heavier step brings it closer. The limit is where Overseer stops giving work to that agent, the mark on the bar.
 
-**An agent whose plan you cancelled.** Press "Retire" and it is dead: a ghost behind its gravestone, with no turns, reviews, messages or settings, in every repository that uses the same account. The others share its work, down to one that does everything. With nobody left, the loop pauses. "Insert coin" brings it back.
+**An agent whose plan you cancelled.** Press "Retire" and it gets no turns, reviews, messages or settings, in every repository that uses the same account. The others share its work, down to one that does everything. With nobody left, the loop pauses. "Bring back" undoes it. In the playful look the agent is a ghost behind its gravestone, and the button says "Insert coin".
 
 When Claude Code or Codex itself says that the plan ended, Overseer does the same, and tries that agent again after 6 hours, or at once with `/switch <agent>`.
+
+## Look
+
+The palette at the top changes how the page looks, for this browser only. What it says and does is the same in both looks, and each follows the dark or light setting of your system.
+
+**Pro,** the one it starts with. Each agent is lit while it can work, and one mark in its corner tells the rest:
+
+| Mark | Meaning |
+| --- | --- |
+| The sign of a role, in the color of the agent | It works, in that role |
+| No mark | Ready |
+| Clock | Out of quota, until the reset |
+| Key | Its login ran out, and it needs you |
+| Warning sign | It cannot be used now, and the page says why |
+| Minus | Left out of the team |
+| No mark, and no color | Retired |
+
+**Playful.** Drawn mascots that wear the hat and hold the tool of their role.
 
 ## On your phone
 

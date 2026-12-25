@@ -169,6 +169,10 @@ class TestWhoMayUseIt(PanelCase):
         self.assertEqual(code, 200)
         self.assertNotIn(self.token.encode(), page)
         self.assertNotIn(self.repo.name.encode() + b"/", page)
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)) as connection:  # not every Python knows this kind
+            connection.request("GET", "/art/pro/claude-on.webp")
+            reply = connection.getresponse()
+            self.assertEqual((reply.headers["Content-Type"], reply.read(4)), ("image/webp", b"RIFF"))
         for path in ("/../panel.py", "/art/../../panel.py", "/%2e%2e/panel.py", "/nothing.js"):
             self.assertNotEqual(self.ask(path, X_Overseer_Token="")[0], 200, path)
 
@@ -198,7 +202,24 @@ class TestItsFiles(unittest.TestCase):
         for role in panel.SPECIALISTS:
             self.assertLessEqual({f"hat-{role}", f"tool-{role}"}, ids)
             self.assertIn(f"  {role}: '", script.replace(", ", "\n  "))
-        self.assertLessEqual(set(re.findall(r"icon\('(i-[a-z]+)'\)", script)), ids)
+            self.assertRegex(script.split("const JOBS = {")[1].split("}")[0], rf"\b{role}: 'i-")
+        self.assertLessEqual(set(re.findall(r"'(i-[a-z0-9]+)'", script)), ids)
+
+    def test_the_pro_look_has_a_picture_of_each_agent_in_each_light(self) -> None:
+        script, shots = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8"), {p.stem for p in (panel.WEB_DIR / "art/pro").glob("*")}
+        lights = set(re.findall(r": '(\w+)'", script.split("const LIGHTS = {")[1].split("}")[0])) | {"on", "on-1", "on-2"}
+        agents = re.findall(r"(\w+): '", script.split("const AGENTS = {")[1].split("}")[0]) + ["other"]
+        self.assertEqual(shots, {f"{agent}-{light}" for agent in agents for light in lights} - {"codex-on-2"})  # its cursor is there or not
+        source = (pathlib.Path(__file__).parents[1] / "design" / "characters.html").read_text(encoding="utf-8")
+        for light in lights:
+            self.assertRegex(source.split("const STATES = {")[1].split("}")[0], rf"'?{light}'?: \[")
+
+    def test_both_looks_have_the_same_words_to_fill_in(self) -> None:
+        script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
+        looks = dict(re.findall(r"^  (\w+): \{ (.*) \},$", script.split("const GONE = {")[1].split("\n};")[0], re.M))
+        names = set(re.findall(r"^  (\w+): \{ name:", script.split("const LOOKS = {")[1].split("\n};")[0], re.M))
+        self.assertEqual(set(looks), names)
+        self.assertEqual(len({tuple(re.findall(r"(?:^|, )(\w+): (?=['(])", words)) for words in looks.values()}), 1)
 
     def test_no_script_or_style_that_the_policy_refuses(self) -> None:
         page = (panel.WEB_DIR / "index.html").read_text(encoding="utf-8")
@@ -218,7 +239,8 @@ class TestItsFiles(unittest.TestCase):
     def test_the_worker_keeps_the_page_and_nothing_of_a_project(self) -> None:
         worker = (panel.WEB_DIR / "worker.js").read_text(encoding="utf-8")
         kept = set(re.findall(r"'(/[^']*)'", worker.split("const PAGE = [")[1].split("]")[0]))
-        self.assertEqual(kept, {"/", "/panel.css", "/panel.js", *(f"/art/{p.name}" for p in (panel.WEB_DIR / "art").glob("*.svg"))})
+        art = panel.WEB_DIR / "art"
+        self.assertEqual(kept, {"/", "/panel.css", "/pro.css", "/panel.js", *(f"/art/{p.name}" for p in art.glob("*.svg")), *(f"/art/pro/{p.name}" for p in (art / "pro").glob("*"))})
         self.assertIn("!PAGE.includes(pathname)) return;", worker)
 
     def test_the_plain_words_are_for_what_overseer_still_says(self) -> None:

@@ -1,6 +1,7 @@
 // Keeps the page itself, so that the installed app opens while the panel is closed, and says so instead of showing an error
 // of the browser. What the panel tells about a project goes through /api/ and is never kept.
-const PAGE = ['/', '/panel.css', '/panel.js', '/art/antigravity.svg', '/art/claude.svg', '/art/codex.svg', '/art/gear.svg', '/art/icons.svg', '/art/other.svg', '/art/overseer.svg', '/art/scene.svg'];
+const PAGE = ['/', '/panel.css', '/pro.css', '/panel.js', '/art/antigravity.svg', '/art/claude.svg', '/art/codex.svg', '/art/gear.svg', '/art/icons.svg', '/art/other.svg', '/art/overseer.svg', '/art/scene.svg',
+  '/art/pro/antigravity-gone.webp', '/art/pro/antigravity-off.webp', '/art/pro/antigravity-on-1.webp', '/art/pro/antigravity-on-2.webp', '/art/pro/antigravity-on.webp', '/art/pro/antigravity-rest.webp', '/art/pro/claude-gone.webp', '/art/pro/claude-off.webp', '/art/pro/claude-on-1.webp', '/art/pro/claude-on-2.webp', '/art/pro/claude-on.webp', '/art/pro/claude-rest.webp', '/art/pro/codex-gone.webp', '/art/pro/codex-off.webp', '/art/pro/codex-on-1.webp', '/art/pro/codex-on.webp', '/art/pro/codex-rest.webp', '/art/pro/other-gone.webp', '/art/pro/other-off.webp', '/art/pro/other-on-1.webp', '/art/pro/other-on-2.webp', '/art/pro/other-on.webp', '/art/pro/other-rest.webp'];
 
 self.addEventListener('install', (event) => event.waitUntil(caches.open('page').then((kept) => kept.addAll(PAGE)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));

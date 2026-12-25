@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/overseer-panel.png" alt="The panel of Overseer: one mascot per agent with its account and quotas, the current step, and a decision with its pictures" width="100%" />
+  <img src="docs/overseer-panel.png" alt="The panel of Overseer: one character per agent with its account and quotas, the current step, and a decision with its pictures" width="100%" />
 </p>
 
 ## What it does
@@ -66,6 +66,13 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
   <img src="docs/overseer-phone.png" alt="The panel on a phone: the agents at work, what was done while you were away, and a decision between two drawings" width="100%" />
 </p>
 
+<details>
+<summary>It also has a playful look, with drawn mascots that dress for the job</summary>
+<p align="center">
+  <img src="docs/overseer-playful.png" alt="The same page in the playful look: the mascots on a stage at night, the one at work with the hat and the tool of its role" width="100%" />
+</p>
+</details>
+
 ## Before the first run
 
 - **Agents run without asking for permission.** Use Overseer only where you would let an agent run commands unattended.
@@ -95,6 +102,6 @@ The tests use fake agents only, and ignore your Git configuration and your accou
 
 ---
 
-Claude, Codex and Antigravity are names and marks of Anthropic, OpenAI and Google. Overseer is an independent project, not connected with these companies. Its mascots are its own drawings, inspired by theirs.
+Claude, Codex and Antigravity are names and marks of Anthropic, OpenAI and Google. Overseer is an independent project, not connected with these companies. Its characters are its own drawings, inspired by theirs.
 
 [What changed in each version](CHANGELOG.md) · [MIT license](LICENSE)

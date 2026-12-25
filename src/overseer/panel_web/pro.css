@@ -1,0 +1,55 @@
+/* The Pro look, over panel.css: only colors, sizes and corners. What is on the page is the same in both looks. */
+:root {
+  --page: #0c0e11; --panel: #13161a; --raised: #1b1f25; --line: #272c33; --ink: #e8eaed; --soft: #9ba3ae; --faint: #6f7782;
+  --good: #4cb782; --warn: #dca63c; --bad: #ec7267; --focus: #6aa8ff; --track: #7d8794;
+  --claude: #d9784f; --codex: #8290f7; --antigravity: #45ad78; --other: #a47ce8; --overseer: #3fb6b2;
+  --set-1: #171a1f; --set-2: #0e1013; --glow: 17%;
+  --round: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --page: #f5f6f8; --panel: #fff; --raised: #eff1f4; --line: #dce0e6; --ink: #171a1f; --soft: #59626e; --faint: #87909c;
+    --good: #1b7a49; --warn: #8a5a00; --bad: #b93a2c; --focus: #1f63d6; --track: #8b95a2;
+    --claude: #ad4d2b; --codex: #4553cf; --antigravity: #1d7643; --other: #7a4fc9; --overseer: #0b7c83;
+    --set-1: #fcfcfd; --set-2: #e9ecf0; --glow: 13%;
+  }
+}
+body { font-size: 14px; }
+h1, h2, h3, .lead { font-weight: 600; letter-spacing: -.012em; } h2 { font-size: 1rem; } .top h1 { font-size: 1.45rem; } .lead { font-size: 1.12rem; }
+.num, .gauge b, .when { font-variant-numeric: tabular-nums; }
+
+/* The rail */
+#rail { --around: var(--page); background: var(--page); } .brand { font-size: 1.02rem; font-weight: 600; gap: 8px; } .brand svg { width: 34px; } .rail-title { font-size: .84rem; font-weight: 500; }
+.go { border-radius: 8px; } .go b { font-weight: 550; } .go[aria-current="page"] { box-shadow: none; } .go:hover, .go[aria-current="page"] { --around: var(--raised); }
+.face, .project .face { width: 36px; height: 36px; border-radius: 8px; background: none; overflow: visible; } .face .shot { width: 48px; } .face > .icon { width: 19px; height: 19px; color: var(--soft); }
+.face.tiny { width: 28px; height: 28px; } .face.tiny .shot { width: 37px; } .face > .mascot { width: 34px; }
+.crest { width: 28px; height: 28px; margin: 4px; border-radius: 7px; background: var(--raised); color: hsl(var(--hue) 42% 72%); border: 1px solid var(--line); } .crest .icon { width: 15px; height: 15px; } .project .crest { width: 36px; height: 36px; margin: 0; border-radius: 8px; } .project .crest .icon { width: 19px; height: 19px; }
+@media (prefers-color-scheme: light) { .crest { color: hsl(var(--hue) 48% 36%); } }
+.dot { width: 7px; height: 7px; } .badge { min-width: 18px; border-radius: 5px; padding: 0 5px; font-size: .78rem; font-weight: 600; background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+
+/* Buttons, cards and the like */
+.btn { border-radius: 7px; padding: 6px 12px; font-weight: 500; } .btn.main { background: var(--ink); color: var(--page); } .btn.bare { padding-inline: 8px; } .btn.coin i { display: none; }
+.job-switch { border-radius: 7px; font-weight: 500; } .job-switch.wide { font-size: .95rem; padding: 6px 14px 6px 8px; } select, textarea, dialog input[type="text"], .say textarea { border-radius: 7px; } .say label textarea { font-size: 14px; }
+.card, .hero, .stage, .project, dialog { border-radius: 10px; } .card { padding: 15px 17px; } .note, .doing, .guide, .queued li, .cmd, .diff, .toast, .login code { border-radius: 8px; } .split, .stack { gap: 14px; } .split, .say, .card.team, .split + .team + .card { margin-top: 14px; }
+.whole .verdict { margin-inline: -17px; } .team-grid { margin-inline: -17px; } .team-grid > div { padding-inline: 17px 10px; } .pick, .found button { border-radius: 8px; } .asset .pic, .versions .pic, .compare .pic { border-radius: 8px; }
+.facts span { border-radius: 6px; padding: 2px 9px; } .stamp { transform: none; border-width: 1px; border-radius: 5px; font-weight: 600; } .quote { border-left-width: 3px; } .step { border-radius: 7px; } .step.says, .chapter > p { font-weight: 550; } .tabs a { font-weight: 500; border-bottom-width: 2px; }
+.path { padding: 8px 12px; gap: 4px 6px; } .path span { border-radius: 6px; padding: 4px 10px; background: none; font-weight: 500; } .path .at span { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); } .path .at .icon { color: var(--overseer); } .path li + li::before { width: 16px; height: 1px; }
+.bar { height: 5px; } .bar i { background: var(--track); } .working .bar i:not(.high, .full), .hero .bar i:not(.high, .full) { background: var(--own); } .bar u { opacity: .5; } .gauge b { font-weight: 550; }
+.state, .state.working, .state.gone { background: none; color: var(--soft); padding: 0; font-weight: 500; letter-spacing: 0; } .state::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--faint); }
+.state.working { color: var(--ink); } .state.working::before { background: var(--own); } .state.resting::before { background: var(--warn); } .state.away::before { background: var(--bad); } .state.gone::before { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.job { padding: 0; } .power { gap: 3px; } .power button { height: 18px; border-radius: 4px; } .job .row h2 { display: flex; align-items: center; gap: 8px; } .job h2 .icon { color: var(--soft); } .job.at h2 .icon { color: var(--own); } .job.at { box-shadow: none; }
+
+/* The agents */
+.stage { --around: var(--set-2); background: linear-gradient(var(--set-1), var(--set-2)); } .away .mascot { filter: none; } .stage > svg.scene, .beam, .watcher, .zz { display: none; }
+.member .spot { padding: 0; align-items: center; overflow: hidden; } .member + .member { border-left: 1px solid var(--line); } .member .mascot { width: 262px; flex: none; margin-top: 8px; } .member:hover .mascot { transform: none; }
+.member.working .spot { background: radial-gradient(75% 80% at 50% 42%, color-mix(in srgb, var(--own) var(--glow), transparent), transparent 72%); }
+.member .plate { border-top: 1px solid var(--line); border-left: 0; padding: 13px 16px 15px; } .member.working .plate { box-shadow: inset 0 2px 0 var(--own); }
+.sign { inset: auto 64px 14px 14px; max-width: none; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--soft); font: 12px/1.4 var(--mono); text-align: left; display: block; white-space: nowrap; z-index: 1; } .sign::before { content: "› "; color: var(--own); }
+.hero .stage { border-right: 1px solid var(--line); align-items: center; } .hero .stage.on { background: radial-gradient(75% 60% at 50% 45%, color-mix(in srgb, var(--own) var(--glow), transparent), transparent 72%), linear-gradient(var(--set-1), var(--set-2)); } .hero .stage > svg.scene { display: none; }
+.hero .mascot { width: 330px; padding: 0; } .hero .words { border-top: 0; padding: 20px 22px; } .whose { margin-top: 0; }
+
+@media (min-width: 821px) { body { grid-template-columns: 236px minmax(0, 1fr); } #rail { padding: 14px 10px; gap: 1px; } .go { grid-template-columns: 36px minmax(0, 1fr) auto; padding: 5px 8px; gap: 10px; } .member { grid-template-rows: 224px 1fr; } .project a { grid-template-columns: 40px minmax(0, 1fr) auto; } }
+@media (max-width: 820px) {
+  body { font-size: 15px; } .sign { display: none; } .go .mark { right: -4px; bottom: 3px; } .say label textarea { font-size: 16px; } .member { grid-template-columns: 128px minmax(0, 1fr); } .member + .member { border-left: 0; border-top: 1px solid var(--line); } .member .mascot { width: 152px; margin: 0; } .member .plate { border-left: 1px solid var(--line) !important; } .member + .member .plate { border-top: 0; } .member:first-child .plate { border-top: 0; }
+  .member.working .plate { box-shadow: inset 2px 0 0 var(--own); } .member.working .spot { background: radial-gradient(90% 34% at 50% 50%, color-mix(in srgb, var(--own) var(--glow), transparent), transparent 75%); } .hero .stage { border-right: 0; border-bottom: 1px solid var(--line); } .hero .mascot { width: 230px; } .project a { grid-template-columns: 40px minmax(0, 1fr) auto; }
+}

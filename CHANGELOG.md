@@ -2,6 +2,23 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.14.0] - 2026-12-25
+
+The panel has two looks: a sober one, which is the new default, and the playful one from before.
+
+### Added
+
+- The palette at the top of the panel changes its look, for each browser. **Pro** has sober colors, and shows each agent with one mark that tells its job, or why it does not work. **Playful** is the look from before.
+
+### Changed
+
+- The panel opens in the Pro look, also after an update. To go back, choose Playful.
+- Five roles have plainer names in the panel: senior builder, fix reviewer, final reviewer, visual reviewer and investigator. They do the same as before.
+
+### Fixed
+
+- In the playful look, the small icons show the whole mascot, in the middle and at the same scale for every agent, with its hat and tool. They were cut at the legs, and the tile behind Claude looked like hair.
+
 ## [0.13.0] - 2026-12-25
 
 The mascots look like the tools they stand for, and a test alert says whether it arrived.
