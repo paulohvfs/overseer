@@ -1,0 +1,122 @@
+# The panel
+
+```bash
+overseer panel            # opens this repository, or the list of projects from any other folder
+overseer panel ~/a ~/b    # adds these two to the list
+```
+
+It opens in the browser and follows the Overseer that runs in each repository. Closing it stops nothing. The browser remembers its key, so after the first time `http://127.0.0.1:4820/` is enough while the panel is open.
+
+![The panel on a phone: the agents at work, what was done while you were away, and a decision between two drawings](overseer-phone.png)
+
+[Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [On your phone](#on-your-phone) · [Alerts](#alerts)
+
+## Start a run
+
+**Projects.** Choose one, and it opens in its own tab. The list has every repository where Overseer ran, one where it runs now, and the other repositories next to those or in folders such as `~/Projects`. Several can work at the same time, and one panel follows them all.
+
+**Start.** The card names [the guide of the project](how-it-works.md#the-guide-of-a-project) and its next tasks, so that you can press Start without writing anything. Write a goal when you want something else this time, and keep it for every run if you like.
+
+The loop runs as with `overseer continue`, and goes on when you close the panel.
+
+A project without a guide has a button that asks an agent to write one, for you to read before anything runs with it.
+
+**Run nonstop.** A switch next to Start, and at the top while the loop runs. When nobody has quota, Overseer waits and picks up again on its own.
+
+A decision that waits for you does not stop it: the agent leaves it open and takes other work that does not depend on it, also when the plan puts that work later, so the decisions pile up until you look.
+
+When everything left needs you, after two rounds in a row without a commit it rests for 30 minutes, or until you answer a pending decision or leave a message. It ends when a round finds nothing left to do, or when you stop it. In a terminal it is `overseer continue --always`.
+
+A Mac stays awake while the loop runs, with the screen off if you like; on Linux, set the computer not to sleep.
+
+## See what happens
+
+**Overview.** Who works and in which role, the 5h and weekly quotas, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions. You can pause or stop the loop.
+
+While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you.
+
+**One page per agent.** What it is doing in plain words, each command with its time and result, the assets it made (with the version from before), its answer, and the skills and instructions that it reads. The summary comes from the log of the turn: no model is asked, so it uses no quota.
+
+**What changed.** The last commits, with what each did to every file and, for an image, the one from before next to the new one.
+
+When you come back after 20 minutes or more, a card tells what was done since your last look, in the words of the agents, and stays until you close it.
+
+## Decide
+
+A decision that is about an image or a sound shows it, with its versions side by side. Enlarge one and go from version to version in the same place, listen to each sound, choose a version of each piece, and answer. Until an agent has read an answer you can take it back.
+
+<details>
+<summary>How an agent writes a decision with pictures</summary>
+
+An agent leaves a decision for you in `.overseer/decisions.json`. To show what it is about, it adds `media`: the path of a file in the repository, a list of versions, or several pieces with their versions. An option may have `media` of its own.
+
+```json
+[{
+  "id": "hero", "title": "Which outline for the hero?",
+  "media": { "pieces": [
+    { "id": "face", "name": "Face", "versions": [
+      { "label": "Thin", "file": "art/face-thin.png" },
+      { "label": "Thick", "file": "art/face-thick.png", "sound": "art/face.mp3" }
+    ] }
+  ] },
+  "options": [{ "id": "a", "text": "Use what I chose" }, { "id": "b", "text": "Neither" }]
+}]
+```
+
+The agents are told how to write one, so you do not have to ask for it.
+
+</details>
+
+## Steer
+
+**Messages.** Interrupt the agent that works, or leave a message for the next step and say which agent and role should take it. When nothing runs, the message starts one turn, which commits nothing.
+
+**Team.** Which agents build and which review, in this repository. Leave one out, let one only review, or work with a single agent. The same card turns cross-review on and off, also while the loop runs.
+
+With review off, a commit goes on when the verify command passes, and at once when there is none. An agent that is left out still answers when you write to it.
+
+**Model and effort,** per agent and role. A change applies from the next turn of that agent.
+
+`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT` and `OVERSEER_AGY_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Team card, for that run.
+
+## Accounts and quotas
+
+**Whose account.** Each agent shows the email address of the account that it uses in this repository, when it is logged in with one. An agent that works with an API key shows none.
+
+**When a login runs out.** The agent shows as logged out, with the command that logs in to the account it uses here. Type it on the computer where the agents run, then press "I logged in". Until then the others go on without it, and it is tried again from time to time. Overseer never sees a password.
+
+**When a quota runs out.** Under each quota, the time when the agent reaches its limit if it goes on as lately, or that it lasts until the reset.
+
+Lately is the last hour for the 5h window and the last day for the week, or the whole window while there are no readings from that far back. It is an estimate: a heavier step brings it closer. The limit is where Overseer stops giving work to that agent, the mark on the bar.
+
+**An agent whose plan you cancelled.** Press "Retire" and it is dead: a ghost behind its gravestone, with no turns, reviews, messages or settings, in every repository that uses the same account. The others share its work, down to one that does everything. With nobody left, the loop pauses. "Insert coin" brings it back.
+
+When Claude Code or Codex itself says that the plan ended, Overseer does the same, and tries that agent again after 6 hours, or at once with `/switch <agent>`.
+
+## On your phone
+
+To use the panel from your phone, bring the port to a private network, such as with `tailscale serve --bg --tcp 4820 tcp://127.0.0.1:4820`, and start it with `overseer panel --also-at <name>:4820`.
+
+To install it there as an app, turn on HTTPS certificates in the admin console of Tailscale (the name of the machine then goes to a public log of certificates), serve with `tailscale serve --bg --https=4820 http://127.0.0.1:4820` instead, and use `--also-at https://<name>:4820`.
+
+Who has the key can give orders to your agents, so do not put it on the internet.
+
+What you start there runs with the environment of the panel, so set `OVERSEER_CODEX_SANDBOX` and the like for `overseer panel` too.
+
+**As an app.** Chrome and Edge can install the panel, from the list of projects or from their own menu. It gets its icon and its own window, on a computer and on Android. A phone asks for the `https` address above.
+
+The app shows what `overseer panel` serves, so that has to be running.
+
+## Alerts
+
+The bell turns them on, for each device, and the first one comes at once to show that they work. The browser may take a minute to answer.
+
+You get a notification on your phone or computer when a decision waits, when an agent of a run needs you to log in, when a run ends without you, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
+
+They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.
+
+What goes through the push service, and what does not: [what leaves your computer](safety.md#what-leaves-your-computer).
+
+## Older versions
+
+An Overseer older than 0.7 that is still running can be watched, but it does not hear the panel until you start it again.

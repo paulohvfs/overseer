@@ -253,13 +253,16 @@ function drawRail() {
   paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, overview?.decisions.filter((d) => !d.answer).length, alerts.on], () => {
     const waiting = overview?.decisions.filter((d) => !d.answer).length || 0;
     const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => 'Rest in peace', ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
+    const elsewhere = data.projects.reduce((n, p) => n + (p.id === route.project ? 0 : p.waiting || 0), 0);
     return [
-      h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
-      overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, face(''), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small clip' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
+      h('div', { class: 'masthead' }, h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
+        h('a', { class: 'btn bare to-projects', href: '#/', 'aria-current': !route.project && 'page', 'data-k': 'projects' }, icon('i-folder'), 'Projects', elsewhere ? h('span', { class: 'badge', title: `${plural(elsewhere, 'decision waits', 'decisions wait')} in other projects` }, String(elsewhere)) : ''),
+        h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: showAlerts }, icon('i-bell'))),
+      overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small clip' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
         face(a[0], { role: a[1] === 'working' ? a[2] : '', state: a[1] }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small clip' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
-      h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Alerts', 'aria-label': 'Alerts', 'data-k': 'alerts', class: alerts.on ? 'lit' : '', onclick: showAlerts }, icon('i-bell')), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
-      data.projects.map((p) => h('a', { class: 'go', href: link(p.id), 'aria-current': p.id === route.project && 'page', 'data-k': p.id, title: p.path }, crest(p),
+      h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
+      data.projects.map((p) => h('a', { class: 'go to-project', href: link(p.id), 'aria-current': p.id === route.project && 'page', 'data-k': p.id, title: p.path }, crest(p),
         h('span', {}, h('b', { class: 'clip' }, p.name), h('span', { class: 'small clip' }, lately(p))),
         p.waiting && p.id !== route.project ? h('span', { class: 'badge' }, String(p.waiting)) : h('span', { class: `dot${p.running ? ' on' : ''}` }))),
     ];
@@ -644,7 +647,7 @@ function plate(o, a) {
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
     : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
       : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
-  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small clip', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small clip', title: says }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits)];
+  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits)];
 }
 // Only the user can log in, on the computer where the agents run
 function loginOf(o, a) {
@@ -1072,7 +1075,11 @@ async function subscribe(again) {
     await sub.unsubscribe();
     sub = await pushManager.subscribe(options);
     await tellPanel('on', sub);
-    await tellPanel('test', sub);
+    await tellPanel('test', sub).catch(async (error) => {
+      await tellPanel('off', sub);
+      await sub.unsubscribe();
+      throw error;
+    });
   }
   Object.assign(alerts, { on: true, offer: false });
 }

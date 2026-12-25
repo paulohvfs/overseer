@@ -12,6 +12,8 @@
     <symbol id="i-skill" viewBox="0 0 20 20"><path d="M10 2.500L12.200 7.500L17.500 8.100L13.500 11.700L14.700 17L10 14.300L5.300 17L6.500 11.700L2.500 8.100L7.800 7.500Z"/></symbol>
     <symbol id="i-sound" viewBox="0 0 20 20"><path d="M3 8V12H6L10.500 15.500V4.500L6 8ZM13.500 7Q15.500 10 13.500 13M15.800 5Q19 10 15.800 15"/></symbol>
     <symbol id="i-branch" viewBox="0 0 20 20"><circle cx="5.500" cy="4.500" r="2"/><circle cx="5.500" cy="15.500" r="2"/><circle cx="14.500" cy="7" r="2"/><path d="M5.500 6.500V13.500M14.500 9C14.500 12 9 11 6 13.600"/></symbol>
+    <symbol id="i-overview" viewBox="0 0 20 20"><rect x="3" y="3" width="5.6" height="7.6" rx="1.6"/><rect x="11.4" y="3" width="5.6" height="4" rx="1.6"/><rect x="3" y="13.6" width="5.6" height="3.4" rx="1.6"/><rect x="11.4" y="10" width="5.6" height="7" rx="1.6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2.500 15V5.500Q2.500 4 4 4H7.500L9.500 6.500H16Q17.500 6.500 17.500 8V15Q17.500 16.500 16 16.500H4Q2.500 16.500 2.500 15Z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4V16M4 10H16"/></symbol>
     <symbol id="i-close" viewBox="0 0 20 20"><path d="M5 5L15 15M15 5L5 15"/></symbol>
     <symbol id="i-play" viewBox="0 0 20 20"><path d="M6.500 3.500V16.500L16.500 10Z"/></symbol>

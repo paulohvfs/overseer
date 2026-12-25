@@ -12,11 +12,13 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -38,9 +40,10 @@ MAX_DEVICES = 12
 # For its first seconds, a service may say that a device that was just added does not exist.
 NEW_SECONDS = 120.0
 NEW_WAITS = (2.0, 4.0, 8.0)
-# Browsers name the address themselves, and only the services of browsers are written to.
+# The browser chooses its service, so these are only the ones that need no look at where they are.
 _SERVICES = ("fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com")
 _SERVICE_ENDINGS = (".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com")
+_NAME_RE = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*")
 # Whom a service may write to about the sender. It asks for one, and gets no address of the user.
 _CONTACT = "https://overseer.example"
 
@@ -58,13 +61,30 @@ def _digest(secret: str) -> str:
 
 
 def is_push_service(endpoint: str) -> bool:
+    """Whether this may be the address of a push service: https, and a name. Where the name leads is checked at each alert."""
     try:
         parsed = urllib.parse.urlsplit(endpoint)
-        port = parsed.port
+        _ = parsed.port
     except ValueError:
         return False
-    host = (parsed.hostname or "").lower()
-    return len(endpoint) <= 2048 and parsed.scheme == "https" and port in (None, 443) and not parsed.username and (host in _SERVICES or host.endswith(_SERVICE_ENDINGS))
+    return len(endpoint) <= 2048 and parsed.scheme == "https" and parsed.username is None and bool(_NAME_RE.fullmatch(_host(endpoint)))
+
+
+def _host(endpoint: str) -> str:
+    return (urllib.parse.urlsplit(endpoint).hostname or "").lower()
+
+
+def _stay_outside(endpoint: str) -> None:
+    """Nothing in the network of the user gets a request because a browser named it."""
+    host = _host(endpoint)
+    if host in _SERVICES or host.endswith(_SERVICE_ENDINGS):
+        return
+    try:
+        found = {str(info[4][0]).split("%")[0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError) as exc:
+        raise CannotAlert(f"the push service of this browser, {host}, could not be reached: {exc}") from exc
+    if not all(ipaddress.ip_address(address).is_global for address in found):
+        raise CannotAlert(f"the push service of this browser, {host}, is not on the internet, so Overseer does not write to it")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -74,6 +94,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _post(endpoint: str, headers: Dict[str, str]) -> int:
     """Sends an empty message, and returns the status."""
+    _stay_outside(endpoint)
     request = urllib.request.Request(endpoint, data=b"", headers={"User-Agent": "overseer", **headers}, method="POST")
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=SEND_TIMEOUT_SECONDS) as reply:
@@ -82,7 +103,7 @@ def _post(endpoint: str, headers: Dict[str, str]) -> int:
         exc.close()
         return int(exc.code)
     except (OSError, ValueError) as exc:
-        raise CannotAlert(f"the push service could not be reached: {getattr(exc, 'reason', exc)}") from exc
+        raise CannotAlert(f"the push service of this browser, {_host(endpoint)}, could not be reached: {getattr(exc, 'reason', exc)}") from exc
 
 
 def _raw_signature(der: bytes) -> bytes:
@@ -163,7 +184,7 @@ class Alerts:
     def add(self, endpoint: str, secret: str) -> None:
         """`secret` is known to the browser and to this panel. Only its digest is kept."""
         if not is_push_service(endpoint):
-            raise CannotAlert("this browser uses a push service that Overseer does not know")
+            raise CannotAlert("this browser gave an address for its alerts that Overseer cannot use")
         if len(secret) < 16:
             raise CannotAlert("the browser gave no secret for its alerts")
         with self._lock:
@@ -213,7 +234,7 @@ class Alerts:
             elif 200 <= status < 300:
                 taken += 1
             else:
-                trouble = f"the push service refused it (status {status})"
+                trouble = f"the push service of this browser, {_host(endpoint)}, refused the alert (status {status})"
         if only and not taken:
             raise CannotAlert(trouble or "alerts are off on this device")
         return taken

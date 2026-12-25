@@ -8,12 +8,15 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 - "While you were away" tells everything that was done, in the agents' own words and with nothing cut: every commit, why a review sent something back, and the decisions that wait. It stays until you close it, also when the page reloads.
 - Turning alerts on sends the first one, so that you see that they work.
+- The README is short and shows the terminal, the panel and the phone. The details moved to pages of their own in `docs/`.
+- On a phone, the top of the page has one Overseer icon instead of two, and the projects and the alerts are always in sight. Overview has an icon of its own.
 
 ### Fixed
 
+- Alerts work with the push service of any browser. Before, a phone with a service that was not on a short list got "this browser uses a push service that Overseer does not know". An address in your own network is still refused.
 - Alerts could seem to do nothing. The browser may take a minute to answer the first time, and the page did not say so: closing it left them off. It now shows that it is working on it, goes on when you come back, and says what went wrong.
 - The panel forgot a device that turned alerts on when the push service did not know it yet, a few seconds after.
-- A message that waits for the next step is shown whole.
+- A message that waits for the next step is shown whole, and so is what each agent is up to.
 
 ## [0.11.0] - 2026-12-25
 

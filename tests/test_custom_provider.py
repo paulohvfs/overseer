@@ -1,4 +1,4 @@
-"""A provider added with `register_provider`, as in the section "Plugging in Custom CLI Agents" of the README.
+"""A provider added with `register_provider`, as in docs/custom-agents.md.
 
 The custom agent is a script. The PATH begins with fake `claude`, `codex` and `agy`, which only note that they ran.
 """
@@ -56,7 +56,7 @@ class CustomProviderHarness:
         )
         script.chmod(0o755)
 
-        class MyAgentAdapter(ProviderAdapter):  # the format of the example in the README
+        class MyAgentAdapter(ProviderAdapter):  # the format of the example in docs/custom-agents.md
             name = CUSTOM
 
             def build_command(

@@ -1,0 +1,62 @@
+# Configuration
+
+Overseer works out of the box with zero configuration. To customize verification, auto-push, quota thresholds, or isolated account directories, add an `overseer.json` (or `.overseer.json`) to your repository root (see [`examples/overseer.json`](../examples/overseer.json)):
+
+```json
+{
+  "project_name": "My Project",
+  "state_file": "docs/project-state.md",
+  "verify_command": "pytest",
+  "auto_commit": true,
+  "auto_push": false,
+  "cross_review": true,
+  "five_hour_limit_pct": 80,
+  "weekly_limit_pct": 90,
+  "providers": {
+    "claude": { "enabled": true },
+    "codex": { "enabled": true },
+    "antigravity": { "enabled": true }
+  },
+  "forbidden_email_markers": []
+}
+```
+
+## Another account for this repository
+
+Set `providers.claude.config_dir` or `providers.codex.home_dir` to run this repository with another account directory.
+
+They win over the provider's `extra_env`, which wins over `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `HOME` from your shell. Leave them out to use the account of the shell.
+
+`"config_dir": "~/.claude"` is the default account of Claude Code, also when the shell names another one.
+
+For Antigravity, set `HOME` in its `extra_env`; when that directory is inside the repository, its quota is not read.
+
+## Checks
+
+The `verify_command` runs in a shell at the repository root, without a terminal, and is stopped after `verify_timeout_seconds` (default 1800).
+
+It may use `{plan}`, the Markdown file of the repository that the goal names, and `{task}`, the task number that the goal names (`task 3`). An instruction you give while the loop runs counts before the goal.
+
+When the goal names no task ("task by task"), the agent's reply supplies `{task}`, but only if it names exactly one. Overseer prints the task and where it came from.
+
+When a value is missing, or the goal names several tasks ("tasks 2 and 3", "task 2-4"), the loop pauses instead of running a broken command.
+
+## Commits and pushes
+
+**Safe defaults.** `auto_push` is `false` by default. Enable it in `overseer.json` or with `--auto-push`.
+
+**Git identity.** With `forbidden_email_markers` (e.g. `["work-domain.com"]`), Overseer refuses to run, commit, or push when the Git identity matches a marker, or when Git cannot tell it.
+
+## Mistakes in the file
+
+Invalid JSON, a repeated or unknown key, an unknown provider, a value of the wrong type (`"auto_push": "false"`), a file that cannot be read, or having both file names stops Overseer with an error instead of silently falling back to the defaults.
+
+`state_file`, `agent_files`, and `decisions_dir` must stay inside the repository. An `agent_files` path that does not exist gives a warning, in `overseer doctor` and at the first turn.
+
+## The quota of Claude
+
+Overseer keeps what Claude Code says about its limits during a turn. It also reads `usage.json` inside the config directory of Claude, which something else may write (for example a statusline script that saves the `five_hour` / `seven_day` usage it receives), and takes the newer of the two for each limit.
+
+A lower number for the same window is an old one shown again, and does not count.
+
+Until one of them has something, Claude has no quota data and is chosen only when no provider with known headroom is available, or when you pin it with `/switch claude`.

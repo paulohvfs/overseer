@@ -41,11 +41,12 @@ class AlertCase(PanelCase):
 
 
 class TestDevices(AlertCase):
-    def test_only_the_push_services_of_browsers(self) -> None:
+    def test_the_browser_names_its_push_service(self) -> None:
         for endpoint, known in (
             (HERE, True), ("https://updates.push.services.mozilla.com/wpush/v2/x", True), ("https://web.push.apple.com/x", True), ("https://wns2-am3p.notify.windows.com/w/?token=x", True),
-            ("http://fcm.googleapis.com/x", False), ("https://fcm.googleapis.com.evil.example/x", False), ("https://evilfcm.googleapis.com/x", False), ("https://fcm.googleapis.com:8443/x", False),
-            ("https://fcm.googleapis.com@evil.example/x", False), ("https://127.0.0.1/x", False), ("https://[", False), ("", False), (HERE + "x" * 3000, False),
+            ("https://ap1.push.maker-of-phones.example/v1/send/x", True), ("https://push.example:8090/x", True),
+            ("http://fcm.googleapis.com/x", False), ("https://fcm.googleapis.com@evil.example/x", False), ("https://@push.example/x", False), ("https://127.0.0.1/x", False), ("https://[::1]/x", False),
+            ("https://localhost/x", False), ("https://router/x", False), ("https://push.example:x/", False), ("https://[", False), ("", False), (HERE + "x" * 3000, False),
         ):
             with self.subTest(endpoint=endpoint[:60]):
                 self.assertEqual(is_push_service(endpoint), known)
@@ -98,7 +99,30 @@ class TestDevices(AlertCase):
         self.assertRaisesRegex(CannotAlert, "are off", self.alerts.tell, "x", "y", only=HERE)
         self.alerts.add(HERE, SECRET)
         self.status = 403
-        self.assertRaisesRegex(CannotAlert, "403", self.alerts.tell, "x", "y", only=HERE)
+        self.assertRaisesRegex(CannotAlert, "fcm.googleapis.com, refused the alert .status 403", self.alerts.tell, "x", "y", only=HERE)
+
+    def test_nothing_in_the_network_of_the_user_is_written_to(self) -> None:
+        def leads_to(*addresses: str) -> Any:
+            return mock.patch.object(alerts.socket, "getaddrinfo", return_value=[(0, 0, 0, "", (address, 0)) for address in addresses])
+
+        there, opened = "https://push.example/x", mock.MagicMock()
+        opened.return_value.open.return_value.__enter__.return_value.status = 201
+        self.alerts = Alerts()
+        self.alerts.add(there, SECRET)
+        with mock.patch.object(alerts.urllib.request, "build_opener", opened):
+            for address in ("127.0.0.1", "192.168.1.1", "10.0.0.2", "169.254.169.254", "100.101.1.2", "::1", "fe80::1%en0", "fd00::1"):
+                with self.subTest(address=address), leads_to("142.250.1.95", address):
+                    self.assertRaisesRegex(CannotAlert, "push.example, is not on the internet", self.alerts.tell, "x", "y", only=there)
+            with mock.patch.object(alerts.socket, "getaddrinfo", side_effect=OSError("no such name")):
+                self.assertRaisesRegex(CannotAlert, "push.example, could not be reached: no such name", self.alerts.tell, "x", "y", only=there)
+            opened.assert_not_called()
+            with leads_to("142.250.1.95", "2a00:1450:4001::5f"):
+                self.assertEqual(self.alerts.tell("x", "y", only=there), 1)
+            # The known ones need no look: with some proxies their names lead nowhere
+            self.alerts.add(HERE, SECRET)
+            with leads_to("198.18.0.4"):
+                self.assertEqual(self.alerts.tell("x", "y", only=HERE), 1)
+        self.assertTrue(self.alerts.wanted)
 
     def test_a_damaged_file_has_no_devices(self) -> None:
         self.alerts.add(HERE, SECRET)
@@ -220,7 +244,7 @@ class TestInThePanel(PanelCase):
         self.assertEqual(self.ask("/api/alert", X_Overseer_Token="", X_Overseer_Alert=SECRET)[0], 403)
 
     def test_what_is_refused(self) -> None:
-        self.assertEqual(self.post("alerts", action="on", endpoint="https://evil.example/x", secret=SECRET)[0], 409)
+        self.assertEqual(self.post("alerts", action="on", endpoint="https://127.0.0.1/x", secret=SECRET)[0], 409)
         self.assertEqual(self.post("alerts", action="test", endpoint=HERE, secret="")[0], 409)
         self.assertEqual(self.post("alerts", action="shout", endpoint=HERE, secret="")[0], 400)
         self.assertEqual(self.ask("/api/alerts", {"action": "on", "endpoint": HERE, "secret": SECRET}, X_Overseer_Token="")[0], 403)

@@ -1,0 +1,39 @@
+# How it works
+
+## Which agent gets the turn
+
+Overseer reads live usage from Claude Code, Codex, and Antigravity, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with the most breathing room.
+
+A turn uses the last reading of Antigravity, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
+
+A provider without usage data is used last.
+
+## When an agent hits its limit
+
+Overseer keeps unified cross-provider memory in `.overseer/session.json`. If a provider hits a rate limit (`429`) mid-turn, Overseer snapshots uncommitted changes into a recovery patch, builds a compact handover prompt, and resumes seamlessly on the next provider.
+
+A provider whose login failed is left out in the same way, but only for a minute.
+
+## Cross-review
+
+In autonomous loop mode (`overseer continue`), another provider reviews each commit whenever one is left that did not write any of it.
+
+Overseer commits locally, runs your configured `verify_command` (e.g., `pytest`, `npm test`), dispatches a blind review, sends rejections back to be fixed (a limited number of times, then it pauses), and pushes, when `auto_push` is on, only after tests and review pass.
+
+The loop has no step limit unless you pass `--max-steps`. See also [when no other provider is left](#when-no-other-provider-is-left).
+
+## When no other provider is left
+
+With one provider installed, or with quota left only on providers that wrote part of the work, the loop goes on by itself:
+
+- One of those providers reviews the commit, in a new, read-only session that does not get the conversation in which the work was done. The one that wrote last is chosen only when no other can.
+- Overseer decides this again at each review. As soon as a provider that wrote none of the work has quota again, that one reviews.
+- When such a review starts, and when it approves, Overseer says that the reviewer wrote the work. The verify command runs as always.
+- It is weaker than a cross-review: a model tends to miss its own mistakes. What was approved this way is not reviewed again later.
+- When no provider has quota, the loop pauses.
+
+## The guide of a project
+
+A guide is a document in the repository that says what is done and what comes next. Every turn gets its beginning (3500 characters), and `overseer continue` without a goal follows it.
+
+`state_file` in `overseer.json` names it. Without that, Overseer takes the first of these that exists in the root of the repository or in `docs`, with any capitals, and says which: `PLAN.md`, `project-state.md`, `TODO.md`, `ROADMAP.md`, `next-steps.md`, `tasks.md`, `plano.md`, `estado-do-projeto.md`. The panel shows its open boxes (`- [ ] …`), or the list under a heading such as "Next", as the next tasks.
