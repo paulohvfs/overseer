@@ -120,7 +120,7 @@ function paint(node, data, build) {
   for (const [key, top, left] of scrolled) { const n = node.querySelector(`[data-scroll="${CSS.escape(key)}"]`); if (n) { n.scrollTop = top; n.scrollLeft = left; } }
 }
 
-// --- Mascots: the animal is the agent, what it wears and holds is the role
+// --- Mascots: the character is the agent, what it wears and holds is the role
 const art = {};
 async function loadArt() {
   const names = ['claude', 'codex', 'antigravity', 'other', 'overseer', 'gear', 'icons', 'scene'];
@@ -1018,7 +1018,7 @@ function diff(patch) {
 }
 
 // --- Alerts on this device, also while the page is closed
-const alerts = { on: false, offer: false, busy: false, trouble: '', able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
+const alerts = { on: false, offer: false, busy: false, trouble: '', test: '', able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
 const packed = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unpacked = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function subscription() { return (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription(); }
@@ -1040,11 +1040,30 @@ async function turnOn(again) {
   await Promise.race([subscribe(again), new Promise((_, reject) => { setTimeout(() => reject(new Error('The browser did not answer. Check that this device is online and try again. In Brave, turn on “Use Google services for push messaging” in its privacy settings first.')), PATIENCE * 1000); })]);
   remembered('overseer-alerts-asked', '');
 }
+const drawAlerts = () => { if (sheet.open && sheet.querySelector('[data-k="alerts-sheet"]')) showAlerts(); };
+// A push service also takes messages for a registration that wakes nothing. A device that wakes asks the panel what to show.
+const ARRIVAL = 45;
+async function sendTest(sub) {
+  const { at } = await tellPanel('test', sub);
+  follow(sub, at);
+}
+async function follow(sub, at) {
+  const end = Date.now() + ARRIVAL * 1000;
+  alerts.test = 'sent';
+  drawAlerts();
+  for (let seen = 0; alerts.test === 'sent'; drawAlerts()) {
+    await new Promise((r) => { setTimeout(r, 1000); });
+    const late = Date.now() > end; // before the question: a page that slept asks once more
+    seen = await tellPanel('asked', sub).then((reply) => reply.at, () => seen);
+    if (!alerts.on) alerts.test = '';
+    else if (seen >= at) alerts.test = 'here';
+    else if (late) alerts.test = 'lost';
+  }
+}
 async function beginAlerts(quiet) {
   if (alerts.busy) return;
-  Object.assign(alerts, { busy: true, trouble: '' });
-  const again = () => { if (sheet.open && sheet.querySelector('[data-k="alerts-sheet"]')) showAlerts(); };
-  again();
+  Object.assign(alerts, { busy: true, trouble: '', test: '' });
+  drawAlerts();
   try {
     await turnOn(quiet);
     toast('Alerts are on. The first one is on its way.');
@@ -1053,7 +1072,7 @@ async function beginAlerts(quiet) {
     if (!sheet.open && !quiet) toast(alerts.trouble, true);
   }
   alerts.busy = false;
-  again();
+  drawAlerts();
   draw();
 }
 async function subscribe(again) {
@@ -1069,39 +1088,48 @@ async function subscribe(again) {
     return pushManager.subscribe(options);
   });
   await tellPanel('on', sub);
+  let sent;
   try {
-    await tellPanel('test', sub);
+    sent = await tellPanel('test', sub);
   } catch { // the push service does not know it: once more, from the beginning
     await sub.unsubscribe();
     sub = await pushManager.subscribe(options);
     await tellPanel('on', sub);
-    await tellPanel('test', sub).catch(async (error) => {
+    sent = await tellPanel('test', sub).catch(async (error) => {
       await tellPanel('off', sub);
       await sub.unsubscribe();
       throw error;
     });
   }
   Object.assign(alerts, { on: true, offer: false });
+  follow(sub, sent.at);
 }
 async function turnOff() {
   const sub = await subscription();
   if (sub) { await tellPanel('off', sub); await sub.unsubscribe(); }
   remembered('overseer-no-alerts', '1');
-  alerts.on = false;
+  Object.assign(alerts, { on: false, test: '' });
 }
 const PRIVACY = 'To wake this device, an empty message goes through the maker of the browser, such as Google. No project name and no text is in it: the device gets those from your computer.';
 function alertsOffer() {
   return h('section', { class: 'card offer alerts' }, icon('i-bell'), h('p', {}, h('b', {}, 'Get a nudge when it needs you'), h('span', { class: 'soft small' }, 'For a decision, the end of a run, or a run that looks stuck. Also with this page closed.')),
     h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'alerts-more', onclick: showAlerts }, 'Set up'), h('button', { class: 'btn bare', 'data-k': 'alerts-no', onclick: () => { remembered('overseer-no-alerts', '1'); alerts.offer = false; draw(); } }, 'No thanks')));
 }
+const TEST = {
+  sent: 'A test is on its way. It may take up to half a minute.',
+  here: 'The test reached this device. If you saw nothing, allow notifications for this app in the settings of the device.',
+  lost: 'The test did not reach this device. Set alerts up again, which gives the device a new address. If that does not help, let the browser show notifications and run in the background, in the settings of the device.',
+};
 function showAlerts() {
   const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
   const blocked = alerts.able && Notification.permission === 'denied';
   openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
     !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
       : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
-        : alerts.on ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => change(async () => tellPanel('test', await subscription()), 'Sent. It shows up in a few seconds.') }, icon('i-bell'), 'Send a test'), h('button', { class: 'btn bare', onclick: () => change(turnOff, 'Alerts are off on this device') }, 'Turn off'))
-          : [alerts.trouble ? h('p', { class: 'note', role: 'alert' }, alerts.trouble) : '', alerts.busy ? h('p', { class: 'note', role: 'status' }, 'Turning on. The first time, the browser may take up to a minute to answer. You can close this window: it goes on.') : '',
+        : alerts.on ? [alerts.test ? h('p', { class: `note${alerts.test === 'lost' ? '' : ' calm'}`, role: alerts.test === 'lost' ? 'alert' : 'status' }, TEST[alerts.test]) : '',
+          h('div', { class: 'acts' }, alerts.test === 'lost' ? h('button', { class: 'btn main of-overseer', onclick: async () => { if (await act(async () => { await turnOff(); return true; })) beginAlerts(false); } }, icon('i-bell'), 'Set up again') : '',
+            h('button', { class: 'btn', disabled: alerts.test === 'sent', onclick: () => act(async () => sendTest(await subscription())) }, alerts.test === 'lost' ? '' : icon('i-bell'), 'Send a test'), h('button', { class: 'btn bare', onclick: () => change(turnOff, 'Alerts are off on this device') }, 'Turn off'))]
+          : [alerts.trouble ? h('p', { class: 'note', role: 'alert' }, alerts.trouble) : '', alerts.busy ? h('p', { class: 'note calm', role: 'status' }, 'Turning on. The first time, the browser may take up to a minute to answer. You can close this window: it goes on.') : '',
             h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', disabled: alerts.busy, onclick: () => beginAlerts(false) }, icon('i-bell'), alerts.busy ? 'Turning on' : alerts.trouble ? 'Try again' : 'Turn on'))]));
 }
 const sheet = document.getElementById('sheet');

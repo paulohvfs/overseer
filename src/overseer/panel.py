@@ -966,7 +966,11 @@ class Panel:
             elif action == "off":
                 self.alerts.remove(endpoint)
             elif action == "test":
+                began = time.time()
                 self.alerts.tell("Alerts work", "Overseer will tell you here when it needs you.", only=endpoint)
+                return {"at": began}
+            elif action == "asked":
+                return {"at": self.alerts.asked(endpoint)}
             else:
                 raise Refused(f"unknown action: {action}")
         except CannotAlert as exc:
@@ -1140,8 +1144,8 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
                 self._send(200, page.read_bytes(), f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
                 return
             if parsed.path == "/api/alert":  # asked by the worker of the page, which has no key: only the secret of its alerts
-                known = panel.alerts.knows(self.headers.get("X-Overseer-Alert", ""))
-                self._json(200 if known else 403, panel.alerts.last() if known else {"error": "forbidden"})
+                said = panel.alerts.ask(self.headers.get("X-Overseer-Alert", ""))
+                self._json(403 if said is None else 200, {"error": "forbidden"} if said is None else said)
                 return
             if not self._has_token():
                 self._json(403, {"error": "missing_token"})

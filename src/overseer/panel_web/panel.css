@@ -216,6 +216,7 @@ button.step:hover { background: var(--raised); } .step .icon { color: var(--soft
 .back { margin-bottom: 14px; border-color: color-mix(in srgb, var(--overseer) 50%, var(--line)); } .back .facts { margin: 10px 0; } .back .asked { margin: 10px 0; } .back .asked li { overflow-wrap: anywhere; padding-left: 14px; text-indent: -14px; } .back .asked li::before { content: "·"; display: inline-block; width: 14px; text-indent: 0; color: var(--soft); }
 .did { border-top: 1px solid var(--line); margin-top: 12px; } .did li { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; } .did li:last-child { border-bottom: 0; padding-bottom: 0; }
 .did .t { padding-top: 2px; } .did p + p { margin-top: 3px; } .back .others { margin-top: 12px; } .others summary { cursor: pointer; font-weight: 600; }
+.note.calm { background: color-mix(in srgb, var(--overseer) 9%, var(--panel)); border-color: color-mix(in srgb, var(--overseer) 30%, var(--line)); }
 .note.stuck { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 10px; } .offer.alerts { grid-template-columns: 30px minmax(0, 1fr) auto; } .offer.alerts > .icon { width: 26px; height: 26px; color: var(--overseer); }
 
 /* One agent */

@@ -126,6 +126,7 @@ class Alerts:
         self._post = post
         self._lock = threading.Lock()
         self._said: Dict[str, Any] = {}  # the last thing to tell
+        self._asked: Dict[str, float] = {}  # by the digest of the secret of a device, when it last asked
 
     # --- The key that a push service knows this panel by
 
@@ -200,6 +201,17 @@ class Alerts:
     def knows(self, secret: str) -> bool:
         given = _digest(secret)
         return any([hmac.compare_digest(given, d["secret"].encode("ascii", "replace").decode()) for d in self._devices()])
+
+    def ask(self, secret: str) -> Optional[Dict[str, Any]]:
+        """What a device that was woken gets to show, or None when it is not one of ours. That it asked says that it woke up."""
+        if not self.knows(secret):
+            return None
+        self._asked[_digest(secret)] = time.time()
+        return dict(self._said)
+
+    def asked(self, endpoint: str) -> float:
+        """When this device last asked, or 0 when it did not since the panel was opened."""
+        return max((self._asked.get(d["secret"], 0.0) for d in self._devices() if d["endpoint"] == endpoint), default=0.0)
 
     @property
     def wanted(self) -> bool:

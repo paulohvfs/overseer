@@ -22,6 +22,7 @@ from .test_panel import PanelCase
 
 HERE = "https://fcm.googleapis.com/fcm/send/abc"
 SECRET = "s" * 22
+TELL = Alerts.tell
 
 
 def plain(part: str) -> bytes:
@@ -242,6 +243,29 @@ class TestInThePanel(PanelCase):
         self.assertEqual(self.ask("/api/overview?project=" + self.id, X_Overseer_Token="", X_Overseer_Alert=SECRET)[0], 403)  # it opens nothing else
         self.assertEqual(self.post("alerts", action="off", endpoint=HERE, secret="")[0], 200)
         self.assertEqual(self.ask("/api/alert", X_Overseer_Token="", X_Overseer_Alert=SECRET)[0], 403)
+
+    @staticmethod
+    def taken(given: Alerts, title: str, text: str, project: str = "", *, only: str = "") -> int:
+        """A push service that takes everything."""
+        given._post = lambda endpoint, headers: 201
+        return TELL(given, title, text, project, only=only)
+
+    def test_a_device_that_wakes_is_told_from_one_that_does_not(self) -> None:
+        other = HERE + "-other"
+        for endpoint, secret in ((HERE, SECRET), (other, "o" * 22)):
+            self.assertEqual(self.post("alerts", action="on", endpoint=endpoint, secret=secret)[0], 200)
+        with mock.patch.object(Alerts, "tell", autospec=True, side_effect=self.taken):
+            began = self.post("alerts", action="test", endpoint=HERE, secret=SECRET)[1]["at"]
+
+        def asked(endpoint: str) -> float:
+            return self.post("alerts", action="asked", endpoint=endpoint, secret="")[1]["at"]
+
+        self.assertEqual((asked(HERE), asked(other)), (0, 0))  # the service took it, and nothing woke up
+        self.assertEqual(self.ask("/api/alert", X_Overseer_Token="", X_Overseer_Alert="x" * 22)[0], 403)
+        self.assertEqual((asked(HERE), asked(other)), (0, 0))
+        self.assertIn(b"Alerts work", self.ask("/api/alert", X_Overseer_Token="", X_Overseer_Alert=SECRET)[1])
+        self.assertGreaterEqual(asked(HERE), began)
+        self.assertEqual((asked(other), asked("https://push.example/nobody")), (0, 0))
 
     def test_what_is_refused(self) -> None:
         self.assertEqual(self.post("alerts", action="on", endpoint="https://127.0.0.1/x", secret=SECRET)[0], 409)

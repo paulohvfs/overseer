@@ -111,6 +111,8 @@ The app shows what `overseer panel` serves, so that has to be running.
 
 The bell turns them on, for each device, and the first one comes at once to show that they work. The browser may take a minute to answer.
 
+**Send a test** in the same window says whether this device got it. If it did not, **Set up again** gives the device a new address. If the test arrived and you saw nothing, the device hides it: allow notifications for the app and the browser in its settings.
+
 You get a notification on your phone or computer when a decision waits, when an agent of a run needs you to log in, when a run ends without you, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
 
 They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.
