@@ -2,7 +2,9 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
-## [Unreleased]
+## [0.12.0] - 2026-12-25
+
+The panel tells everything that was done while you were away, and alerts work on more phones.
 
 ### Changed
 
