@@ -4,7 +4,7 @@
   --sky-1: #0c1a2b; --sky-2: #1b3b52; --sky-3: #4b7a7c; --far: #24485a; --mid: #1a3743; --pine: #122a33; --deck: #4b3a35; --plank: #3b2d2a; --edge: #6b5148; --wire: #0a151d;
   --moon: #f6ecc9; --crater: #dccf9f; --lamp: #ffd98a; --cloud: transparent;
   --good: #63d38b; --warn: #f7c04a; --bad: #ff8272; --focus: #58c9f5; --beam: #bff3ff;
-  --claude: #f29042; --codex: #48b970; --antigravity: #4eb2ea; --other: #ab87ee; --overseer: #35cdd0;
+  --claude: #ee8b68; --codex: #8ba8ff; --antigravity: #48b970; --other: #ab87ee; --overseer: #35cdd0;
   --round: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", "Segoe UI Variable Display", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
 }
@@ -15,7 +15,7 @@
     --sky-1: #8fd0e8; --sky-2: #c5e8ec; --sky-3: #fbeccb; --far: #a3cfc9; --mid: #7dbba6; --pine: #4f9a83; --deck: #cf9f70; --plank: #b78558; --edge: #e6bd90; --wire: #5d7b80;
     --moon: #ffe27a; --crater: transparent; --lamp: #ffb84a; --cloud: #ffffff;
     --good: #187a42; --warn: #925b00; --bad: #b93a29; --focus: #0b7fb5; --beam: #fffbe0;
-    --claude: #b4560f; --codex: #207f45; --antigravity: #1574ac; --other: #7a52cc; --overseer: #0b7c83;
+    --claude: #ad4d2b; --codex: #3f52cf; --antigravity: #1c7540; --other: #7a52cc; --overseer: #0b7c83;
   }
 }
 * { box-sizing: border-box; }

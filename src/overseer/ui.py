@@ -39,6 +39,7 @@ ITALIC = "\033[3m"
 UNDERLINE = "\033[4m"
 
 FG_CYAN = "\033[38;5;45m"
+FG_BLUE = "\033[38;5;111m"
 FG_GREEN = "\033[38;5;78m"
 FG_YELLOW = "\033[38;5;221m"
 FG_ORANGE = "\033[38;5;209m"
@@ -51,8 +52,8 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")
 
 PROVIDER_COLORS = {
     "claude": FG_ORANGE,
-    "codex": FG_GREEN,
-    "antigravity": FG_CYAN,
+    "codex": FG_BLUE,
+    "antigravity": FG_GREEN,
 }
 
 PROVIDER_ICONS = {

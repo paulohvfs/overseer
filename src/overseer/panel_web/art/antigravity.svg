@@ -1,25 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -16 284 256" role="img" aria-label="Antigravity, a jellyfish that floats">
-  <ellipse class="m-ring" cx="120" cy="225" rx="42" ry="7" fill="none" stroke="#a9e4ff" stroke-width="3.500" stroke-dasharray="14 8" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -16 284 256" role="img" aria-label="Antigravity, a rainbow arch that floats">
+  <defs>
+    <radialGradient id="agy-top" gradientUnits="userSpaceOnUse" cx="112" cy="22" r="74"><stop offset="0" stop-color="#ffd21f"/><stop offset=".55" stop-color="#fbbc04"/><stop offset="1" stop-color="#fbbc04" stop-opacity="0"/></radialGradient>
+    <radialGradient id="agy-right" gradientUnits="userSpaceOnUse" cx="176" cy="74" r="66"><stop offset="0" stop-color="#fc413d"/><stop offset=".5" stop-color="#fc5a4a"/><stop offset="1" stop-color="#fc6f7a" stop-opacity="0"/></radialGradient>
+    <radialGradient id="agy-left" gradientUnits="userSpaceOnUse" cx="52" cy="112" r="68"><stop offset="0" stop-color="#00b95c"/><stop offset=".55" stop-color="#19c26c"/><stop offset="1" stop-color="#19c26c" stop-opacity="0"/></radialGradient>
+    <linearGradient id="agy-legs" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="210" y2="0"><stop offset="0" stop-color="#3186ff"/><stop offset=".6" stop-color="#4b8dff"/><stop offset="1" stop-color="#749bff"/></linearGradient>
+  </defs>
+  <ellipse class="m-ring" cx="120" cy="227" rx="50" ry="6.500" fill="none" stroke="#a9c8ff" stroke-width="3.500" stroke-dasharray="14 8" stroke-linecap="round"/>
   <g class="m-all m-floats">
-    <g class="m-tail" fill="none" stroke-width="14" stroke-linecap="round">
-      <path class="m-wave" d="M74 132C62 154 86 168 74 194" stroke="#2d86c0"/><path class="m-wave" d="M166 132C178 154 154 168 166 194" stroke="#2d86c0"/>
-      <path class="m-wave" d="M105 136C94 160 116 174 105 204" stroke="#74c8f4"/><path class="m-wave" d="M135 136C146 160 124 174 135 204" stroke="#74c8f4"/>
-    </g>
+    <path d="M76 118Q58 128 50 112" fill="none" stroke="#12a457" stroke-width="13" stroke-linecap="round"/>
     <g class="m-head">
-      <path d="M42 126C42 70 76 42 120 42C164 42 198 70 198 126C198 142 184 147 174 136C166 149 150 149 142 138C134 149 106 149 98 138C90 149 74 149 66 136C56 147 42 142 42 126Z" fill="#4eb2ea"/>
-      <path d="M58 112C60 84 76 66 98 58" fill="none" stroke="#b9e8fd" stroke-width="8" stroke-linecap="round" opacity=".8"/>
-      <circle cx="164" cy="76" r="6" fill="#8fd6f8"/><circle cx="178" cy="96" r="4" fill="#8fd6f8"/><circle cx="150" cy="62" r="3.500" fill="#8fd6f8"/>
-      <g class="m-eyes"><ellipse cx="96" cy="104" rx="8.500" ry="10.500" fill="#0d2c43"/><ellipse cx="144" cy="104" rx="8.500" ry="10.500" fill="#0d2c43"/><circle cx="99" cy="100" r="3.200" fill="#fff"/><circle cx="147" cy="100" r="3.200" fill="#fff"/></g>
-      <g class="m-lids" fill="none" stroke="#0d2c43" stroke-width="4" stroke-linecap="round"><path d="M86 105Q96 113 106 105"/><path d="M134 105Q144 113 154 105"/></g>
-      <path class="m-mouth" d="M111 117Q120 126 129 117" fill="none" stroke="#0d2c43" stroke-width="3.500" stroke-linecap="round"/>
-      <g class="m-dead"><path d="M88 96L104 112M104 96L88 112M136 96L152 112M152 96L136 112" fill="none" stroke="#0d2c43" stroke-width="5.500" stroke-linecap="round"/><path d="M118 121V130Q125 140 132 130V121Z" fill="#ff8fa3"/></g>
-      <ellipse cx="78" cy="118" rx="9" ry="5" fill="#ffa9bd" opacity=".65"/><ellipse cx="162" cy="118" rx="9" ry="5" fill="#ffa9bd" opacity=".65"/>
-      <g data-slot="hat" transform="translate(120 52)"/><g data-slot="ears" transform="translate(120 62) scale(1.340)"/>
+      <g><path d="M120 34C150 34 160 58 168 88C178 124 192 150 210 176C222 194 212 212 194 206C172 199 158 184 147 162C138 144 131 136 120 136C109 136 102 144 93 162C82 184 68 199 46 206C28 212 18 194 30 176C48 150 62 124 72 88C80 58 90 34 120 34Z" fill="url(#agy-legs)"/><path d="M120 34C150 34 160 58 168 88C178 124 192 150 210 176C222 194 212 212 194 206C172 199 158 184 147 162C138 144 131 136 120 136C109 136 102 144 93 162C82 184 68 199 46 206C28 212 18 194 30 176C48 150 62 124 72 88C80 58 90 34 120 34Z" fill="url(#agy-left)"/><path d="M120 34C150 34 160 58 168 88C178 124 192 150 210 176C222 194 212 212 194 206C172 199 158 184 147 162C138 144 131 136 120 136C109 136 102 144 93 162C82 184 68 199 46 206C28 212 18 194 30 176C48 150 62 124 72 88C80 58 90 34 120 34Z" fill="url(#agy-right)"/><path d="M120 34C150 34 160 58 168 88C178 124 192 150 210 176C222 194 212 212 194 206C172 199 158 184 147 162C138 144 131 136 120 136C109 136 102 144 93 162C82 184 68 199 46 206C28 212 18 194 30 176C48 150 62 124 72 88C80 58 90 34 120 34Z" fill="url(#agy-top)"/></g>
+      <g class="m-eyes"><ellipse cx="101" cy="90" rx="8.500" ry="10.500" fill="#14233f"/><ellipse cx="139" cy="90" rx="8.500" ry="10.500" fill="#14233f"/><circle cx="104" cy="86" r="3.200" fill="#fff"/><circle cx="142" cy="86" r="3.200" fill="#fff"/></g>
+      <g class="m-lids" fill="none" stroke="#14233f" stroke-width="4" stroke-linecap="round"><path d="M91 91Q101 99 111 91"/><path d="M129 91Q139 99 149 91"/></g>
+      <path class="m-mouth" d="M110 106Q120 117 130 106" fill="none" stroke="#14233f" stroke-width="4" stroke-linecap="round"/>
+      <g class="m-dead"><path d="M93 82L109 98M109 82L93 98M131 82L147 98M147 82L131 98" fill="none" stroke="#14233f" stroke-width="5.500" stroke-linecap="round"/><path d="M114 108V117Q120 126 126 117V108Z" fill="#ff8fa3"/></g>
+      <ellipse cx="88" cy="106" rx="8" ry="4.500" fill="#fff" opacity=".45"/><ellipse cx="152" cy="106" rx="8" ry="4.500" fill="#fff" opacity=".45"/>
+      <g data-slot="hat" transform="translate(120 42) scale(.900)"/><g data-slot="ears" transform="translate(120 58) scale(1.020)"/>
     </g>
     <g class="m-arm">
-      <path d="M178 134C182 152 190 162 202 162" fill="none" stroke="#2d86c0" stroke-width="14" stroke-linecap="round"/>
-      <g data-slot="tool" transform="translate(206 158) rotate(16)"/>
-      <circle cx="205" cy="161" r="9" fill="#74c8f4"/>
+      <path d="M168 118Q186 134 208 126" fill="none" stroke="#e8453c" stroke-width="13" stroke-linecap="round"/>
+      <g data-slot="tool" transform="translate(212 120) rotate(16)"/>
+      <circle cx="211" cy="123" r="9" fill="#ff7a66"/>
     </g>
   </g>
 </svg>

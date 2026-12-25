@@ -56,7 +56,11 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
   <img src="docs/overseer-demo.png" alt="Overseer in the terminal: the quotas of each agent, a step written by Claude, the checks, the review by Codex, and the push" width="760" />
 </p>
 
-**In the browser and on your phone**, see who works on what, read what was done while you were away, and answer decisions. [The panel](docs/panel.md) · [Put it on your phone](docs/panel.md#on-your-phone)
+**In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, and answer decisions. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
+
+<p align="center">
+  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the page of one agent: what it is doing now, its quotas, a box to write to it, and its story" width="100%" />
+</p>
 
 <p align="center">
   <img src="docs/overseer-phone.png" alt="The panel on a phone: the agents at work, what was done while you were away, and a decision between two drawings" width="100%" />
@@ -90,5 +94,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 The tests use fake agents only, and ignore your Git configuration and your accounts.
 
 ---
+
+Claude, Codex and Antigravity are names and marks of Anthropic, OpenAI and Google. Overseer is an independent project, not connected with these companies. Its mascots are its own drawings, inspired by theirs.
 
 [What changed in each version](CHANGELOG.md) · [MIT license](LICENSE)
