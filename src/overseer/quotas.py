@@ -341,6 +341,11 @@ def _end_agy_queries() -> None:
 
 
 def _default_agy_usage_runner(env: Dict[str, str], binary: str) -> Tuple[int, str]:
+    return ask_cli(env, binary, "usage", "--json")
+
+
+def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:
+    """What agy answers to a command that only reads."""
     # A file, not a pipe: a process that agy leaves in the background would keep a pipe open.
     with tempfile.TemporaryFile() as out:
         with _agy_lock:
@@ -348,13 +353,13 @@ def _default_agy_usage_runner(env: Dict[str, str], binary: str) -> Tuple[int, st
                 raise OSError("Overseer is closing")
             # In a session of its own: a Ctrl+C meant for the turn, or for the line being typed, does not end it.
             proc = start_process(
-                [binary, "usage", "--json"],
+                [binary, *words],
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
                 env=env,
-                # Away from the repository: with a configured binary such as `sh` or `make`, "usage"
-                # would be looked up in the working directory and a file of the repository would run.
+                # Away from the repository: with a configured binary such as `sh` or `make`, the first
+                # word would be looked up in the working directory and a file of the repository would run.
                 cwd=os.path.abspath(os.sep),
             )
             _agy_running.add(proc)

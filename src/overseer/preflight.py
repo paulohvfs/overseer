@@ -78,6 +78,12 @@ def build_provider_env(
     env["OVERSEER_REPO_ROOT"] = str(config.repo_root)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     env.update(extra)
+    if provider == "claude" and claude.config_dir.strip():
+        # On macOS, Claude Code keeps the login of its default directory under another name when the variable is
+        # set, even to that same directory: it would be logged out. A project that names the default gets the default.
+        home = env.get("HOME", "").strip() or str(home_dir or pathlib.Path.home())
+        if os.path.realpath(env["CLAUDE_CONFIG_DIR"]) == os.path.realpath(os.path.join(home, ".claude")):
+            del env["CLAUDE_CONFIG_DIR"]
     return env
 
 

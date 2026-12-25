@@ -613,7 +613,7 @@ function team(o) {
 // An agent that the user does not pay for any more, and the way back
 function bury(o, a) {
   const name = nameOf(a.name);
-  const ask = `Retire ${name}? Do this when its plan ends. It gets no more work or messages in any project that uses the account in ${a.account}. You can bring it back at any time.`;
+  const ask = `Retire ${name}? Do this when its plan ends. It gets no more work or messages in any project that uses ${accountOf(a)}. You can bring it back at any time.`;
   return h('button', { class: 'btn bare', 'data-k': `${a.name}-bury`, onclick: () => { if (confirm(ask)) act(() => call('/api/plan', { project: o.id, agent: a.name, paid: false }), a.state === 'working' ? `${name} finishes this turn, then retires` : `Rest in peace, ${name}`); } }, icon('i-ghost'), 'Retire');
 }
 function revive(o, a) {
@@ -621,6 +621,8 @@ function revive(o, a) {
 }
 const epitaph = (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}`;
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
+// Two accounts of the same CLI look the same but for this
+const accountOf = (a) => a.email || `the account in ${a.account}`;
 function plate(o, a) {
   const name = h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name));
   if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, 'R.I.P.')), h('p', { class: 'role small' }, epitaph(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
@@ -628,7 +630,7 @@ function plate(o, a) {
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
     : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
       : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
-  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), h('p', { class: 'role small clip', title: says }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits)];
+  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small clip', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small clip', title: says }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits)];
 }
 // Only the user can log in, on the computer where the agents run
 function loginOf(o, a) {
@@ -707,13 +709,13 @@ function drawAgent(o) {
   const [stage, words] = parts.hero.children;
   stage.classList.toggle('on', agent.state === 'working');
   paint(stage.lastChild, [agent.name, agent.state, wears], () => [mascot(agent.name, { role: wears, state: agent.state }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
-  paint(words, [agent.state, agent.plan, agent.login, agent.detail, agent.quota, d.story, turn?.ended, turn?.began, o.limits], () => {
+  paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, d.story, turn?.ended, turn?.began, o.limits], () => {
     const states = { working: 'Working', ready: 'Ready', resting: `Resting${agent.quota.back_at ? ` until ${clock(agent.quota.back_at)}` : ''}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
     if (agent.state === 'gone') {
       return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, 'R.I.P.')), h('div', { class: 'story' }, h('p', { class: 'lead' }, epitaph(agent.name)), h('p', {}, obituary(agent)),
-        h('p', {}, `It gets no turns, reviews or messages, in any project that uses the account in ${agent.account}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];
+        h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];
     }
-    return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
+    return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
       turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
       turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '10px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '10px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
       agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];

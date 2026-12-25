@@ -38,6 +38,7 @@ from .orchestrator import Overseer, parse_review_verdict
 from .pace import pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .router import select_provider
+from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
 from .team import JOBS, Team, load_team, save_team
@@ -46,6 +47,7 @@ DEFAULT_PANEL_PORT = 4820
 WEB_DIR = pathlib.Path(__file__).resolve().parent / "panel_web"
 QUOTA_SECONDS = 15.0
 CHANGES_SECONDS = 5.0
+SIGNED_IN_SECONDS = 120.0
 OWNER_SECONDS = 3.0
 MAX_BODY = 256 * 1024
 KEYS_KEPT = 12
@@ -191,6 +193,7 @@ class Project:
         self._logs: Dict[str, TurnLog] = {}
         self._owner: Tuple[float, Any, bool] = (-1e9, None, False)
         self._usage = _Kept(self._read_usage, QUOTA_SECONDS, first_wait=6.0)
+        self._signed_in: Tuple[Dict[str, str], Optional[_Kept]] = ({}, None)  # for these accounts
         self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
         self._commits = _Kept(self._read_commits, CHANGES_SECONDS, first_wait=4.0)
         self._models: Dict[str, _Kept] = {}
@@ -218,6 +221,15 @@ class Project:
         report = overseer.preflight()
         quotas = overseer.quotas(report)
         return {"quotas": quotas, "env": report.provider_env, "problems": [c.detail for c in report.checks if c.fatal and not c.ok]}
+
+    def _emails(self, config: OverseerConfig, envs: Dict[str, Dict[str, str]]) -> Dict[str, str]:
+        """Whose account each agent uses, as far as it is known by now: the page does not wait for it."""
+        accounts = {name: account_of(name, config, env) for name, env in envs.items()}
+        asked, kept = self._signed_in
+        if kept is None or asked != accounts:  # overseer.json names another one now
+            kept = _Kept(lambda: {name: signed_in_as(name, config, env) for name, env in envs.items()}, SIGNED_IN_SECONDS, first_wait=0.0)
+            self._signed_in = (accounts, kept)
+        return kept.get() or {}
 
     def _read_changes(self) -> Dict[str, Any]:
         """What is in the working tree, or in commits that no review approved yet."""
@@ -573,6 +585,7 @@ class Project:
         quotas: Dict[str, ProviderQuota] = dict(usage["quotas"]) if usage else {}
         gone = ended_plans(config, usage["env"], now=now) if usage else {}
         lost = self._lost_logins()
+        emails = self._emails(config, usage["env"]) if usage else {}
         for name, plan in gone.items():  # maybe since the last reading, in another project with the same account
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
         working = live.get("provider") if live["phase"] == "turn" else ""
@@ -595,7 +608,7 @@ class Project:
             last = next((t for t in turns if t["provider"] == name), None)
             state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "away" if name in lost else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
             agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, account), "last": last,
-                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account),
+                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account), "email": "" if quota.status == "unavailable" else emails.get(name, ""),
                            "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None})
         step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
@@ -746,6 +759,7 @@ class Project:
         login_answered(provider, account_of(provider, self.config(), usage["env"].get(provider, {})), True)
         if self.live().get("phase") == "waiting":
             send_request(self.root, "resume")
+        self._signed_in = ({}, None)  # maybe with another account
         self._usage.renew()
 
     def choose_team(self, review: Any, jobs: Any, reset: bool) -> None:

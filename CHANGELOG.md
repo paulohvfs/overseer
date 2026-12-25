@@ -2,6 +2,16 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+### Added
+
+- The panel shows the email address of the account that each agent uses in the project, so that two accounts of the same CLI are not taken for each other.
+
+### Fixed
+
+- On macOS, Claude was logged out in a project whose `config_dir` was `~/.claude`, its default directory. It now uses the default account.
+
 ## [0.10.0] - 2026-12-25
 
 The panel says when an agent needs you to log in, and keeps itself up to date.
