@@ -2,6 +2,22 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.13.0] - 2026-12-25
+
+The mascots look like the tools they stand for, and a test alert says whether it arrived.
+
+### Added
+
+- After a test, the window of the alerts says whether this device got it. When it did not, a button sets the alerts up again.
+
+### Changed
+
+- New mascots, drawn after the real ones: the small square crab of Claude Code, a cloud with a prompt for a face for Codex, and a rainbow arch for Antigravity. The colors of Codex and Antigravity follow, in the panel and in the terminal: Codex is blue and Antigravity is green.
+
+### Fixed
+
+- Alerts could be on and never arrive. The push service of the browser also takes messages for a device that it no longer wakes, and the panel said "Sent" all the same.
+
 ## [0.12.0] - 2026-12-25
 
 The panel tells everything that was done while you were away, and alerts work on more phones.
