@@ -2,7 +2,9 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-25
+
+The panel says whose account each agent uses.
 
 ### Added
 
@@ -277,6 +279,7 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.11.0]: https://github.com/paulohvfs/overseer/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/paulohvfs/overseer/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/paulohvfs/overseer/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/paulohvfs/overseer/compare/v0.7.0...v0.8.0
