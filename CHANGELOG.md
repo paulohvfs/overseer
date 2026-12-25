@@ -2,6 +2,26 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.8.0] - 2026-12-25
+
+The panel tells you when it needs you, shows what a decision is about, and starts from the guide of the project.
+
+### Added
+
+- Alerts on a phone or a computer, with the page closed: a decision waits, a run ended without you, or a run looks stuck. They go through the push service of the browser as an empty message, and the device gets the text from your own panel.
+- Pending decisions show their pictures and sounds, with the versions side by side. You can enlarge them, listen, choose a version of each piece, and answer. Agents add them with `media` in `decisions.json`, and are told how.
+- An answer that no agent has read yet can be taken back.
+- The Start card shows the guide of the project and its next tasks. A goal is optional, and can be kept for every run. Without a guide, a button asks an agent to write one.
+- "What changed" has the last commits with the changes of each file, and images before and after. "While you were away" sums up what was done since your last look.
+- The panel says why an agent was chosen, and shows a sign when a run looks stuck, with what you can do.
+
+### Changed
+
+- Without `state_file`, Overseer looks for a guide with a usual name, such as `PLAN.md`, `TODO.md` or `docs/project-state.md`, and says which it follows. Each turn gets its beginning. Until now a turn got none.
+- `overseer continue` without a goal uses the goal that you kept in the panel, if there is one.
+- While the checks run, the panel says that no agent works and that nothing waits for you, and how long they took before.
+- Claude's quota comes from what Claude Code reports during its turns too, not only from `usage.json`. The newer one counts.
+
 ## [0.7.0] - 2026-12-25
 
 A panel in the browser: see what each agent does, talk to it, and choose its model and effort.
@@ -213,6 +233,7 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.8.0]: https://github.com/paulohvfs/overseer/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/paulohvfs/overseer/compare/4fa0b9e...v0.7.0
 [0.6.0]: https://github.com/paulohvfs/overseer/compare/v0.5.0...4fa0b9e
 [0.5.0]: https://github.com/paulohvfs/overseer/compare/v0.4.0...v0.5.0
