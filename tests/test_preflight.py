@@ -170,10 +170,10 @@ class TestSingleProviderLoop(unittest.TestCase):
             ov = self._single_provider_overseer(pathlib.Path(td).resolve(), calls, io.StringIO())
             ov.run_autonomous_loop("Build feature", max_steps=1, draw_header=False)
             self.assertTrue(calls, "the turn itself is still allowed")
-            self.assertIn("cross-review", calls[0][2])
+            self.assertIn("it will review its own work", calls[0][2])
 
     def test_single_provider_is_warned_about_cross_review_before_a_turn_is_spent(self) -> None:
-        """With one provider the loop never passes the review: the preflight says so, or the loop does before
+        """With one provider nobody else reviews: the preflight says so, or the loop does before
         it calls the implementer."""
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td).resolve()

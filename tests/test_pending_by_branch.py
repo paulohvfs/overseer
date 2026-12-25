@@ -364,7 +364,7 @@ class TestRewrittenOnAnotherBranch(BranchCase):
         h.run()
         self.assertEqual(self.ranges(h)[1:], [f"{base}..{amended}"])
 
-    def test_its_first_author_does_not_review_what_another_agent_made_of_it(self) -> None:
+    def test_its_first_author_still_counts_as_one_after_another_agent_amends_it(self) -> None:
         def turn(h: Harness, n: int) -> None:
             if n == 1:
                 _new_file(h, n)
@@ -377,8 +377,8 @@ class TestRewrittenOnAnotherBranch(BranchCase):
         h.ov.session.set_pinned_provider("antigravity")
         h.run()
         self.assertEqual(h.calls[2][0], "antigravity")
-        self.assertNotIn("codex", [provider for provider, _role in h.review_calls()[1:]])
-        self.assertEqual(h.origin_ref("fix"), "")
+        self.assertEqual(h.review_calls()[1:], [("codex", "review")])  # both wrote it, and antigravity did last
+        self.assertIn("approved by codex, which wrote part of it", h.notices())
 
 
 class TestRecognisedByAuthorAndDate(BranchCase):

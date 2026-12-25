@@ -235,7 +235,7 @@ class TestReviewFailsClosed(unittest.TestCase):
 
 
 class TestReviewerFailoverSkipsImplementer(unittest.TestCase):
-    """The implementer never reviews, not even in a failover."""
+    """The implementer reviews only when no other provider is left, also in a failover."""
 
     @staticmethod
     def _first_reviewer_limited(status: str) -> Behaviour:
@@ -251,7 +251,7 @@ class TestReviewerFailoverSkipsImplementer(unittest.TestCase):
 
         return behaviour
 
-    def test_failover_goes_to_the_third_provider_never_the_implementer(self) -> None:
+    def test_failover_goes_to_the_third_provider_before_the_implementer(self) -> None:
         """With three providers and a RATE_LIMIT or an AUTH_ERROR of the chosen reviewer, with or without
         codex pinned by /switch."""
         for status in ("RATE_LIMIT", "AUTH_ERROR"):
@@ -266,17 +266,16 @@ class TestReviewerFailoverSkipsImplementer(unittest.TestCase):
                     self.assertNotIn("codex", reviewers)
                     self.assertEqual(h.origin_ref(), h.head())
 
-    def test_failover_with_only_the_implementer_left_pauses(self) -> None:
+    def test_failover_with_only_the_implementer_left_goes_to_the_implementer(self) -> None:
         for pinned in ("", "codex"):
             with self.subTest(pinned=pinned), tempfile.TemporaryDirectory() as td:
                 h = Harness(pathlib.Path(td), self._first_reviewer_limited("RATE_LIMIT"), verify_command="true")
                 if pinned:
                     h.ov.session.set_pinned_provider(pinned)
-                main_before = h.origin_ref()
                 h.run()
-                self.assertEqual(h.review_calls(), [("antigravity", "review")])
-                self.assertEqual(h.origin_ref(), main_before)
-                self.assertTrue(h.ov.loop_failed)
+                self.assertEqual(h.review_calls(), [("antigravity", "review"), ("codex", "review")])
+                self.assertIn("it reviews what it wrote itself", h.notices())
+                self.assertEqual(h.origin_ref(), h.head())
 
 
 class TestAutoCommitOffAndDetachedHead(unittest.TestCase):
@@ -308,15 +307,13 @@ class TestAutoCommitOffAndDetachedHead(unittest.TestCase):
 
 class TestSingleProvider(unittest.TestCase):
 
-    def test_single_eligible_provider_pauses_at_review_with_a_reason(self) -> None:
+    def test_single_eligible_provider_reviews_its_own_work_and_the_loop_says_so(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             h = Harness(pathlib.Path(td), implement_then_approve, verify_command="true", agy=(95.0, 75.0))
-            main_before = h.origin_ref()
-            h.run(max_steps=3)
-            self.assertEqual(h.calls, [("codex", "implement")])
-            self.assertEqual(h.origin_ref(), main_before)
-            self.assertTrue(h.ov.loop_failed)
-            self.assertRegex(h.notices(), r"paused: .*cross-review.*codex")
+            h.run()
+            self.assertEqual(h.calls, [("codex", "implement"), ("codex", "review")])
+            self.assertIn("it reviews what it wrote itself", h.notices())
+            self.assertEqual(h.origin_ref(), h.head())
 
     def test_single_provider_with_review_off_still_needs_a_green_verify(self) -> None:
         for command, pushed in (("true", True), ("exit 1", False)):

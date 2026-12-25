@@ -89,16 +89,23 @@ class TestReviewGate(unittest.TestCase):
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
             self._assert_not_pushed(h, main_before)
 
-    def test_implementer_never_reviews_its_own_commit_on_failover(self) -> None:
+    def test_nothing_is_pushed_when_the_last_reviewer_left_hits_a_limit_too(self) -> None:
         with tempfile.TemporaryDirectory() as td:
 
             def limited(role: str, _p: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
                 return ProviderResult("antigravity", role, "RATE_LIMIT", 1, out, pathlib.Path(f"{out}.log"), reason="limit")
 
             h = LoopHarness(pathlib.Path(td), review=limited)
+            codex = h.adapters["codex"].run
+
+            def codex_limited(role: str, *args: object, **kwargs: object) -> ProviderResult:
+                done = codex(role, *args, **kwargs)
+                return ProviderResult("codex", role, "RATE_LIMIT", 1, done.out_path, done.log_path, reason="limit") if role == "review" else done
+
+            h.adapters["codex"].run = codex_limited
             main_before = h.remote_ref("main")
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
-            self.assertNotIn(("codex", "review"), h.calls)
+            self.assertEqual(h.calls[1:], [("antigravity", "review"), ("codex", "review")])
             self._assert_not_pushed(h, main_before)
 
     def test_no_review_still_runs_verify_and_blocks_the_push(self) -> None:

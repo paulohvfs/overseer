@@ -58,11 +58,11 @@ class TestCrossReviewWarning(LiveCase):
 
     def test_it_comes_before_the_first_step(self) -> None:
         before, _, after = self._loop().partition("autonomous step 1/1")
-        self.assertIn("only 'codex' is ready, and a review needs a second provider", before)
-        self.assertNotIn("a review needs a second provider", after)
+        self.assertIn("only 'codex' is ready: it will review its own work", before)
+        self.assertNotIn("it will review its own work", after)
 
     def test_it_is_not_given_without_cross_review(self) -> None:
-        self.assertNotIn("a review needs a second provider", self._loop(cross_review=False))
+        self.assertNotIn("it will review its own work", self._loop(cross_review=False))
 
 
 class TestPauseReason(LiveCase):

@@ -95,7 +95,7 @@ class TestEverySettingIsAccepted(_ConfigCase):
             "agent_files": {"review": "roles/review.md"},
             "providers": providers,
         }
-        fields = {f.name for f in dataclasses.fields(OverseerConfig)} - {"repo_root", "solo"}  # `solo` comes from --solo only
+        fields = {f.name for f in dataclasses.fields(OverseerConfig)} - {"repo_root"}
         self.assertEqual(set(data), fields, "a new setting must be added to this test")
         self.assertEqual({k for p in providers.values() for k in p}, {f.name for f in dataclasses.fields(ProviderSettings)})
         cfg = self.load(data)

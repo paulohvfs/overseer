@@ -87,6 +87,7 @@ class TestFailedLogin(RouteCase):
     def test_review_that_has_nobody_else_names_the_login(self) -> None:
         self.only("claude", "codex")
         self.env.ov.store.set_cooldown("claude", NOW + 60, login=True)
+        self.env.ov.store.set_cooldown("codex", NOW + 60)
         outcome = self.env.ov.ask("review", role="review", exclude_providers=["codex"])
         self.assertIn("claude: login failed", outcome.pause_reason)
 

@@ -125,7 +125,6 @@ class OverseerConfig:
     decisions_port: int = 4789
     agent_files: Dict[str, str] = dataclasses.field(default_factory=dict)
     providers: Dict[str, ProviderSettings] = dataclasses.field(default_factory=dict)
-    solo: str = ""  # from `--solo` or `/solo` alone: a repository must not choose that work is reviewed by its author
 
     def __post_init__(self) -> None:
         self.repo_root = self.repo_root.resolve()
@@ -178,7 +177,7 @@ class OverseerConfig:
 
 
 # Derived from the dataclasses so that a new setting is never reported as unknown.
-_CONFIG_KEYS = frozenset(f.name for f in dataclasses.fields(OverseerConfig)) - {"repo_root", "solo"}
+_CONFIG_KEYS = frozenset(f.name for f in dataclasses.fields(OverseerConfig)) - {"repo_root"}
 _PROVIDER_KEYS = frozenset(f.name for f in dataclasses.fields(ProviderSettings))
 # The only provider that reads each account directory setting.
 _ACCOUNT_KEY_OWNER = {"config_dir": "claude", "home_dir": "codex"}

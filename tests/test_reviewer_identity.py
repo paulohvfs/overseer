@@ -1,4 +1,4 @@
-"""Nobody reviews their own work, whatever the quotas, the pins and the failovers do."""
+"""Nobody reviews their own work while another provider can, whatever the quotas, the pins and the failovers do."""
 
 from __future__ import annotations
 
@@ -48,9 +48,9 @@ class TestFixTurnDoesNotLaunderAuthorship(unittest.TestCase):
             self.assertEqual(h.calls[2], ("antigravity", "implement"))
             self._assert_never_reviews(h, "codex")
 
-    def test_visual_step_fixed_by_another_provider_is_not_reviewed_by_its_author(self) -> None:
+    def test_visual_step_fixed_by_another_provider_is_reviewed_by_its_author_when_nobody_else_is_left(self) -> None:
         """antigravity implements a visual step, the verify fails, and the fix goes to codex, which the user
-        pinned. The commit of antigravity is part of the push."""
+        pinned. Both wrote, so the one that did not write last reviews, and the screen says it."""
         with tempfile.TemporaryDirectory() as td:
 
             def behaviour(h: Harness, provider: str, role: str, _prompt: str, out: pathlib.Path) -> ProviderResult:
@@ -67,7 +67,8 @@ class TestFixTurnDoesNotLaunderAuthorship(unittest.TestCase):
             h.run("Polish the layout of the settings page")
             self.assertEqual(h.calls[0][0], "antigravity")
             self.assertEqual(h.calls[1], ("codex", "implement_strong"))
-            self._assert_never_reviews(h, "antigravity")
+            self.assertEqual(h.review_calls(), [("antigravity", "review")], h.notices())
+            self.assertIn("approved by antigravity, which wrote part of it", h.notices())
 
     def test_pinning_another_provider_mid_step_does_not_let_the_implementer_re_review(self) -> None:
         """The user pins antigravity during the review; it gets the fix turn and changes nothing."""
@@ -94,9 +95,10 @@ class TestFixTurnDoesNotLaunderAuthorship(unittest.TestCase):
 
 class TestCoAuthorByFailover(unittest.TestCase):
 
-    def test_provider_that_started_the_step_before_failing_over_does_not_review_it(self) -> None:
+    def test_provider_that_started_the_step_before_failing_over_reviews_it_when_nobody_else_is_left(self) -> None:
         """codex begins the step, leaves work in the tree and hits its limit; antigravity ends it, and codex
-        is available again when the review begins."""
+        is available again when the review begins. Both wrote, so the one that did not write last reviews, and
+        the screen says it."""
         with tempfile.TemporaryDirectory() as td:
 
             def behaviour(h: Harness, provider: str, role: str, _prompt: str, out: pathlib.Path) -> ProviderResult:
@@ -114,13 +116,8 @@ class TestCoAuthorByFailover(unittest.TestCase):
                 h.calls[:2],
                 [("codex", "implement"), ("antigravity", "implement")],
             )
-            own_reviews = [c for c in h.review_calls() if c[0] == "codex"]
-            self.assertEqual(
-                own_reviews,
-                [],
-                "codex reviewed a commit with its own work of before the failover.\n"
-                f"turns: {h.calls}\nfiles in origin/main: {h.origin_files()}\n" + h.notices(),
-            )
+            self.assertEqual(h.review_calls(), [("codex", "review")], h.notices())
+            self.assertIn("approved by codex, which wrote part of it", h.notices())
 
 
 if __name__ == "__main__":

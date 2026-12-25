@@ -20,6 +20,9 @@ def _write(h: Harness, name: str, text: str = "x\n") -> None:
     (h.repo / name).write_text(text, encoding="utf-8")
 
 
+OWN_WORK = "it reviews what it wrote itself"
+
+
 class GateCase(LoopCase):
     def setUp(self) -> None:
         super().setUp()
@@ -93,17 +96,16 @@ class TestWhoReviews(GateCase):
         self.assertEqual(h.calls[2:], [("antigravity", "implement"), ("claude", "re_review")])
         self.assertEqual(h.origin_ref(), h.head())
 
-    def test_the_loop_pauses_and_says_why_when_everyone_with_quota_wrote_part_of_the_work(self) -> None:
+    def test_an_author_reviews_and_the_loop_says_so_when_everyone_with_quota_wrote_part_of_the_work(self) -> None:
         self.verdicts = [False]
         h = self.loop(self._codex_runs_out_after_writing)
-        published = h.origin_ref()
         h.run()
-        self.assertEqual(self.reviewers(h), ["antigravity"])
-        self.assertIn("antigravity, codex all wrote part of what waits for approval", h.notices())
-        self.assertTrue(h.ov.loop_failed)
-        self.assertEqual(h.origin_ref(), published)
+        self.assertEqual(self.reviewers(h), ["antigravity", "codex"])
+        self.assertIn(OWN_WORK, h.notices())
+        self.assertFalse(h.ov.loop_failed)
+        self.assertEqual(h.origin_ref(), h.head())
 
-    def test_a_review_that_hits_a_limit_does_not_fail_over_to_a_co_author(self) -> None:
+    def test_a_review_that_hits_a_limit_goes_to_the_co_author_that_did_not_write_last(self) -> None:
         h = self._pinned("codex", "antigravity")
         pin = self.on_review
 
@@ -113,21 +115,20 @@ class TestWhoReviews(GateCase):
                 self.limited = [provider]
 
         self.on_review = on_review
-        published = h.origin_ref()
         h.run()
-        self.assertEqual(h.calls[2:], [("antigravity", "implement"), ("claude", "re_review")])
-        self.assertTrue(h.ov.loop_failed)
-        self.assertEqual(h.origin_ref(), published)
+        self.assertEqual(h.calls[2:], [("antigravity", "implement"), ("claude", "re_review"), ("codex", "re_review")])
+        self.assertIn(OWN_WORK, h.notices())
+        self.assertEqual(h.origin_ref(), h.head())
 
-    def test_authors_of_an_earlier_run_still_do_not_review_their_commits(self) -> None:
+    def test_an_author_of_an_earlier_run_counts_as_one_when_it_reviews(self) -> None:
         self.verdicts = [False]
         h = self.loop(_new_file, max_consecutive_failures=1)
         h.run()
         h.ov.session.set_pinned_provider("antigravity")
         start = len(h.calls)
         h.run()
-        self.assertEqual(h.calls[start:], [("antigravity", "implement")])
-        self.assertTrue(h.ov.loop_failed)
+        self.assertEqual(h.calls[start:], [("antigravity", "implement"), ("codex", "review")])
+        self.assertIn(OWN_WORK, h.notices())
 
     def test_a_new_run_gives_unapproved_work_back_to_its_author(self) -> None:
         self.verdicts = [False]
@@ -174,7 +175,8 @@ class TestWhoReviews(GateCase):
         h.ov.ask("Add a file", role="implement")
         h.ov.session.set_pinned_provider("codex")
         h.run()
-        self.assertEqual(h.calls, [("antigravity", "implement"), ("codex", "implement")])
+        self.assertEqual(h.calls, [("antigravity", "implement"), ("codex", "implement"), ("antigravity", "review")])
+        self.assertIn(OWN_WORK, h.notices())
 
     def test_work_that_the_user_committed_counts_until_it_is_published(self) -> None:
         for published in (False, True):
@@ -187,8 +189,8 @@ class TestWhoReviews(GateCase):
                     git(h.repo, "push", "-q", "origin", "HEAD:main")
                 h.ov.session.set_pinned_provider("antigravity")
                 h.run()
-                self.assertEqual(h.calls[1:], [("antigravity", "implement"), *([("codex", "review")] if published else [])])
-                self.assertEqual("antigravity, codex all wrote part of what waits" in h.notices(), not published)
+                self.assertEqual(h.calls[1:], [("antigravity", "implement"), ("codex", "review")])
+                self.assertEqual(OWN_WORK in h.notices(), not published)
 
     def test_a_reviewer_that_commits_becomes_an_author(self) -> None:
         def commit(h: Harness, _provider: str) -> None:

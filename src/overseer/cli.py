@@ -20,7 +20,6 @@ from . import __version__
 from .config import CONFIG_FILENAMES, ConfigError, load_config
 from .orchestrator import Overseer, TurnOutcome, command_meant
 from .preflight import find_executable, path_outside_repo
-from .providers import ADAPTER_REGISTRY
 from .quotas import format_quota_line
 from .state import LockHeldError, StateDirError, owner_is_running
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
@@ -56,7 +55,6 @@ def _add_global_flags(parser: argparse.ArgumentParser, **default: str) -> None:
     parser.add_argument("--no-push", dest="auto_push", action="store_false", help="Disable auto-push", **default)
     parser.add_argument("--no-verify", action="store_true", help="Skip configured verify_command", **default)
     parser.add_argument("--no-review", action="store_true", help="Skip mandatory cross-review", **default)
-    parser.add_argument("--solo", metavar="PROVIDER", help="Let only this provider work, and review its own work in a new session", **default)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -73,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cont = sub.add_parser("continue", help="Run continuous autonomous loop with quota balancing and cross-review")
     p_cont.add_argument("goal", nargs="*", help="Optional goal override")
-    p_cont.add_argument("--max-steps", type=int, default=10, help="Maximum autonomous steps per run")
+    p_cont.add_argument("--max-steps", type=int, help="Maximum autonomous steps per run (default: no limit)")
 
     sub.add_parser("doctor", help="Check available agent CLIs and Git configuration")
     sub.add_parser("quotas", help="Show 5h + weekly quotas and current routing")
@@ -99,10 +97,8 @@ def _normalize_argv(argv: List[str]) -> Tuple[List[str], Optional[str]]:
         return ["chat"], None
     global_flags = {"--json", "--auto-commit", "--no-commit", "--auto-push", "--no-push", "--no-verify", "--no-review"}
     idx = 0
-    while idx < len(argv) and (argv[idx] in global_flags or argv[idx].partition("=")[0] == "--solo"):
-        idx += 2 if argv[idx] == "--solo" else 1
-    if idx > len(argv):
-        return argv, None  # `--solo` without its value: argparse says so
+    while idx < len(argv) and argv[idx] in global_flags:
+        idx += 1
     if idx == len(argv):
         return argv + ["chat"], None
     alone = len(argv) == idx + 1 or argv[idx + 1].startswith("-")
@@ -208,8 +204,6 @@ def _run(raw_argv: List[str]) -> int:
     meant = _mistyped_subcommand(direct_prompt or "")
     if meant:
         parser.error(f"unknown command `{direct_prompt}` (did you mean `{meant}`?)")
-    if direct_prompt and any(word.partition("=")[0] == "--solo" for word in raw_argv[len(normalized) - 1:]):
-        parser.error("nothing was sent to an agent: `--solo` goes before the prompt.")
     if direct_prompt and direct_prompt.startswith("/"):
         name = direct_prompt.split()[0][1:].lower()
         command = f"; from the shell, use `overseer {name}`" if name in KNOWN_SUBCOMMANDS else ""
@@ -240,10 +234,6 @@ def _run(raw_argv: List[str]) -> int:
         cfg.run_verify = False
     if args.no_review:
         cfg.cross_review = False
-    if args.solo is not None:
-        cfg.solo = args.solo.strip().lower()
-        if cfg.solo not in ADAPTER_REGISTRY:
-            parser.error(f"--solo: unknown provider `{plain_line(args.solo)}` (valid: {', '.join(ADAPTER_REGISTRY)})")
 
     overseer = Overseer(cfg)
 
@@ -393,7 +383,7 @@ def _run(raw_argv: List[str]) -> int:
         if not outcome.ok or outcome.status == "PAUSED":
             print(f"[overseer] {plain_line(outcome.pause_reason)}", file=sys.stderr)
             return 1
-        overseer.tell_uncommitted(f"overseer --solo {cfg.solo} continue" if cfg.solo else "overseer continue", color=supports_color())
+        overseer.tell_uncommitted("overseer continue", color=supports_color())
         return 0
 
     return overseer.run_repl()
