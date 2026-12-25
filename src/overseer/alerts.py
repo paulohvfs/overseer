@@ -26,7 +26,7 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .live import read_json, user_state_dir
-from .state import atomic_write_json, private_dir
+from .state import atomic_write_json, finite_number, private_dir
 
 ALERTS_NAME = "alerts.json"
 KEY_NAME = "alerts-key.pem"
@@ -35,6 +35,9 @@ LOOK_SECONDS = 5.0
 TTL_SECONDS = 4 * 3600
 SEND_TIMEOUT_SECONDS = 15
 MAX_DEVICES = 12
+# For its first seconds, a service may say that a device that was just added does not exist.
+NEW_SECONDS = 120.0
+NEW_WAITS = (2.0, 4.0, 8.0)
 # Browsers name the address themselves, and only the services of browsers are written to.
 _SERVICES = ("fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com")
 _SERVICE_ENDINGS = (".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com")
@@ -196,6 +199,11 @@ class Alerts:
                 continue
             try:
                 status = self._post(endpoint, self._headers(endpoint))
+                for wait in NEW_WAITS if time.time() - (finite_number(device.get("since")) or 0.0) < NEW_SECONDS else ():
+                    if status not in (404, 410):
+                        break
+                    time.sleep(wait)
+                    status = self._post(endpoint, self._headers(endpoint))
             except CannotAlert as exc:
                 trouble = str(exc)
                 continue

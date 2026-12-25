@@ -1879,7 +1879,7 @@ class Overseer:
 
     def _tell_queue(self) -> None:
         with self._live_lock:
-            waiting = [{"text": item[:600], "to": self._meant_for(item)[0], "role": self._meant_for(item)[1]} for item in self._steer_queue]
+            waiting = [{"text": str(item), "to": self._meant_for(item)[0], "role": self._meant_for(item)[1]} for item in self._steer_queue]
         self.live.tell(queue=waiting)
 
     def _choice_of_user(self, prompt: str) -> Dict[str, str]:

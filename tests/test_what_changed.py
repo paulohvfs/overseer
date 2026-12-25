@@ -8,7 +8,7 @@ import pathlib
 import threading
 import time
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from overseer import live, panel
@@ -99,6 +99,54 @@ class TestSince(PanelCase):
         self.assertEqual((later["built"], later["commits"], later["ended"]), (0, [], None))
         for wrong in ("", "x", "nan", "-1", "1e9"):
             self.assertEqual(self.ask(f"/api/since?project={self.id}&at={wrong}")[0], 400, wrong)
+
+
+class TestWorkThatWasDone(unittest.TestCase):
+    @staticmethod
+    def turn(began: float, ended: Any, role: str = "implement", said: str = "Did it.", verdict: str = "", provider: str = "codex") -> Dict[str, Any]:
+        return {"began": began, "ended": ended, "role": role, "first": said, "verdict": verdict, "provider": provider}
+
+    @staticmethod
+    def told(turns: List[Dict[str, Any]], *commits: Tuple[int, str]) -> List[Tuple[float, str, List[str], str]]:
+        found = panel.Project._work(turns, [{"at": at, "subject": subject} for at, subject in commits])
+        return [(w["at"], w["agent"], w["commits"], w["said"]) for w in found]
+
+    def test_a_commit_goes_with_the_turn_that_made_it(self) -> None:
+        turns = [self.turn(300.5, 400.2, said="Second."), self.turn(100.5, 200.7, said="First.")]
+        self.assertEqual(self.told(turns, (200, "one"), (401, "two")), [(400.2, "codex", ["two"], "Second."), (200.7, "codex", ["one"], "First.")])
+
+    def test_a_commit_of_the_user_is_not_put_in_the_mouth_of_an_agent(self) -> None:
+        turns = [self.turn(100.0, 200.0), self.turn(900.0, 950.0, role="review", verdict="APPROVED", said="Fine."), self.turn(1000.0, 1100.0, said="Next.")]
+        found = self.told(turns, (201, "by the agent"), (500, "by the user"), (960, "after a review"), (50, "before all"))
+        self.assertEqual(found, [(1100.0, "codex", [], "Next."), (960, "", ["after a review"], ""), (500, "", ["by the user"], ""), (200.0, "codex", ["by the agent"], "Did it."), (50, "", ["before all"], "")])
+        self.assertEqual(self.told([self.turn(100.0, 200.0)], (900, "much later")), [(900, "", ["much later"], ""), (200.0, "codex", [], "Did it.")])
+
+    def test_an_agent_that_commits_by_itself_keeps_all_of_them(self) -> None:
+        self.assertEqual(self.told([self.turn(100.0, 200.0)], (120, "a"), (150, "b"), (201, "c")), [(200.0, "codex", ["a", "b", "c"], "Did it.")])
+
+    def test_why_something_came_back_but_no_approval_and_no_turn_that_goes_on(self) -> None:
+        turns = [self.turn(100.0, 200.0, role="review", verdict="REJECTED", said="It breaks the door."), self.turn(300.0, 400.0, role="re_review", verdict="APPROVED"), self.turn(500.0, None, said=""), self.turn(600.0, 700.0, said="")]
+        self.assertEqual(self.told(turns), [(200.0, "codex", [], "It breaks the door.")])
+
+
+class TestWhatAnAgentSaidOfIt(unittest.TestCase):
+    def test_the_first_paragraph_of_the_report_whole(self) -> None:
+        long = "The lamps are drawn and the bay shows them, " + "each with a light of its own, " * 30 + "as the plan asks."
+        for answer, said in (
+            (long, long),
+            (f"**Status: DONE.** {long}\n\n- More.", long),
+            ("I started the tests.\nWaiting for them.\n**Status: DONE.** The door opens. It has no key yet.\n\nMore.", "The door opens. It has no key yet."),
+            ("Status: DONE_WITH_CONCERNS\n\nThe door opens, but slowly.", "The door opens, but slowly."),
+            ("The door opens now.\n\nStatus: DONE", "The door opens now."),  # nothing comes after it
+            ("The door opens when the lamp is lit and\nthe key was found, or\nbroken.\nMore of it.", "The door opens when the lamp is lit and the key was found, or broken."),
+            ("What the door does now\n- opens\n- closes", "What the door does now"),
+            ("What the door does now\n**Files**", "What the door does now"),
+            ("I changed [door.gd](file:///home/me/door.gd#L3) and `key.gd`.", "I changed door.gd and key.gd."),
+            ("**Spec ✅ · Approved**\n\nI read the commit, and it is right.", "I read the commit, and it is right."),
+            ("", ""), ("Done.", ""),
+        ):
+            with self.subTest(answer=answer[:60]):
+                self.assertEqual(panel._opening(answer), said)
 
 
 class TestWhy(PanelCase):

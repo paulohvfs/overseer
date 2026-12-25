@@ -285,9 +285,10 @@ class TestWhileItRuns(PanelCase):
 
     def test_a_message_reaches_the_agent_and_the_role_that_the_user_chose(self) -> None:
         h = self.start()
-        self.assertEqual(self.post("send", agent="antigravity", role="explore", text="Where are the lamps?", mode="next"), (200, {"result": "queued"}))
+        self.assertEqual(self.post("send", agent="antigravity", role="explore", text=f"Where are the lamps? {'Look well. ' * 200}", mode="next"), (200, {"result": "queued"}))
         self.assertTrue(wait_for(lambda: bool(live.read_json(h.repo / ".overseer" / live.LIVE_NAME).get("queue"))))
-        self.assertEqual(self.get("overview")["live"]["queue"][0]["to"], "antigravity")
+        queued = self.get("overview")["live"]["queue"][0]
+        self.assertEqual((queued["to"], queued["text"]), ("antigravity", f"Where are the lamps? {'Look well. ' * 200}".strip()))
         self.finish()
         self.assertIn("Where are the lamps?", next(text for name, role, text in h.prompts if (name, role) == ("antigravity", "explore")))
 

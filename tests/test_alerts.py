@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from typing import Any, Dict, List, Tuple
 from unittest import mock
@@ -69,10 +70,29 @@ class TestDevices(AlertCase):
 
     def test_a_device_that_left_is_forgotten(self) -> None:
         self.alerts.add(HERE, SECRET)
-        for status, stays in ((500, True), (429, True), (410, False)):
-            self.status = status
-            self.assertEqual(self.alerts.tell("x", "y"), 0)
-            self.assertEqual(self.alerts.wanted, stays, status)
+        with mock.patch.object(alerts, "NEW_WAITS", ()):
+            for status, stays in ((500, True), (429, True), (410, False)):
+                self.status = status
+                self.assertEqual(self.alerts.tell("x", "y"), 0)
+                self.assertEqual(self.alerts.wanted, stays, status)
+
+    def test_a_new_device_gets_time_to_be_known(self) -> None:
+        waited: List[float] = []
+        says = [410, 404, 201]
+        self.alerts._post = lambda endpoint, headers: says.pop(0)
+        self.alerts.add(HERE, SECRET)
+        with mock.patch.object(alerts.time, "sleep", lambda seconds: waited.append(seconds) if seconds >= 1 else None):  # openssl is waited for too
+            self.assertEqual(self.alerts.tell("x", "y", only=HERE), 1)
+            self.assertEqual((waited, says, self.alerts.wanted), ([2.0, 4.0], [], True))
+            says += [410] * 4
+            self.assertRaisesRegex(CannotAlert, "turn them on again", self.alerts.tell, "x", "y", only=HERE)
+            self.assertEqual((waited[2:], says, self.alerts.wanted), ([2.0, 4.0, 8.0], [], False))
+            # One that was there for long has left
+            self.alerts.add(HERE, SECRET)
+            says += [410, 201]
+            with mock.patch.object(alerts.time, "time", lambda now=time.time() + alerts.NEW_SECONDS + 5: now):
+                self.assertEqual(self.alerts.tell("x", "y"), 0)
+            self.assertEqual((waited[5:], says, self.alerts.wanted), ([], [201], False))
 
     def test_a_test_says_what_went_wrong(self) -> None:
         self.assertRaisesRegex(CannotAlert, "are off", self.alerts.tell, "x", "y", only=HERE)
@@ -91,11 +111,11 @@ class TestDevices(AlertCase):
 class TestWhatIsSent(AlertCase):
     def test_nothing_of_the_project_goes_through_the_service(self) -> None:
         self.alerts.add(HERE, SECRET)
-        self.assertEqual(self.alerts.tell("Harbor: your call", "Which lamp?", "p1"), 1)
+        self.assertEqual(self.alerts.tell("Harbor: your call", "Which lamp?", "the-id-of-harbor"), 1)
         endpoint, headers = self.sent[0]
         token = headers["Authorization"].split("t=")[1].split(",")[0]
         everything = " ".join([endpoint, *headers, *headers.values(), *(plain(p).decode("latin-1") for p in token.split("."))])
-        for word in ("Harbor", "lamp", "p1", SECRET, str(self.root), pathlib.Path.home().name):
+        for word in ("Harbor", "lamp", "the-id-of-harbor", SECRET, str(self.root), pathlib.Path.home().name):
             self.assertNotIn(word, everything)
         self.assertEqual(self.alerts.last()["text"], "Which lamp?")
 

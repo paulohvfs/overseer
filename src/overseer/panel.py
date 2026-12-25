@@ -12,6 +12,7 @@ import hmac
 import http.server
 import io
 import json
+import math
 import mimetypes
 import os
 import pathlib
@@ -57,6 +58,8 @@ MAX_FOUND = 60
 MAX_ASSET_BYTES = 40 * 1024 * 1024
 MAX_ASSETS = 60
 COMMITS_KEPT = 40
+MOST_MISSED = 1000  # turns and commits that are told to somebody who comes back
+COMMIT_SECONDS = 600.0  # after a turn, for a slow commit hook
 MAX_PATCH_BYTES = 400_000
 MAX_PATCH_LINES = 400  # of one file
 # When to say that a run may be stuck. A command may well take long, such as a build; an agent that says nothing seldom does.
@@ -251,7 +254,7 @@ class Project:
         fields = proc.stdout.decode("utf-8", "replace").split("\0") if proc.returncode == 0 else []
         return [(fields[i][:1], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
 
-    def _read_commits(self) -> List[Dict[str, Any]]:
+    def _read_commits(self, most: int = COMMITS_KEPT) -> List[Dict[str, Any]]:
         """The last commits of this branch, the newest first."""
         overseer = self._overseer()
 
@@ -259,9 +262,9 @@ class Project:
             proc = overseer._git_bytes("--no-optional-locks", *args)
             return proc.stdout.decode("utf-8", "replace").split("\n") if proc.returncode == 0 else []
 
-        listed = [line.split("\0", 3) for line in lines("log", f"--max-count={COMMITS_KEPT}", "--format=%H%x00%ct%x00%an%x00%s", "HEAD")]
+        listed = [line.split("\0", 3) for line in lines("log", f"--max-count={most}", "--format=%H%x00%ct%x00%an%x00%s", "HEAD")]
         has_remote = any(lines("for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"))
-        here = set(lines("rev-list", f"--max-count={COMMITS_KEPT * 5}", "HEAD", "--not", "--remotes")) if has_remote else set()
+        here = set(lines("rev-list", f"--max-count={most * 5}", "HEAD", "--not", "--remotes")) if has_remote else set()
         return [{"sha": c[0], "at": int(c[1]), "by": c[2], "subject": c[3], "pushed": c[0] not in here if has_remote else None} for c in listed if len(c) == 4]
 
     def commits(self) -> List[Dict[str, Any]]:
@@ -308,15 +311,35 @@ class Project:
     def since(self, at: float) -> Dict[str, Any]:
         """What was done from then until now, for somebody who comes back."""
         now = time.time()
-        turns = [t for t in self.turns() if (t["ended"] or now) > at]
+        turns = [t for t in self.turns(limit=MOST_MISSED) if (t["ended"] or now) > at]
         reviews = [t["verdict"] for t in turns if t["role"] in REVIEWS]
         agents = {name: sum(t["provider"] == name for t in turns) for name in dict.fromkeys(t["provider"] for t in turns)}
+        commits = [c for c in self._read_commits(MOST_MISSED) if c["at"] > at]
         live = self.live()
         return {
             "at": at, "built": sum(t["role"] not in REVIEWS for t in turns), "approved": reviews.count("APPROVED"), "rejected": reviews.count("REJECTED"), "agents": agents,
-            "seconds": sum(max(0.0, (t["ended"] or t["began"]) - max(at, t["began"])) for t in turns), "commits": [c for c in self.commits() if c["at"] > at],
+            "seconds": sum(max(0.0, (t["ended"] or t["began"]) - max(at, t["began"])) for t in turns), "commits": commits, "work": self._work(turns, commits),
             "ended": live.get("ended") if live["phase"] == "idle" and (live.get("ended") or {}).get("at", 0) > at else None,
         }
+
+    @staticmethod
+    def _work(turns: List[Dict[str, Any]], commits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """What was done, the newest first: each turn with what its agent said of it and with its commits, why a review
+        sent something back, and the commits that no turn made."""
+        found, left = [], sorted(commits, key=lambda c: c["at"])
+        turns = sorted(turns, key=lambda t: t["began"])
+        for turn, after in zip(turns, [*(t["began"] for t in turns[1:]), math.inf]):
+            mine: List[Dict[str, Any]] = []
+            if turn["role"] not in REVIEWS and turn["ended"]:
+                # Git counts in whole seconds. Overseer commits once, as soon as the turn is over; what comes later is not of the turn.
+                own = [c for c in left if int(turn["began"]) <= c["at"] < after]
+                during = [c for c in own if c["at"] < int(turn["ended"])]
+                mine = during + [c for c in own[len(during) :][:1] if c["at"] - turn["ended"] < COMMIT_SECONDS]
+                left = [c for c in left if c not in mine]
+            if mine or (turn["first"] and (turn["role"] not in REVIEWS or turn["verdict"] == "REJECTED")):
+                found.append({"at": turn["ended"], "agent": turn["provider"], "rejected": turn["verdict"] == "REJECTED", "said": turn["first"], "commits": [c["subject"] for c in mine]})
+        found += [{"at": c["at"], "agent": "", "rejected": False, "said": "", "commits": [c["subject"]]} for c in left]
+        return sorted(found, key=lambda item: item["at"], reverse=True)
 
     def stuck(self, live: Dict[str, Any], turns: List[Dict[str, Any]], step: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """A sign that this run needs somebody to look at it, or None. Only a sign: the agent may still be fine."""
@@ -447,9 +470,8 @@ class Project:
         with contextlib.suppress(OSError):
             ended = out.stat().st_mtime if answer else None
         verdict = parse_review_verdict(answer) if about["role"] in REVIEWS else ""
-        first = _opening(answer)
         return {
-            "turn": number, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": first if len(first) <= 220 else f"{first[:219].rstrip()}…",
+            "turn": number, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": _opening(answer),
             **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step")},
         }
 
@@ -876,6 +898,9 @@ class Project:
 
 
 _STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
+_REPORT_RE = re.compile(r"^\W*status\b\W*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)\b", re.IGNORECASE | re.MULTILINE)
+_LINK_RE = re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)")
+_BLOCK_RE = re.compile(r"\s*(?:[-*+] |\d+[.)] |[#|>]|\*\*|```)")
 
 
 def _minutes(seconds: float) -> str:
@@ -889,11 +914,20 @@ def _short(path: str) -> str:
 
 
 def _opening(answer: str) -> str:
-    """The first sentence of an answer that tells something. The state that some skills ask for on top does not."""
-    for raw in answer.splitlines():
-        line = _STATUS_RE.sub("", re.sub(r"[*#`>]+|(?<!\w)_+|_+(?!\w)", "", raw).strip()).strip()
-        if len(line) > 12 and " " in line:
-            return line
+    """The first paragraph of an answer that tells something, whole. The state that some skills ask for on top does not
+    tell anything, but the report begins there: what comes before it was said on the way."""
+    report = _REPORT_RE.search(answer)
+    for text in (answer[report.start() :], answer) if report else (answer,):
+        lines = [re.sub(r"[*#`>]+|(?<!\w)_+|_+(?!\w)", "", _LINK_RE.sub(r"\1", raw)).strip() for raw in text.splitlines()]
+        starts = [bool(_BLOCK_RE.match(raw)) for raw in text.splitlines()]
+        for n, line in enumerate(lines):
+            told = _STATUS_RE.sub("", line).strip()
+            if len(told) > 12 and " " in told:
+                # A line that ends in the middle of a sentence goes on in the next one.
+                while n + 1 < len(lines) and lines[n + 1] and not starts[n + 1] and lines[n][-1:] not in ".!?:;…":
+                    n += 1
+                    told = f"{told} {lines[n]}"
+                return told
     return ""
 
 

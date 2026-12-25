@@ -229,7 +229,11 @@ async function comeBack(project) {
   const key = `overseer-seen-${project}`;
   const before = Number(remembered(key));
   remembered(key, String(Math.round(now())));
-  if (before && now() - before > AWAY) away.set(project, await call(query('/api/since', { project, at: String(before) })).catch(() => null));
+  // Until the user closes the card, it comes back with the page, and tells what was done since then too
+  const unread = `overseer-away-${project}`;
+  if (before && now() - before > AWAY && !Number(remembered(unread))) remembered(unread, String(before));
+  const from = Number(remembered(unread));
+  if (from && (!away.has(project) || now() - before > AWAY)) away.set(project, await call(query('/api/since', { project, at: String(from) })).catch(() => null));
 }
 function drawTrouble(error) {
   const lost = error.message === 'missing_token' || error.message === 'forbidden';
@@ -341,12 +345,22 @@ function stuck(o, sign) {
 const stopNow = (o) => { if (confirm('Stop now? Changes made so far stay in the working tree.')) act(() => call('/api/control', { project: o.id, action: 'stop' }), 'Stopping'); };
 function welcomeBack(o, was) {
   const done = [[was.built, 'turn of work', 'turns of work'], [was.commits.length, 'commit'], [was.approved, 'approval'], [was.rejected, 'time sent back', 'times sent back']].filter(([n]) => n);
-  const waiting = waitingFor(o);
-  return h('section', { class: 'card back' }, h('header', {}, h('h2', {}, 'While you were away'), h('button', { class: 'btn bare', 'aria-label': 'Close', 'data-k': 'back-close', onclick: () => { away.delete(o.id); draw(); } }, icon('i-close'))),
+  const asks = o.decisions.filter((d) => !d.answer);
+  // In the words of the agents, and whole. What led to no commit is there too, one step away.
+  const made = was.work.filter((w) => w.commits.length);
+  const others = made.length ? was.work.filter((w) => !w.commits.length) : [];
+  const list = made.length ? made : was.work;
+  const piece = (w) => h('li', {}, h('span', { class: 't num soft small' }, clock(w.at)), h('div', {}, h('p', {}, w.said || w.commits.join(', ')),
+    w.said ? h('p', { class: 'soft small' }, w.commits.length ? `${nameOf(w.agent)} · ${w.commits.join(' · ')}` : w.rejected ? `${nameOf(w.agent)} sent the work back` : `${nameOf(w.agent)}, with nothing to commit`) : ''));
+  const all = `${o.id}/back`;
+  const rest = `${o.id}/back-others`;
+  return h('section', { class: 'card back' }, h('header', {}, h('h2', {}, 'While you were away'), h('button', { class: 'btn bare', 'aria-label': 'Close', 'data-k': 'back-close', onclick: () => { remembered(`overseer-away-${o.id}`, ''); away.delete(o.id); draw(); } }, icon('i-close'))),
     h('p', { class: 'soft small' }, `Since ${clock(was.at)}${was.seconds >= 60 ? `, ${span(was.seconds)} of work by ${listed(Object.keys(was.agents).map(nameOf))}` : ''}.`),
     h('div', { class: 'facts' }, done.map(([n, one, many]) => h('span', {}, plural(n, one, many)))),
-    was.commits.length ? h('ul', { class: 'small' }, was.commits.slice(0, 4).map((c) => h('li', { class: 'clip' }, c.subject)), was.commits.length > 4 ? h('li', { class: 'soft' }, `and ${was.commits.length - 4} more`) : '') : '',
-    was.ended ? h('p', {}, `${plainly(was.ended)[0]}.`) : '', waiting ? h('p', {}, h('b', {}, `${plural(waiting, 'decision waits', 'decisions wait')} for you.`)) : '');
+    was.ended ? h('p', {}, `${plainly(was.ended)[0]}.`) : '',
+    asks.length ? h('div', { class: 'asked' }, h('p', {}, h('b', {}, `${plural(asks.length, 'decision waits', 'decisions wait')} for you:`)), h('ul', { class: 'small' }, asks.map((d) => h('li', {}, d.title)))) : '',
+    list.length ? h('ol', { class: 'did' }, some(list, all, 8).map(piece)) : '', more(list, all, 8),
+    others.length ? h('details', { class: 'others', open: opened.has(rest), ontoggle: (e) => { if (e.target.open) opened.add(rest); else opened.delete(rest); } }, h('summary', { class: 'small', 'data-k': 'back-others' }, `${plural(others.length, 'other turn', 'other turns')} on the way there`), h('ol', { class: 'did' }, others.map(piece))) : '');
 }
 // Why this agent has the turn, from what the router said
 const WHY = [
@@ -364,7 +378,7 @@ function drawOverview(o) {
   const live = o.live;
   const was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
-  paint(parts.away, [worth ? was : null, waitingFor(o), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
+  paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), o.decisions.filter((d) => !d.answer).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
   paint(parts.top, [o.name, o.branch, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
     h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'clip', title: live.goal || '' }, o.branch ? [icon('i-branch'), ` ${o.branch}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : '')),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { const goal = view.querySelector('[data-k="goal"]'); goal.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
@@ -677,7 +691,7 @@ addEventListener('resize', () => { if (data.overview && !route.agent && parts.st
 
 // --- What an agent does, in words
 function story(told, since) {
-  return h('div', { class: 'story' }, h('p', { class: 'lead' }, told.headline), told.sentences.map((s) => h('p', {}, s)), told.said ? h('p', { class: 'quote' }, inline(told.said.length > 420 ? `${told.said.slice(0, 420)}…` : told.said)) : '',
+  return h('div', { class: 'story' }, h('p', { class: 'lead' }, told.headline), told.sentences.map((s) => h('p', {}, s)), told.said ? h('p', { class: 'quote' }, inline(told.said.length > 420 && !told.whole ? `${told.said.slice(0, 420)}…` : told.said)) : '',
     told.now ? h('div', { class: 'doing' }, icon(`i-${told.now.kind}`), h('span', { class: 'clip' }, told.now.label, told.now.command ? h('code', { class: 'clip' }, told.now.command.split('\n')[0]) : ''), timer(told.now.at || since)) : '');
 }
 function stepRow(e, key = '') {
@@ -716,7 +730,7 @@ function drawAgent(o) {
         h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];
     }
     return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
-      turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
+      turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said, whole: Boolean(!live && turn.first) }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
       turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '10px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '10px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
       agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
   });
@@ -751,7 +765,7 @@ function drawSay(o, agent) {
     return [box, h('div', { class: 'row' }, role, h('span', { class: 'small soft' }, help),
       working ? h('button', { class: 'btn', disabled: deaf, onclick: () => send('now'), 'data-k': 'now' }, icon('i-bolt'), 'Interrupt now') : '',
       h('button', { class: 'btn main', disabled: deaf || agent.state === 'away' || (!o.running && agent.state === 'resting'), title: 'Cmd or Ctrl + Enter', onclick: () => send('next'), 'data-k': 'send' }, icon('i-send'), o.running ? 'Queue for next step' : 'Send')),
-    queue.length ? h('div', { class: 'facts', vars: { 'margin-top': '12px' } }, queue.map((q) => h('span', { title: q.text }, `Queued: ${q.text.slice(0, 90)}`))) : ''];
+    queue.length ? h('ul', { class: 'queued' }, queue.map((q) => h('li', {}, h('p', { class: 'soft small' }, `Queued for the next step${ROLES[q.role] ? `, as ${ROLES[q.role].toLowerCase()}` : ''}`), h('p', {}, q.text)))) : ''];
   });
 }
 function drawTab(o, agent, d) {
@@ -775,7 +789,7 @@ function drawTab(o, agent, d) {
     const latest = [...d.chapters].reverse();
     paint(body, [at, d.chapters, d.story.files, d.story.counts, opened.has('chapters')], () => h('div', { class: 'split', vars: { 'margin-top': '0' } },
       h('section', { class: 'card' }, latest.length ? some(latest, 'chapters', 10).map((c) => h('div', { class: 'chapter' }, h('p', {}, inline(c.said || 'Getting started')), h('div', { class: 'steps' }, c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`))))) : h('p', { class: 'empty' }, 'Nothing yet.'), more(latest, 'chapters', 10)),
-      h('div', { class: 'stack' }, h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => d.story.counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${d.story.counts[k]}×`)), d.story.counts.failed ? h('span', { class: 'bad' }, `${d.story.counts.failed} failed`) : '')),
+      h('div', { class: 'stack' }, !Object.values(d.story.counts).some(Boolean) ? '' : h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => d.story.counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${d.story.counts[k]}×`)), d.story.counts.failed ? h('span', { class: 'bad' }, `${d.story.counts.failed} failed`) : '')),
         d.story.files.length ? h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'Files it edited')), h('ul', { class: 'files small' }, d.story.files.map((f) => h('li', { class: 'mono' }, f.replace(`${o.path}/`, ''))))) : '')));
   } else if (route.tab === 'commands') {
     const steps = d.chapters.flatMap((c) => c.steps).reverse();
@@ -1001,7 +1015,7 @@ function diff(patch) {
 }
 
 // --- Alerts on this device, also while the page is closed
-const alerts = { on: false, offer: false, able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
+const alerts = { on: false, offer: false, busy: false, trouble: '', able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
 const packed = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unpacked = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function subscription() { return (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription(); }
@@ -1011,25 +1025,61 @@ async function lookAtAlerts() {
   const sub = Notification.permission === 'granted' ? await subscription() : null;
   if (sub) await tellPanel('on', sub); // the panel may have lost its list
   alerts.on = Boolean(sub);
-  alerts.offer = !sub && Notification.permission === 'default' && !remembered('overseer-no-alerts');
+  alerts.offer = !sub && Notification.permission !== 'denied' && !remembered('overseer-no-alerts');
+  // The page was closed before the browser was done
+  if (!sub && Notification.permission === 'granted' && remembered('overseer-alerts-asked')) beginAlerts(true);
 }
-async function turnOn() {
+const PATIENCE = 150;
+async function turnOn(again) {
   if (await Notification.requestPermission() !== 'granted') throw new Error('Alerts are blocked for this page. Allow them in the settings of the browser.');
+  remembered('overseer-alerts-asked', '1');
+  remembered('overseer-no-alerts', '');
+  await Promise.race([subscribe(again), new Promise((_, reject) => { setTimeout(() => reject(new Error('The browser did not answer. Check that this device is online and try again. In Brave, turn on “Use Google services for push messaging” in its privacy settings first.')), PATIENCE * 1000); })]);
+  remembered('overseer-alerts-asked', '');
+}
+async function beginAlerts(quiet) {
+  if (alerts.busy) return;
+  Object.assign(alerts, { busy: true, trouble: '' });
+  const again = () => { if (sheet.open && sheet.querySelector('[data-k="alerts-sheet"]')) showAlerts(); };
+  again();
+  try {
+    await turnOn(quiet);
+    toast('Alerts are on. The first one is on its way.');
+  } catch (error) {
+    alerts.trouble = error.message === 'gone' ? 'The panel is closed. Run `overseer panel` on your computer and try again.' : error.message;
+    if (!sheet.open && !quiet) toast(alerts.trouble, true);
+  }
+  alerts.busy = false;
+  again();
+  draw();
+}
+async function subscribe(again) {
   const { key } = await call('/api/alerts');
   const { pushManager } = await navigator.serviceWorker.ready;
   const options = { userVisibleOnly: true, applicationServerKey: unpacked(key) };
-  const sub = await pushManager.subscribe(options).catch(async (error) => {
+  // The browser may still be at what the closed page asked for, and a second request at the same time leaves a dead one
+  for (let n = 0; again && n < 30 && !(await pushManager.getSubscription()); n += 1) await new Promise((r) => { setTimeout(r, 1000); });
+  let sub = await pushManager.subscribe(options).catch(async (error) => {
     const old = await pushManager.getSubscription(); // made with the key of another panel
     if (!old) throw new Error(`This browser could not turn alerts on: ${error.message}`);
     await old.unsubscribe();
     return pushManager.subscribe(options);
   });
   await tellPanel('on', sub);
+  try {
+    await tellPanel('test', sub);
+  } catch { // the push service does not know it: once more, from the beginning
+    await sub.unsubscribe();
+    sub = await pushManager.subscribe(options);
+    await tellPanel('on', sub);
+    await tellPanel('test', sub);
+  }
   Object.assign(alerts, { on: true, offer: false });
 }
 async function turnOff() {
   const sub = await subscription();
   if (sub) { await tellPanel('off', sub); await sub.unsubscribe(); }
+  remembered('overseer-no-alerts', '1');
   alerts.on = false;
 }
 const PRIVACY = 'To wake this device, an empty message goes through the maker of the browser, such as Google. No project name and no text is in it: the device gets those from your computer.';
@@ -1040,11 +1090,12 @@ function alertsOffer() {
 function showAlerts() {
   const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
   const blocked = alerts.able && Notification.permission === 'denied';
-  openSheet('Alerts on this device', h('div', { class: 'stack' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
+  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
     !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
       : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
         : alerts.on ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => change(async () => tellPanel('test', await subscription()), 'Sent. It shows up in a few seconds.') }, icon('i-bell'), 'Send a test'), h('button', { class: 'btn bare', onclick: () => change(turnOff, 'Alerts are off on this device') }, 'Turn off'))
-          : h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', onclick: () => change(turnOn, 'Alerts are on') }, icon('i-bell'), 'Turn on'))));
+          : [alerts.trouble ? h('p', { class: 'note', role: 'alert' }, alerts.trouble) : '', alerts.busy ? h('p', { class: 'note', role: 'status' }, 'Turning on. The first time, the browser may take up to a minute to answer. You can close this window: it goes on.') : '',
+            h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', disabled: alerts.busy, onclick: () => beginAlerts(false) }, icon('i-bell'), alerts.busy ? 'Turning on' : alerts.trouble ? 'Try again' : 'Turn on'))]));
 }
 const sheet = document.getElementById('sheet');
 function openSheet(title, content) {

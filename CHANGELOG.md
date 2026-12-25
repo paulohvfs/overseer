@@ -2,6 +2,19 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+### Changed
+
+- "While you were away" tells everything that was done, in the agents' own words and with nothing cut: every commit, why a review sent something back, and the decisions that wait. It stays until you close it, also when the page reloads.
+- Turning alerts on sends the first one, so that you see that they work.
+
+### Fixed
+
+- Alerts could seem to do nothing. The browser may take a minute to answer the first time, and the page did not say so: closing it left them off. It now shows that it is working on it, goes on when you come back, and says what went wrong.
+- The panel forgot a device that turned alerts on when the push service did not know it yet, a few seconds after.
+- A message that waits for the next step is shown whole.
+
 ## [0.11.0] - 2026-12-25
 
 The panel says whose account each agent uses.
