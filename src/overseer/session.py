@@ -188,6 +188,13 @@ _HOW_TO_ASK = (
     "- A choice that only the user can make goes into `{file}`, a JSON list, in the form of the entries there or as `{{\"id\", \"title\", \"context\", \"options\": [{{\"id\", \"text\"}}], \"recommended\"}}`; then go on with what does not depend on it. "
     "When it is about pictures or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view."
 )
+_NONSTOP = (
+    "- This run is nonstop and the user may be away: an open decision does not end it. Leave it open, do not decide it yourself, and take other work of the goal or the plan that builds neither on the answer nor on what waits for it. "
+    "An order that is only a preference gives way: while what comes first waits for the user, go on with what comes later. What the user ruled out stays out.",
+    "- When this step did some work, end it with `CONTINUE`, also if the user has a decision to make: its changes are committed then, and the next step looks for what can go on. "
+    "`PAUSE_FOR_USER` is for when you looked through all that is left and everything needs the user: say what you looked at, and why each part has to wait.",
+)
+_WAITS_ALREADY = "- The step before this one stopped for the user: \"{reason}\". That waits already, so do not check or report it again: find other work."
 
 
 def read_state_excerpt(repo_root: pathlib.Path, state_file: str) -> str:
@@ -222,13 +229,16 @@ def build_prompt(
     auto_commit: bool = False,
     auto_push: bool = False,
     decisions_file: str = "",
+    nonstop: bool = False,
+    waits_for: str = "",
 ) -> str:
     """Builds a unified prompt preserving continuity across Claude, Codex, and Antigravity.
 
     `switched_from` is only for a provider that stopped in the middle of this turn. `fix_turn` is a turn
     of the autonomous loop that repairs what a gate refused. `read_only` is for the roles that may not
     write (review, explore). `auto_commit` and `auto_push` say what happens after a turn of the loop;
-    after a direct prompt nothing is committed.
+    after a direct prompt nothing is committed. `nonstop` is a loop that goes on without the user, and
+    `waits_for` is what its last round stopped for.
     """
     direct_chat = autonomous_step is None and not fix_turn
     if read_only:
@@ -284,6 +294,8 @@ def build_prompt(
                 f"## Autonomous loop mode (step {autonomous_step})",
                 f"- Complete one concrete unit of work{'' if read_only else writing}.",
                 *([_HOW_TO_ASK.format(file=decisions_file)] if decisions_file and not read_only else []),
+                *(_NONSTOP if nonstop and not read_only else ()),
+                *([_WAITS_ALREADY.format(reason=waits_for)] if nonstop and waits_for and not read_only else []),
                 "- End your response with exactly one control line:",
                 "  - `OVERSEER_NEXT: CONTINUE` (more steps remain)",
                 "  - `OVERSEER_NEXT: DONE` (goal completed)",

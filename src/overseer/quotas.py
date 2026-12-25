@@ -208,15 +208,21 @@ def read_claude_quota(
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
 ) -> ProviderQuota:
     """From usage.json, which a status line of the user may write, or from what the CLI said in its last turn here: the
-    newer one counts, and the other fills in a window that it does not have."""
+    newer one counts, and the other fills in a window that it does not have. A status line that is drawn again may repeat
+    what it was given long ago, so it does not lower what the CLI said of the same window."""
     ts = time.time() if now is None else now
     try:
         written = json.loads((config_dir / "usage.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         written = None
-    readings = [written if isinstance(written, dict) else {}, told_usage(str(config_dir))]
+    told = told_usage(str(config_dir))
+    readings = [written if isinstance(written, dict) else {}, told]
     readings.sort(key=lambda reading: finite_number(reading.get("updated_at")) or 0.0)
     data = {name: value for reading in readings for name, value in reading.items() if value is not None}
+    for name in ("five_hour", "seven_day"):
+        shown, said = _claude_window(data.get(name), ts), _claude_window(told.get(name), ts)
+        if shown and said and abs(shown.resets_at - said.resets_at) < 60 and shown.used_pct < said.used_pct:
+            data[name] = told[name]
     updated_at = finite_number(data.get("updated_at"))
     return _classify(
         "claude",

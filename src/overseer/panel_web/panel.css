@@ -115,7 +115,7 @@ a.btn { text-decoration: none; color: inherit; } .btn { display: inline-flex; al
 .bar { position: relative; height: 12px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 13%, transparent); overflow: hidden; }
 .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--own); transition: width .6s; } .bar i.high { background: var(--warn); } .bar i.full { background: var(--bad); }
 .bar u { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .6; }
-.gauge b { text-align: right; } .gauge .when { grid-column: 2 / -1; color: var(--soft); font-size: .8rem; margin-top: -2px; }
+.gauge b { text-align: right; } .gauge .when { grid-column: 2 / -1; color: var(--soft); font-size: .8rem; margin-top: -2px; } .when span { display: block; } .when .out { color: var(--warn); }
 
 /* The mascots */
 .mascot { display: block; transition: transform .25s; } .mascot svg, .face svg { overflow: visible; display: block; width: 100%; } .face svg { width: 62px; }

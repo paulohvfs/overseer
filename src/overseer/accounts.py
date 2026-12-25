@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from .config import OverseerConfig
 from .live import read_json, user_state_dir
+from .pace import note
 from .state import atomic_write_json, finite_number, private_dir
 
 ACCOUNTS_NAME = "accounts.json"
@@ -124,3 +125,4 @@ def keep_usage(account: str, windows: Mapping[str, Any], *, now: Optional[float]
             private_dir(path.parent.parent)
             private_dir(path.parent)
             atomic_write_json(path, {**told_usage(account), **told, "updated_at": time.time() if now is None else now})
+        note(account, {name: (told[key]["used_percentage"], told[key]["resets_at"]) for name, key in (("five_hour", "five_hour"), ("weekly", "seven_day")) if key in told}, now=now)

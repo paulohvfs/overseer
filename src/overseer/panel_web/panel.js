@@ -468,7 +468,7 @@ function starter(o) {
     every.hidden = !goal.value.trim();
     if (again) again.hidden = Boolean(goal.value.trim());
     steps.hidden = always();
-    about.textContent = `${always() ? 'Runs until nothing is left to do or you stop it. Out of quota, it waits and picks up again on its own.' : 'Ends when the work is done, when it needs you, or when quota runs out.'} ${does}`;
+    about.textContent = `${always() ? 'Runs until nothing is left to do or you stop it. Decisions for you pile up while it works on what does not need them. Out of quota, it waits and picks up again on its own.' : 'Ends when the work is done, when it needs you, or when quota runs out.'} ${does}`;
   };
   show();
   const start = () => act(() => call('/api/start', { project: o.id, goal: goal.value, steps: !always() && steps.value ? Number(steps.value) : null, always: always(), keep: kept() }), 'Started');
@@ -614,8 +614,16 @@ function gauges(quota, limits) {
     const used = Math.min(100, Math.max(0, w.used));
     return h('div', { class: 'gauge', title: `${title}: ${w.used.toFixed(0)}% used. At ${limit}%, the mark on the bar, it gets no more work.${i === 1 && quota.eligible ? ` It can use ${quota.headroom_pct_per_h.toFixed(2)}% per hour until the reset. The agent with the most room goes first.` : ''}` }, h('span', { class: 'soft' }, w.label === 'wk' ? 'Week' : w.label === '5h' ? '5 hours' : w.label),
       h('span', { class: 'bar' }, h('i', { class: used >= limit ? 'full' : used >= limit - 10 ? 'high' : '', vars: { width: `${used}%` } }), h('u', { vars: { left: `${limit}%` } })), h('b', { class: 'num' }, `${w.used.toFixed(0)}% used`),
-      h('span', { class: 'when' }, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`, quota.stale && i === 0 ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, ' · may be out of date') : ''));
+      h('span', { class: 'when' }, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`, quota.stale && i === 0 ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '', forecast(w, limit)));
   });
+}
+// When the agent stops for quota if it goes on as lately. A minute more or less would be a promise that nobody can keep.
+function forecast(w, limit) {
+  if (!w.pace) return '';
+  const { per_hour: speed, limit_at: at } = w.pace;
+  const step = at - now() < 12 * 3600 ? 300 : 3600;
+  const title = `Lately it used ${speed.toFixed(speed < 1 ? 2 : 1)}% per hour, and this changes with the work. At ${limit}% it gets no more.`;
+  return at ? h('span', { class: 'out', title }, `At this pace, ${limit}% at ~${clock(Math.round(at / step) * step)}`) : h('span', { title }, 'Lasts at this pace');
 }
 function aim(stage, index) {
   const beam = stage.querySelector('.beam');

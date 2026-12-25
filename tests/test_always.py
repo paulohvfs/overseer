@@ -137,6 +137,43 @@ class TestAlways(unittest.TestCase):
             self.assertEqual(len(h.calls), 3)
             self.assertIn("use sqlite", h.prompts[2][2])
 
+    def prompts(self, provide: Callable[[int, str], str], *, always: bool = True, before: Callable[[Harness, int], None] = lambda _h, _n: None) -> List[str]:
+        """What each turn was told, until the loop rests or ends. `provide` gives the answer to the turn of that number."""
+        told: List[str] = []
+
+        def turn(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            told.append(prompt)
+            before(h, len(told))
+            return reply(provider, role, out, provide(len(told), prompt))
+
+        h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), turn)
+        self.last = h
+        with self.running(h, always=always) as thread:
+            self.assertTrue(wait_for(lambda: self.told(h, "phase") == "waiting" or not thread.is_alive()), h.notices())
+        return told
+
+    def test_an_open_decision_is_no_reason_to_stop(self) -> None:
+        nonstop, stopped = "This run is nonstop", 'stopped for the user: "which database?"'
+        told = self.prompts(lambda _n, _p: "OVERSEER_NEXT: PAUSE_FOR_USER: which database?\n")
+        self.assertEqual([(nonstop in prompt, stopped in prompt) for prompt in told], [(True, False), (True, True)])
+        told = self.prompts(lambda _n, _p: "OVERSEER_NEXT: PAUSE_FOR_USER: which database?\n", always=False)
+        self.assertEqual([nonstop in prompt for prompt in told], [False])
+
+    def test_only_the_first_step_is_told_why_the_last_round_stopped(self) -> None:
+        answers = ["PAUSE_FOR_USER: which database?", "CONTINUE", "PAUSE_FOR_USER: which color?"]
+        told = self.prompts(lambda n, _p: f"OVERSEER_NEXT: {answers[min(n, 3) - 1]}\n")
+        self.assertEqual(["stopped for the user" in prompt for prompt in told], [False, True, False])
+
+    def test_an_answer_during_the_round_is_not_left_for_after_the_rest(self) -> None:
+        def answer(h: Harness, turn: int) -> None:
+            if turn == 1:
+                h.ov.decisions.items_path.write_text(json.dumps([{"id": "db", "title": "Which?", "options": [{"id": "a", "text": "A"}]}]), encoding="utf-8")
+            if turn == 2:
+                h.ov.decisions.answer("db", "a")
+
+        told = self.prompts(lambda _n, _p: "OVERSEER_NEXT: PAUSE_FOR_USER: which database?\n", before=answer)
+        self.assertEqual(["stopped for the user" in prompt for prompt in told], [False, True, False, True])
+
     def test_an_answer_ends_the_rest(self) -> None:
         h = Harness(self.root, asks_the_user)
         with mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.02), self.running(h):

@@ -35,7 +35,8 @@ from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, r
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
 from .orchestrator import Overseer, parse_review_verdict
-from .quotas import ProviderQuota, window_tag
+from .pace import pace
+from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .router import select_provider
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
@@ -582,10 +583,11 @@ class Project:
         agents = []
         turns = self.turns()
         for name, quota in quotas.items():
+            account = account_of(name, config, usage["env"].get(name, {}))
             last = next((t for t in turns if t["provider"] == name), None)
             state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
-            agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now), "last": last,
-                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account_of(name, config, usage["env"].get(name, {})))})
+            agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, account), "last": last,
+                           "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account)})
         step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
         changes = self._changes.get() or {"paths": {}, "branch": ""}
@@ -611,12 +613,15 @@ class Project:
         }
 
     @staticmethod
-    def _quota(quota: ProviderQuota, now: float) -> Dict[str, Any]:
+    def _quota(quota: ProviderQuota, now: float, account: str) -> Dict[str, Any]:
         told = quota.to_dict(now)
-        for name, label in (("five_hour", "5h"), ("weekly", "wk")):
+        for name, label, minutes, limit in (("five_hour", "5h", FIVE_HOUR_MINUTES, quota.five_hour_limit_pct), ("weekly", "wk", WEEKLY_MINUTES, quota.weekly_limit_pct)):
             window = getattr(quota, name)
             if window is not None:
-                told[name] = {"used": window.used_pct, "resets_at": window.resets_at, "label": window_tag(window, label)}
+                told[name] = {"used": window.used_pct, "resets_at": window.resets_at, "label": window_tag(window, label), "pace": None}
+                found = None if quota.stale else pace(account, name, window.used_pct, window.resets_at, (window.window_minutes or minutes) * 60.0, limit, now=now)
+                if found:
+                    told[name]["pace"] = {"per_hour": found.per_hour, "limit_at": found.limit_at}
         told["back_at"] = None if quota.eligible else quota.back_at(now)
         return told
 

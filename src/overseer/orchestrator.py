@@ -23,7 +23,7 @@ import time
 import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, TextIO, Tuple
 
-from . import __version__
+from . import __version__, pace
 from .accounts import account_of, end_plan, ended_plans, keep_usage, renew_plan
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server
@@ -359,6 +359,7 @@ class Overseer:
         self._pause_requested = False
         self._stop_requested = False
         self._always: Optional[bool] = None  # whether the loop goes on after a round; None outside a loop
+        self._waits_for = ""  # what the last round of a loop that goes on stopped for
         self._waiting = False  # between two rounds
         self._try_now = False
         self._wake = threading.Event()  # something changed for a loop that waits
@@ -1740,6 +1741,10 @@ class Overseer:
                 quotas[name].reason = f"login failed, log in again with its own CLI (tried again after a minute, or at once with /switch {name})"
         for name, plan in ended.items():
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
+        for name, quota in quotas.items():
+            windows = {key: (w.used_pct, w.resets_at) for key, w in (("five_hour", quota.five_hour), ("weekly", quota.weekly)) if w is not None}
+            if windows and not quota.stale:
+                pace.note(account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir), windows, now=now)
         return quotas
 
     def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
@@ -2412,6 +2417,8 @@ class Overseer:
                         auto_commit=self.config.auto_commit,
                         auto_push=self.config.auto_push,
                         decisions_file=os.path.relpath(self.decisions.items_path, self.repo_root.resolve()),
+                        nonstop=bool(self._always),
+                        waits_for=self._waits_for if autonomous_step == 1 else "",
                     )
                 self.session.ensure_turns_dir()
                 prompt_path = self.session.turns_dir / f"turn-{turn_num}-{prov}-prompt.md"
@@ -2871,6 +2878,7 @@ class Overseer:
                 finally:
                     self._user_paths = None
                     self._always = None
+                    self._waits_for = ""
         except LockHeldError as exc:
             self.loop_failed = True
             self._emit(format_notice(str(exc), kind="warn", color=supports_color(self.out)))
@@ -2889,7 +2897,7 @@ class Overseer:
         color = supports_color(self.out)
         fruitless = 0
         for number in itertools.count(1):
-            before = self.head_sha()
+            before, answers = self.head_sha(), len(self.decisions.open_and_answered()[1])
             self.loop_failed = False
             outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review, first=number == 1)
             self._user_paths = None
@@ -2901,7 +2909,9 @@ class Overseer:
             if went_well and last and last.control_signal != "CONTINUE" and not advanced and not self.queued_prompt_count():
                 self._emit(format_notice("this round found nothing left to do: the loop ends here.", kind="ok", color=color))
                 break
-            fruitless = 0 if advanced else fruitless + 1
+            # An answer that came during the round is something to go on with, as a commit is.
+            fruitless = 0 if advanced or len(self.decisions.open_and_answered()[1]) != answers else fruitless + 1
+            self._waits_for = plain_line(last.pause_reason)[:300] if last and last.control_signal == "PAUSE_FOR_USER" else ""
             on_time = True
             if not self._somebody_can_build():
                 fruitless = 0
@@ -2911,6 +2921,8 @@ class Overseer:
                 on_time = self._wait_for_next_round(FRUITLESS_REST_SECONDS, "two rounds in a row brought no commit", for_prompts=True)
             if not on_time or not self._goes_on():
                 break
+            if len(self.decisions.open_and_answered()[1]) != answers:
+                self._waits_for = ""  # it may have waited for just that
             self._emit(format_notice("the loop goes on: another round.", kind="info", color=color))
             self.live.tell(phase="between", step=None, max_steps=None)
             max_steps, draw_header = None, False

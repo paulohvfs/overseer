@@ -250,8 +250,10 @@ class TestUsage(EventsCase):
         usage.write_text(json.dumps({**old, "five_hour": None, "updated_at": NOW - 5000}), encoding="utf-8")
         self.assertEqual(self.after({"unifiedWindows": {"five_hour": self.window(0.22), "seven_day": self.window(0.07)}}), [22.0, 7.0, False])
         self.assertEqual(self.after({"unifiedWindows": {"five_hour": self.window(0.5)}}), [50.0, 7.0, False])
-        usage.write_text(json.dumps({**old, "updated_at": NOW + 60}), encoding="utf-8")
-        self.assertEqual(self.after({}), [30.0, 30.0, False])
+        for used, read in ((60.0, 60.0), (30.0, 50.0)):  # a newer file counts, but one window of time is not used less later
+            newer = {**old, "five_hour": {"used_percentage": used, "resets_at": NOW + 3600}, "updated_at": NOW + 60}
+            usage.write_text(json.dumps(newer), encoding="utf-8")
+            self.assertEqual(self.after({}), [read, 30.0, False])
 
     def test_what_is_no_reading_changes_nothing(self) -> None:
         for windows in (None, 5, {}, {"unifiedWindows": 3}, {"unifiedWindows": {}}, {"unifiedWindows": {"five_hour": self.window("much"), "seven_day": 9}}):

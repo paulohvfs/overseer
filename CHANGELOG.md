@@ -2,6 +2,21 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+### Added
+
+- The panel says when an agent reaches its 5h or weekly limit if it goes on as lately, or that the quota lasts until the reset.
+
+### Changed
+
+- With "Run nonstop" (`overseer continue --always`) a decision that waits for you no longer stops the work. Agents leave it open and take other work that does not depend on it, also when the plan puts that work later. The loop rests only when everything left needs you.
+
+### Fixed
+
+- An answer that you give while an agent works is used at once, and not after the 30 minutes of rest.
+- Claude's quota no longer goes down when a status line shows an old number again after a turn.
+
 ## [0.8.0] - 2026-12-25
 
 The panel tells you when it needs you, shows what a decision is about, and starts from the guide of the project.
