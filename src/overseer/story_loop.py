@@ -543,6 +543,9 @@ class StoryLoop:
             return "passed", seen, None
         failed = next((c for c in seen.checks if c.state == "failed"), None)
         if failed:
+            why = github.not_started(failed)
+            if why:
+                return "aside", f"GitHub did not run CI ({failed.name}): {why}", None
             return "failed", seen, failed
         stopped = next((c for c in seen.checks if c.state == "stopped"), None)
         if stopped:

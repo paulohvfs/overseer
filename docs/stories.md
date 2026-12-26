@@ -52,7 +52,7 @@ You choose it at the start, and it is remembered for the project.
 
 - CI passes: the pull request is merged by you or by Overseer, whichever you chose. After that the local branch goes away, and the next story begins from what was merged.
 - CI fails: the end of its log goes to an agent, which fixes the cause. The fix is checked and reviewed again. After 3 fixes the story waits for you.
-- CI was stopped, or takes more than 2 hours: the story waits for you.
+- CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
 - The repository has no CI for pull requests: the checks and the review on your computer are what counts. If it has workflows for them and none starts, Overseer does not merge.
 
 Overseer merges only the commit that was approved here and passed there, with the rules of your repository: it does not get around a protected branch. If GitHub asks for something else, such as the approval of a person, the pull request waits for you.

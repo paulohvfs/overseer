@@ -24,6 +24,7 @@ LOG_CHARS = 12_000
 _REMOTE_RE = re.compile(r"^(?:[a-z+]+://(?:[^@/]*@)?|(?:[^@/:]+@)?)(?P<host>[^/:]+)(?::\d+)?[/:](?P<path>[^?#]+?)(?:\.git)?/?$")
 _ACCOUNT_RE = re.compile(r"Logged in to \S+ (?:account|as) (\S+)")
 _RUN_RE = re.compile(r"/actions/runs/(\d+)")
+_JOB_RE = re.compile(r"/actions/runs/\d+/job/(\d+)")
 _FAILED = ("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE")
 _STOPPED = ("CANCELLED", "ACTION_REQUIRED", "STALE")  # by somebody, or until somebody lets it go on
 _LINK_RE = re.compile(r"https?://\S+")
@@ -206,6 +207,23 @@ class GitHub:
         # Each line begins with the job, the step and the time.
         lines = [re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?", "", line.split("\t", 2)[-1]) for line in strip_control(out).splitlines()]
         return "\n".join(lines[-LOG_LINES:])[-LOG_CHARS:]
+
+    def not_started(self, check: Check) -> str:
+        """Why GitHub failed a check without running anything of it, or "" when it did run. An account without minutes
+        gets this, and nothing in the repository can fix it."""
+        job = _JOB_RE.search(check.url)
+        if not job:
+            return ""
+        there = ("api", "--hostname", self.place.host)
+        with contextlib.suppress(ForgeError):
+            data = self._json(*there, f"repos/{self.place.path}/actions/jobs/{job[1]}", what="No job")
+            if isinstance(data, dict) and data.get("steps") == []:
+                notes: Any = None
+                with contextlib.suppress(ForgeError):
+                    notes = self._json(*there, f"repos/{self.place.path}/check-runs/{job[1]}/annotations", what="No annotations")
+                said = [note["message"] for note in notes if isinstance(note, dict) and isinstance(note.get("message"), str)] if isinstance(notes, list) else []
+                return _reason("\n".join(said))
+        return ""
 
     def merge(self, number: int, sha: str) -> None:
         """Merges exactly that commit: nothing that was pushed since goes along."""

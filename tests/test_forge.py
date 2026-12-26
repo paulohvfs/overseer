@@ -139,6 +139,20 @@ class TestGitHub(unittest.TestCase):
         self.answers["run view"] = (1, "", "gone")
         self.assertEqual(there.log_of(Check("tests", "failed", "https://github.com/ada/bay/actions/runs/55")), "")
 
+    def test_a_check_that_never_ran(self) -> None:
+        there = self.github()
+        check = Check("tests", "failed", "https://github.com/ada/bay/actions/runs/55/job/9")
+        answers = {"repos/ada/bay/actions/jobs/9": {"steps": []}, "repos/ada/bay/check-runs/9/annotations": [{"message": "The job was not started because the spending limit is reached.\nMore"}]}
+        self.answers["api"] = lambda _env: answers[self.asked[-1][0][-1]]
+        self.assertEqual(there.not_started(check), "The job was not started because the spending limit is reached.")
+        answers["repos/ada/bay/check-runs/9/annotations"] = []
+        self.assertEqual(there.not_started(check), "it did not say why")
+        answers["repos/ada/bay/actions/jobs/9"] = {"steps": [{"name": "Set up job"}]}
+        self.assertEqual(there.not_started(check), "")
+        self.answers["api"] = (1, "", "gone")
+        self.assertEqual(there.not_started(check), "")
+        self.assertEqual(there.not_started(Check("other", "failed", "https://ci.example.com/1")), "")
+
     def test_a_server_of_a_company(self) -> None:
         there = self.github("git.example.com")
         self.answers["pr view"] = {"state": "OPEN"}

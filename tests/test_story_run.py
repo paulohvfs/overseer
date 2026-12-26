@@ -50,6 +50,7 @@ class FakeGitHub:
         self.pulls: Dict[int, Dict[str, object]] = {}
         self.checks: Callable[[int, str], object] = lambda _n, _sha: PASSED
         self.refuses = ""
+        self.out_of_minutes = ""
         self.dropped: List[str] = []
 
     def connect(self) -> "FakeGitHub":
@@ -64,6 +65,9 @@ class FakeGitHub:
         pull = self.pulls[number]
         head = git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}", check=False)
         return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head))  # type: ignore[arg-type]
+
+    def not_started(self, _check: Check) -> str:
+        return self.out_of_minutes
 
     def log_of(self, check: Check) -> str:
         return "AssertionError: the lamp is off" if check.url else ""
@@ -356,6 +360,17 @@ class TestPullRequests(StoryCase):
         self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
         self.assertIn("AssertionError: the lamp is off", self.h.prompts[3][2])
         self.assertEqual(len(self.github.pulls), 1)
+
+    def test_a_check_that_github_did_not_run_goes_to_no_agent(self) -> None:
+        self.go()
+        self.book.approve()
+        self.github.checks = lambda _n, _sha: FAILED
+        self.github.out_of_minutes = "The spending limit is reached"
+        self.go()
+        story = self.book.read()["stories"][0]
+        self.assertEqual((story["status"], story["why"]), ("waiting", "GitHub did not run CI (tests): The spending limit is reached"))
+        self.assertEqual([role for _p, role in self.h.calls].count("implement"), 1)
+        self.assertEqual(self.branches(), ["main", "overseer/light-the-pier"])
 
     def test_a_check_that_keeps_failing_sets_the_story_aside_on_its_branch(self) -> None:
         self.plans = [a_plan("Light the pier", "Ring the bell")]
