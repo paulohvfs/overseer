@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from .live import read_json, user_state_dir
 from .state import atomic_write_json, finite_number, private_dir
@@ -33,6 +33,8 @@ from .state import atomic_write_json, finite_number, private_dir
 ALERTS_NAME = "alerts.json"
 KEY_NAME = "alerts-key.pem"
 LOOK_SECONDS = 5.0
+# Somebody who touched the panel within this time is still there, and needs no alert.
+AWAY_SECONDS = 60.0
 # A push service holds it this long for a phone that is off. What is older than a morning helps nobody.
 TTL_SECONDS = 4 * 3600
 SEND_TIMEOUT_SECONDS = 15
@@ -46,6 +48,20 @@ _SERVICE_ENDINGS = (".push.services.mozilla.com", ".push.apple.com", ".notify.wi
 _NAME_RE = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*")
 # Whom a service may write to about the sender. It asks for one, and gets no address of the user.
 _CONTACT = "https://overseer.example"
+
+
+class Item(NamedTuple):
+    """One thing to tell. `key` is of a question, and empty for something that happened."""
+
+    project: str
+    title: str
+    text: str
+    at: float
+    key: str = ""
+
+
+# For a phone that wakes up when all is settled. The browser wants each message to show something.
+NOTHING = {"title": "Nothing needs you now", "text": "What Overseer asked has its answer already.", "project": "", "quiet": True}
 
 
 class CannotAlert(Exception):
@@ -126,7 +142,11 @@ class Alerts:
         self._post = post
         self._lock = threading.Lock()
         self._said: Dict[str, Any] = {}  # the last thing to tell
+        self._items: List[Item] = []  # what that is made of, when it came from the projects
         self._asked: Dict[str, float] = {}  # by the digest of the secret of a device, when it last asked
+        self._took: Dict[str, float] = {}  # and how long the alert that woke it was on its way
+        self.open: Set[Tuple[str, str]] = set()  # the questions without an answer, as project and key
+        self.here = 0.0  # when somebody last did something at a page of the panel
 
     # --- The key that a push service knows this panel by
 
@@ -206,12 +226,27 @@ class Alerts:
         """What a device that was woken gets to show, or None when it is not one of ours. That it asked says that it woke up."""
         if not self.knows(secret):
             return None
-        self._asked[_digest(secret)] = time.time()
-        return dict(self._said)
+        now, device = time.time(), _digest(secret)
+        if self._asked.get(device, 0.0) < self._said.get("at", 0.0):
+            self._took[device] = now - self._said["at"]
+        self._asked[device] = now
+        if not self._items:
+            return dict(self._said)
+        left = [item for item in self._items if not item.key or (item.project, item.key) in self.open]
+        title, text, project = in_words(left) if left else ("", "", "")
+        return {"title": title, "text": text, "project": project, "at": self._said["at"]} if left else {**NOTHING, "at": self._said["at"]}
 
     def asked(self, endpoint: str) -> float:
         """When this device last asked, or 0 when it did not since the panel was opened."""
         return max((self._asked.get(d["secret"], 0.0) for d in self._devices() if d["endpoint"] == endpoint), default=0.0)
+
+    def took(self, endpoint: str) -> Optional[float]:
+        """How long the last alert that woke this device was on its way, in seconds."""
+        return next((self._took[d["secret"]] for d in self._devices() if d["endpoint"] == endpoint and d["secret"] in self._took), None)
+
+    def is_here(self, ago: float) -> None:
+        """Somebody did something at a page of the panel, on any device, so many seconds ago."""
+        self.here = max(self.here, time.time() - max(0.0, ago))
 
     @property
     def wanted(self) -> bool:
@@ -222,8 +257,16 @@ class Alerts:
     def last(self) -> Dict[str, Any]:
         return dict(self._said)
 
-    def tell(self, title: str, text: str, project: str = "", *, only: str = "") -> int:
+    def tell_of(self, items: List[Item]) -> int:
+        """The same for what `Watch` found. A service keeps only the last message for a device that is off, so what no
+        device came for yet is told again with it."""
+        waiting = [] if self._asked and max(self._asked.values()) >= self._said.get("at", 0.0) else [item for item in self._items if not item.key or (item.project, item.key) in self.open]
+        every = [*waiting, *(item for item in items if item not in waiting)]
+        return self.tell(*in_words(every), of=every)
+
+    def tell(self, title: str, text: str, project: str = "", *, only: str = "", of: Optional[List[Item]] = None) -> int:
         """Wakes the devices, or only the one with this endpoint, and returns how many the services took it for."""
+        self._items = of or []
         self._said = {"title": title, "text": text, "project": project, "at": time.time()}
         taken, trouble = 0, ""
         for device in self._devices():
@@ -258,15 +301,10 @@ Seen = Dict[str, Any]
 _BY_THE_USER_RE = re.compile(r"as you asked|by user request|the wait is over|^will pause|^pausing after|^stopping", re.IGNORECASE)
 
 
-def news(before: Optional[Seen], seen: Seen) -> List[Tuple[str, str]]:
-    """What happened in a project since the last look that the user has to know, as titles and texts. The first look
-    tells nothing: what was there already is no news."""
-    if before is None:
-        return []
+def events(before: Seen, seen: Seen) -> List[Tuple[str, str]]:
+    """What happened in a project since the last look that the user has to know, as titles and texts. What it asks of
+    them is not among it: see `asks`."""
     name, found = seen["name"], []
-    asked = [title for kind in ("decisions", "stories") for key, title in seen.get(kind, {}).items() if key not in before.get(kind, {})]
-    if asked:
-        found.append((f"{name}: your call", asked[0] if len(asked) == 1 else f"{asked[0]}, and {len(asked) - 1} more"))
     locked = [who for who in seen.get("logins", {}) if who not in before.get("logins", {})] if seen["running"] else []
     if locked:
         found.append((f"{name}: {' and '.join(who.capitalize() for who in locked)} need{'s' if len(locked) == 1 else ''} you to log in", "No work goes there until you do. Overseer shows the command."))
@@ -280,19 +318,61 @@ def news(before: Optional[Seen], seen: Seen) -> List[Tuple[str, str]]:
     return found
 
 
+def asks(seen: Seen) -> Dict[str, str]:
+    """What a project asks of the user: decisions, and stories that wait for them. A question keeps its key when it goes
+    from one to the other, which happens when the turn that asked it ends."""
+    return {**seen.get("stories", {}), **seen.get("decisions", {})}
+
+
+def in_words(items: List[Item]) -> Tuple[str, str, str]:
+    """Several things as one alert: its title, its text, and the project it opens."""
+    parts: List[Tuple[str, str, str]] = []
+    for project in dict.fromkeys(item.project for item in items if item.key):
+        asked = [item for item in items if item.key and item.project == project]
+        parts.append((asked[0].title, asked[0].text if len(asked) == 1 else f"{asked[0].text}, and {len(asked) - 1} more", project))
+    # What is of an account comes from each project that uses it, and is said once.
+    parts += {(item.title, item.text): (item.title, item.text, item.project) for item in items if not item.key}.values()
+    return parts[0] if len(parts) == 1 else (f"{len(parts)} things need you", " · ".join(title for title, _, _ in parts), "")
+
+
+class Watch:
+    """Finds what is new from one look at the projects to the next. Each question is told once. Nothing is told to somebody
+    who is at the panel: they see it there. What they have not answered when they leave is told then."""
+
+    def __init__(self, alerts: Alerts) -> None:
+        self._alerts = alerts
+        self._before: Dict[str, Seen] = {}
+        self._known: Dict[str, Dict[str, bool]] = {}  # for each project the questions that were there, and whether a story has it
+        self._held: List[Item] = []
+
+    def forget(self) -> None:
+        self.__init__(self._alerts)  # type: ignore[misc]
+
+    def look(self, seen: Dict[str, Seen]) -> None:
+        now = time.time()
+        for project, each in seen.items():
+            before, known, asked = self._before.get(project), self._known.setdefault(project, {}), asks(each)
+            for key in [key for key in known if key not in asked and (known[key] or key in each.get("answered", ()))]:
+                del known[key]  # it is settled, so the same question would be a new one. A branch may only not have it
+            if before is not None:  # what was there at the first look is no news
+                self._held += [Item(project, f"{each['name']}: your call", text, now, key) for key, text in asked.items() if key not in known]
+                self._held += [Item(project, title, text, now) for title, text in events(before, each)]
+            known.update({key: key in each.get("stories", {}) for key in asked})
+            self._before[project] = each  # one that could not be read this time stays as it was
+        self._alerts.open = {(project, key) for project, each in self._before.items() for key in asks(each)}
+        # Whoever did something at the panel after it happened has seen it. A question stays one until it has its answer.
+        self._held = [item for item in self._held if ((item.project, item.key) in self._alerts.open if item.key else self._alerts.here < item.at)]
+        if self._held and now - self._alerts.here >= AWAY_SECONDS:
+            held, self._held = self._held, []
+            self._alerts.tell_of(held)
+
+
 def watch(look: Callable[[], Dict[str, Seen]], alerts: Alerts, stop: threading.Event) -> None:
     """Looks at the projects from time to time while the panel is open. It has a thread of its own."""
-    before: Dict[str, Seen] = {}
+    eye = Watch(alerts)
     while not stop.wait(LOOK_SECONDS):
         with contextlib.suppress(Exception):  # an alert that fails must not end the ones after it
-            if not alerts.wanted:
-                before = {}
-                continue
-            seen = look()
-            # What is of an account comes from each project that uses it, and is said once.
-            told = list({(title, text): (title, text, key) for key, now in seen.items() for title, text in news(before.get(key), now)}.values())
-            before = seen
-            if len(told) == 1:
-                alerts.tell(*told[0])
-            elif told:
-                alerts.tell(f"{len(told)} things need you", " · ".join(title for title, _, _ in told))
+            if alerts.wanted:
+                eye.look(look())
+            else:
+                eye.forget()

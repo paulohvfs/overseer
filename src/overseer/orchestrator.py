@@ -73,7 +73,7 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
-from .stories import StoryBook, pass_on, view as view_stories
+from .stories import StoryBook, pass_on, unsettled, view as view_stories
 from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
@@ -1873,7 +1873,7 @@ class Overseer:
         return shutil.get_terminal_size((80, 24)).columns
 
     def _open_decisions(self) -> List[Dict[str, Any]]:
-        return [in_words(item) for item in self.decisions.open_and_answered()[0]]
+        return [in_words(item) for item in unsettled(StoryBook(self.repo_root).read(), self.decisions.open_and_answered()[0])]
 
     def _waits(self, *, shell: bool = False, color: bool) -> List[str]:
         """What waits for the user: decisions, and stories."""
@@ -2220,6 +2220,7 @@ class Overseer:
         """Returns whether there was any decision to list."""
         unread = self._warn_unread_answers(color=color)
         open_items, answered = self.decisions.open_and_answered()
+        open_items = unsettled(StoryBook(self.repo_root).read(), open_items)
         if not open_items and not answered:
             if not unread:
                 self._emit(format_notice("No decision waits for you", kind="ok", color=color))

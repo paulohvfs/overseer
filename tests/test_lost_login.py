@@ -112,9 +112,9 @@ class TestLostLogin(PanelCase):
     def test_an_alert_once(self) -> None:
         seen = {"name": "Shop", "running": True, "ended": "", "decisions": {}, "stuck": "", "logins": {}}
         lost = {**seen, "logins": {"claude": 5.0}}
-        self.assertEqual([title for title, _ in alerts.news(seen, lost)], ["Shop: Claude needs you to log in"])
-        self.assertEqual([title for title, _ in alerts.news(seen, {**seen, "logins": {"claude": 5.0, "codex": 6.0}})], ["Shop: Claude and Codex need you to log in"])
-        self.assertEqual((alerts.news(lost, lost), alerts.news(lost, seen), alerts.news(seen, {**lost, "running": False, "ended": "Paused, as you asked"})), ([], [], []))
+        self.assertEqual([title for title, _ in alerts.events(seen, lost)], ["Shop: Claude needs you to log in"])
+        self.assertEqual([title for title, _ in alerts.events(seen, {**seen, "logins": {"claude": 5.0, "codex": 6.0}})], ["Shop: Claude and Codex need you to log in"])
+        self.assertEqual((alerts.events(lost, lost), alerts.events(lost, seen), alerts.events(seen, {**lost, "running": False, "ended": "Paused, as you asked"})), ([], [], []))
 
 
 if __name__ == "__main__":

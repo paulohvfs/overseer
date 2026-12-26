@@ -144,6 +144,10 @@ The bell turns them on, for each device, and the first one comes at once to show
 
 You get a notification on your phone or computer when a decision or a story waits for you, when an agent of a run needs you to log in, when a run ends without you, when Overseer used a free reset that was about to expire, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
 
+Each question comes once. While you use the panel, on any device, nothing is sent: what needs you is on the page already. A phone that was asleep hears how things are when it wakes up, and not what you have answered since.
+
+The same window shows how long the last notification took to reach this device. If that is minutes, the phone is saving battery: let the browser or the app run without restrictions in its battery settings.
+
 They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.
 
 What goes through the push service, and what does not: [what leaves your computer](safety.md#what-leaves-your-computer).

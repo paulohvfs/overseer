@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from overseer import alerts, panel
-from overseer.alerts import Alerts, CannotAlert, is_push_service, news
+from overseer.alerts import Alerts, CannotAlert, is_push_service
 
 from .helpers import Harness, implement_then_approve
 from .test_panel import PanelCase
@@ -182,27 +182,99 @@ class TestWhatIsSent(AlertCase):
 
 
 class TestNews(unittest.TestCase):
+    def setUp(self) -> None:
+        self.told: List[Tuple[Any, ...]] = []
+        self.alerts = Alerts()
+        self.alerts._save = lambda devices: None  # type: ignore[method-assign]
+        self.alerts.tell = self.tell  # type: ignore[method-assign]
+        self.eye = alerts.Watch(self.alerts)
+        self.now, self.awake = 1000.0, True
+        clock = mock.patch.object(alerts.time, "time", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def tell(self, title: str, text: str, project: str = "", *, only: str = "", of: Any = None) -> int:
+        self.alerts._items, self.alerts._said = of or [], {"title": title, "text": text, "project": project, "at": self.now}
+        self.told.append((title, text, project))
+        if self.awake:
+            self.alerts._asked["phone"] = self.now
+        return 1
+
     def seen(self, **what: Any) -> Dict[str, Any]:
         return {"name": "Bay", "running": True, "ended": "", "decisions": {}, "stuck": "", **what}
 
-    def titles(self, before: Any, now: Any) -> List[str]:
-        return [title for title, _ in news(before, now)]
+    def look(self, **what: Any) -> List[Tuple[Any, ...]]:
+        """What is told at a look 5 seconds after the last one."""
+        self.now += 5
+        self.told.clear()
+        self.eye.look({"p": self.seen(**what)})
+        return list(self.told)
 
     def test_what_was_there_at_the_first_look_is_no_news(self) -> None:
-        self.assertEqual(news(None, self.seen(decisions={"a": "Which?"}, stuck="x")), [])
+        self.assertEqual(self.look(decisions={"a": "Which?"}, stuck="x"), [])
+        self.assertEqual(self.look(decisions={"a": "Which?"}, stuck="x"), [])
 
     def test_decisions_the_end_and_a_run_that_looks_stuck(self) -> None:
-        before = self.seen(decisions={"a": "Which?"})
-        self.assertEqual(news(before, before), [])
-        self.assertEqual(news(before, self.seen(decisions={"a": "Which?", "b": "How?", "c": "When?"})), [("Bay: your call", "How?, and 1 more")])
-        self.assertEqual(news(before, self.seen(running=False, ended="goal completed")), [("Bay: the run ended", "goal completed")])
-        self.assertEqual(self.titles(before, self.seen(stuck="Quiet.")), ["Bay: this may be stuck"])
-        self.assertEqual(self.titles(self.seen(stuck="Quiet."), self.seen(stuck="Quiet.")), [])
-        self.assertEqual(self.titles(self.seen(running=False), self.seen()), [])
+        self.look(decisions={"a": "Which?"})
+        self.assertEqual(self.look(decisions={"a": "Which?", "b": "How?", "c": "When?"}), [("Bay: your call", "How?, and 1 more", "p")])
+        self.assertEqual(self.look(stuck="Quiet."), [("Bay: this may be stuck", "Quiet.", "p")])
+        self.assertEqual(self.look(stuck="Quiet."), [])
+        self.assertEqual(self.look(running=False, ended="goal completed"), [("Bay: the run ended", "goal completed", "p")])
+        self.assertEqual(self.look(), [])
 
     def test_what_the_user_did_is_no_news_to_them(self) -> None:
         for ended in ("Paused, as you asked", "The run ends here, as you asked"):
-            self.assertEqual(news(self.seen(), self.seen(running=False, ended=ended)), [], ended)
+            self.look()
+            self.assertEqual(self.look(running=False, ended=ended), [], ended)
+
+    def test_a_question_is_told_once(self) -> None:
+        self.look()
+        self.assertEqual(len(self.look(decisions={"beam/1": "Which beam?"})), 1)
+        self.assertEqual(self.look(stories={"beam/1": "Light the pier: Which beam?"}), [])  # its turn ended, and the story waits for it
+        self.assertEqual(self.look(stories={"beam/1": "Light the pier: Which beam?"}, decisions={"beam/1": "Which beam?"}), [])
+        self.assertEqual(self.look(), [])  # it has its answer
+        self.assertEqual(len(self.look(stories={"beam/1": "Light the pier: Which beam?"})), 1)  # and is asked again
+        self.look(decisions={"rope/1": "Which rope?"})
+        self.look()  # the checkout is on a branch that does not have it
+        self.assertEqual(self.look(decisions={"rope/1": "Which rope?"}), [])
+        self.look(answered=["rope/1"])
+        self.assertEqual(len(self.look(decisions={"rope/1": "Which rope?"})), 1)
+
+    def test_nobody_is_called_who_is_at_the_panel(self) -> None:
+        self.look()
+        self.alerts.is_here(3)
+        self.assertEqual(self.look(decisions={"a": "Which?", "b": "How?"}), [])
+        self.assertEqual(self.look(decisions={"b": "How?"}, answered=["a"]), [])
+        self.now += alerts.AWAY_SECONDS
+        self.assertEqual(self.look(decisions={"b": "How?"}, answered=["a"]), [("Bay: your call", "How?", "p")])  # they left without an answer
+        self.alerts.is_here(0)
+        self.look(decisions={"b": "How?"}, running=False, ended="goal completed")
+        self.alerts.is_here(0)  # so they saw that it ended
+        self.now += alerts.AWAY_SECONDS
+        self.assertEqual(self.look(decisions={"b": "How?"}, running=False, ended="goal completed"), [])
+        self.alerts.is_here(alerts.AWAY_SECONDS - 10)
+        self.look(decisions={"b": "How?"})
+        self.assertEqual(self.look(decisions={"b": "How?"}, running=False, ended="x"), [("Bay: the run ended", "x", "p")])  # they had left just before
+
+    def test_a_project_that_cannot_be_read_for_a_moment_loses_nothing(self) -> None:
+        self.look()
+        self.eye.look({})
+        self.assertEqual(self.look(decisions={"a": "Which?"}), [("Bay: your call", "Which?", "p")])
+
+    def test_a_phone_that_wakes_late_hears_how_it_is_by_then(self) -> None:
+        self.alerts._devices = lambda: [{"endpoint": HERE, "secret": alerts._digest(SECRET)}]  # type: ignore[method-assign]
+        self.awake = False
+        self.look()
+        self.look(decisions={"a": "Which?", "b": "How?"})
+        self.look(decisions={"b": "How?"}, answered=["a"])
+        self.assertEqual((self.alerts.ask(SECRET) or {})["text"], "How?")
+        self.assertEqual(self.alerts.took(HERE), 5)
+        self.look(answered=["a", "b"])
+        self.assertEqual(self.alerts.ask(SECRET), {**alerts.NOTHING, "at": self.now - 10})
+        self.assertEqual(self.alerts.took(HERE), 5)  # the first time that it asks is when it woke up
+        # A service keeps one message for a phone that is off, so the next one has all that it missed
+        self.look(decisions={"c": "When?"})
+        self.assertEqual(self.look(decisions={"c": "When?"}, running=False, ended="x"), [("2 things need you", "Bay: your call · Bay: the run ended", "")])
 
     def test_several_at_once_are_one_alert(self) -> None:
         told: List[Tuple[Any, ...]] = []
@@ -216,12 +288,12 @@ class TestNews(unittest.TestCase):
                 stop.set()
                 raise
 
-        def tell(*said: Any) -> int:
-            told.append(said)
+        def tell(items: List[alerts.Item]) -> int:
+            told.append(alerts.in_words(items))
             raise OSError("no network")  # one that fails must not end the ones after it
 
         with mock.patch.object(alerts, "LOOK_SECONDS", 0.01):
-            alerts.watch(look, mock.Mock(wanted=True, tell=tell), stop)
+            alerts.watch(look, mock.Mock(wanted=True, tell_of=tell, here=0.0), stop)
         self.assertEqual([t[0] for t in told], ["2 things need you", "Sea: your call"])
         self.assertEqual(told[1][2], "q")
 
@@ -245,7 +317,7 @@ class TestInThePanel(PanelCase):
         self.assertEqual(self.ask("/api/alert", X_Overseer_Token="", X_Overseer_Alert=SECRET)[0], 403)
 
     @staticmethod
-    def taken(given: Alerts, title: str, text: str, project: str = "", *, only: str = "") -> int:
+    def taken(given: Alerts, title: str, text: str, project: str = "", *, only: str = "", of: Any = None) -> int:
         """A push service that takes everything."""
         given._post = lambda endpoint, headers: 201
         return TELL(given, title, text, project, only=only)
@@ -266,6 +338,16 @@ class TestInThePanel(PanelCase):
         self.assertIn(b"Alerts work", self.ask("/api/alert", X_Overseer_Token="", X_Overseer_Alert=SECRET)[1])
         self.assertGreaterEqual(asked(HERE), began)
         self.assertEqual((asked(other), asked("https://push.example/nobody")), (0, 0))
+        self.assertLess(self.post("alerts", action="asked", endpoint=HERE, secret="")[1]["took"], 30)
+        self.assertIsNone(self.post("alerts", action="asked", endpoint=other, secret="")[1]["took"])
+
+    def test_a_page_says_that_somebody_is_there(self) -> None:
+        with mock.patch.object(Alerts, "is_here") as here:
+            self.ask("/api/projects", X_Overseer_Touched="12")
+            self.ask("/api/projects", X_Overseer_Touched="-1")
+            self.ask("/api/projects")
+            self.ask("/api/projects", X_Overseer_Token="", X_Overseer_Touched="1")
+        self.assertEqual([call.args for call in here.call_args_list], [(12.0,)])
 
     def test_what_is_refused(self) -> None:
         self.assertEqual(self.post("alerts", action="on", endpoint="https://127.0.0.1/x", secret=SECRET)[0], 409)

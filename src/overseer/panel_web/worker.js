@@ -26,7 +26,7 @@ async function tell() {
     const got = reply.ok ? await reply.json() : {};
     if (got.title) said = got;
   } catch { /* The computer is out of reach. */ }
-  await self.registration.showNotification(said.title, { body: said.text, tag: `overseer-${said.project}`, renotify: true, icon: '/art/app-192.png', badge: '/art/badge-96.png', data: said.project });
+  await self.registration.showNotification(said.title, { body: said.text, tag: `overseer-${said.project}`, renotify: !said.quiet, silent: Boolean(said.quiet), icon: '/art/app-192.png', badge: '/art/badge-96.png', data: said.project });
 }
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

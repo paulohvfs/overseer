@@ -15,7 +15,7 @@ from unittest import mock
 
 from overseer import resets
 from overseer.accounts import told_usage
-from overseer.alerts import news
+from overseer.alerts import events
 from overseer.config import OverseerConfig
 
 HOUR, DAY = 3600.0, 86400.0
@@ -163,8 +163,8 @@ class TestFreeResets(unittest.TestCase):
     def test_it_is_told_once(self) -> None:
         quiet = {"name": "Bay", "running": True, "ended": "", "decisions": {}, "logins": {}, "stuck": "", "reset": None}
         used = {**quiet, "reset": self.now}
-        self.assertEqual([title for title, _ in news(quiet, used)], ["Overseer used a free reset of Codex"])
-        self.assertEqual([news(None, used), news(used, used), news(used, quiet)], [[], [], []])
+        self.assertEqual([title for title, _ in events(quiet, used)], ["Overseer used a free reset of Codex"])
+        self.assertEqual([events(used, used), events(used, quiet)], [[], []])
 
 
 if __name__ == "__main__":

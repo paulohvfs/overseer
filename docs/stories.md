@@ -42,11 +42,13 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 | There are stories | Builds the next one, and ends | Builds all of them, divides the next epic, and goes on |
 | Every epic is done | Proposes a new one for you to approve | Proposes a new one, and waits until you approve it |
 
+Something has to say what you want: a guide, an epic or a story. Without any of them a run does not start, because an agent could only guess. "Write the guide" has an agent write one from a few words of yours, and you read it before anything runs. One epic with only a title is enough too.
+
 ## Epics
 
 **Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. A title is enough. Say as much more as you like, such as its goal and when it is done, and choose when it is built. What you leave out is written by an agent. The guide stays as it is.
 
-**From the guide.** The first plan makes an epic of each phase of your guide. The next ones are written out in full, and those after them have a few words on what they bring until they are closer. A phase that you write into the guide later is added when the next epic is divided.
+**From the guide.** The first plan makes an epic of each phase of your guide. Those that are closer are written out in full, and the ones after them have a few words on what they bring. A phase that you write into the guide later is added when the next epic is divided.
 
 **In the order that you choose.** Move those that are still to come up or down, edit them, or take them out. One that you take out does not come back from the guide.
 
@@ -60,11 +62,13 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 - what is not in it
 - when it is done
 
-An agent writes that from your guide, the documents that it names and what you decided. An epic that has only a summary says so. It is written out before it is divided, or when you press "Write it out now" on its page (`/stories epic write <number>`, or `all`), which happens between two stories of a run. What you wrote yourself stays in it, and you can edit all of it.
+An agent writes that from your guide, the documents that it names and what you decided. It does so long before the epic has its turn: the epic that is being built and the next four are always written out, so you have time to read and edit them. Those further away have only a summary and say so. "Write it out now" on the page of one brings it forward (`/stories epic write <number>`, or `all`). Agents write between two stories of a run. What you wrote yourself stays in it.
 
  A line of "Done when" is ticked off when the stories that it needs are done.
 
 Open an epic to read that, with how much of it is done, its stories, who built and reviewed them, what you decided, and what happened when. Its stories are only made when its turn comes, so that they start from what is there by then. You can put stories of your own into it before that, and the agent plans the rest around them.
+
+**When it is done.** Once all its stories are done and nothing that came up in it is left to decide. When an agent finds a bug or has an idea on the way, that waits on the page of the epic until you add or dismiss it, and the epic stays open until then. The run does not wait for you: it goes on with the next epic. What you add is built first.
 
 A long epic is divided in parts: the first stories, and more when those are done. When the project already has all that an epic asks for, it is marked as done and the next one has its turn.
 

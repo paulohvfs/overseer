@@ -19,7 +19,7 @@ from unittest import mock
 from overseer import accounts, live, orchestrator, panel, story_loop, tell, ui
 from overseer.config import OverseerConfig
 from overseer.decisions import DecisionStore
-from overseer.alerts import news
+from overseer.alerts import asks
 from overseer.media import Gallery
 from overseer.quotas import ProviderQuota
 from overseer.stories import Plan, StoryBook
@@ -528,7 +528,7 @@ class TestStories(PanelCase):
         self.assertEqual(self.do("add epic", title="Ice", after=0), (200, {"id": 4}))
         self.assertEqual(self.do("epic down", 4)[0], 200)
         self.assertEqual(self.do("write epic", 1), (200, {"count": 1}))
-        self.assertEqual({e["title"]: (e["written"], e["write"], e["writing"]) for e in self.told()["epics"] if e["state"] == "later"}, {"Fair": (False, True, False), "All the boats": (False, False, False), "Ice": (False, False, False)})
+        self.assertEqual({e["title"]: (e["written"], e["write"], e["writing"]) for e in self.told()["epics"] if e["state"] == "later"}, {"Fair": (False, True, False), "All the boats": (False, False, False), "Ice": (False, True, False)})
         self.assertEqual(self.do("write epic", 0), (200, {"count": 3}))
         self.assertEqual(self.do("remove epic", 1)[0], 200)
         self.assertEqual(epics(), [(2, "Night", "now"), (3, "All the boats", "later"), (4, "Ice", "later")])
@@ -645,6 +645,9 @@ class TestStories(PanelCase):
 
     def test_a_run_of_stories_starts_and_the_choice_is_kept(self) -> None:
         with mock.patch.object(tell, "_run") as ran:
+            code, said = self.post("start", goal="", way="stories")
+            self.assertEqual((code, said["error"]), (409, "say first what to build here: write a guide, or add an epic or a story"))
+            self.do("add epic", title="The bay")
             self.assertEqual(self.post("start", goal="", way="stories", deliver="pr", merge="overseer", always=True)[0], 200)
             ran.assert_called_once_with([str(self.h.repo), "--stories", "always"], "")
             told = self.told()
@@ -661,17 +664,38 @@ class TestStories(PanelCase):
 
     def test_what_is_told_on_the_phone(self) -> None:
         project = panel.Project(self.h.repo)
-        before = project.seen()
+
+        def asked() -> List[str]:
+            return list(asks(project.seen()).values())
+
         self.plan("A", "B")
-        self.assertEqual(news(before, project.seen()), [("repo: your call", "2 stories to approve")])
+        self.assertEqual(asked(), ["2 stories to approve"])
         self.book.approve()
-        before = project.seen()
+        self.assertEqual(asked(), [])
         (self.h.repo / ".overseer" / "decisions.json").write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": ["a", "b"]}]), encoding="utf-8")
         self.book.update(1, status="waiting", why="Which beam?", decisions=["beam"])
-        self.assertEqual(news(before, project.seen()), [("repo: your call", "Which beam?")])  # once
-        before = project.seen()
+        self.assertEqual(asked(), ["Which beam?"])  # once
         self.book.update(2, status="ready")
-        self.assertEqual(news(before, project.seen()), [("repo: your call", "B: its pull request waits for you to merge it")])
+        self.assertEqual(asked(), ["B: its pull request waits for you to merge it", "Which beam?"])
+
+    def test_a_question_that_a_story_has_the_answer_to_does_not_come_back(self) -> None:
+        project, path = panel.Project(self.h.repo), self.h.repo / ".overseer" / "decisions.json"
+        path.parent.mkdir(exist_ok=True)
+        item = {"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}]}
+        path.write_text(json.dumps([item]), encoding="utf-8")
+        self.plan("A", approved=True)
+        [key] = project.seen()["decisions"]
+        self.book.update(1, status="waiting", why="Which beam?", questions=[item])
+        path.unlink()  # it is only on the branch of the story, and the checkout is on another one
+        self.assertEqual(asks(project.seen()), {key: "A: Which beam?"})  # the same question by the same key
+        self.book.reply(1, "white")
+        self.book.update(1, status="doing")
+        path.write_text(json.dumps([item, {"id": "rope", "title": "Which rope?"}]), encoding="utf-8")  # back on its branch
+        self.assertEqual(list(asks(project.seen()).values()), ["Which rope?"])
+        self.assertEqual([d["id"] for d in self.get("overview")["decisions"]], ["rope"])
+        self.assertEqual(self.get("projects")["projects"][0]["waiting"], 1)
+        self.book.update(1, status="waiting", decisions=["beam"])  # it asks again
+        self.assertEqual(sorted(asks(project.seen()).values()), ["Which beam?", "Which rope?"])
 
     def test_the_branch_of_a_story_is_not_the_branch_of_the_project(self) -> None:
         self.plan("A", approved=True)

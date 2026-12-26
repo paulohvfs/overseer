@@ -214,25 +214,24 @@ class TestStoryRun(StoryCase):
         self.assertIn("- Ring the bell", planned[1])
         self.assertNotIn("This run is nonstop", self.h.prompts[2][2])  # the rule of a loop without stories would have it take other work
 
-    def test_a_summary_is_written_out_before_its_turn_and_when_the_user_asks(self) -> None:
+    def test_epics_are_written_out_long_before_their_turn(self) -> None:
         self.plans = [a_plan("Light the pier", later=["The winter fair", "The lighthouse"]), a_plan("Build a stage")]
         turn = self.turn
 
         def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
-            if role == "implement" and title_in(prompt) == "Light the pier":
-                self.book.ask_to_write(next(e["id"] for e in self.book.read()["epics"] if e["title"] == "The lighthouse"))
+            if role == "implement":
+                self.assertEqual([e["title"] for e in self.book.read()["epics"] if not e["written"]], ["The pier"])  # which is done
             return turn(h, provider, role, prompt, out)
 
         self.h.new_overseer(asks)
         self.go()
         self.book.approve()
-        self.go()  # one story, so what the user asked for comes with the next run
-        self.assertEqual(self.book.read()["write"], [4])
         self.go()
+        self.assertEqual(self.built(), ["Light the pier"])
         said = {e["title"]: (e["written"], e["about"]) for e in self.book.read()["epics"]}
         self.assertEqual(said["The lighthouse"], (True, "## What there will be\n\nAll of the lighthouse."))
         self.assertEqual((self.book.read()["write"], self.book.read()["writing"]), ([], []))
-        self.assertIn("“The lighthouse” and “The winter fair” are written out in full", self.h.notices())
+        self.assertIn("“The winter fair” and “The lighthouse” are written out in full", self.h.notices())
         self.assertIn("2 epics written out by Codex", self.h.notices())
 
     def test_a_run_goes_on_when_an_epic_cannot_be_written_out(self) -> None:
@@ -290,11 +289,19 @@ class TestStoryRun(StoryCase):
         self.assertEqual(self.status(), {"Sell a card": "proposed"})
         self.assertEqual([(e["title"], e["state"]) for e in self.book.read()["epics"]], [("The pier", "done"), ("The shop", "now"), ("The bridge", "later")])
 
+    def test_nobody_guesses_what_to_build(self) -> None:
+        (self.h.repo / "PLAN.md").write_text("\n")
+        self.go()
+        self.assertTrue(self.h.ov.loop_failed)
+        self.assertEqual((self.h.prompts, self.book.read()["stories"]), ([], []))
+        self.assertIn("nothing says yet what to build here. Write it down in a guide such as `PLAN.md`, or add an epic", self.h.notices())
+
     def test_a_plan_without_a_guide_waits_too(self) -> None:
         (self.h.repo / "PLAN.md").unlink()
+        self.book.update(self.book.add("Paint the pier")["id"], status="done")
         self.in_background()
         self.assertTrue(wait_for(lambda: self.phase() == "waiting"), self.h.notices())
-        self.assertEqual(self.status(), {"Light the pier": "proposed", "Ring the bell": "proposed"})
+        self.assertEqual(self.status(), {"Paint the pier": "done", "Light the pier": "proposed", "Ring the bell": "proposed"})
         self.assertIn("/stories approve starts them", self.h.notices())
 
     def test_an_answer_that_comes_while_an_agent_plans_is_not_missed(self) -> None:

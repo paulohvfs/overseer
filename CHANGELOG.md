@@ -10,12 +10,14 @@ A run can go story by story: it divides an epic into stories, builds one after t
 
 - "Story by story", next to "Step by step", when you start a run. An agent divides the next epic into stories, and they are built one at a time. A normal run ends after one story. A nonstop run builds all of them, divides the next epic, and goes on. In the terminal: `overseer continue --stories`, with `--always` for nonstop.
 - Epics: the larger results that you want, built one at a time in the order that you choose. The phases of your guide become epics by themselves, and you add, edit, move and take out your own. In the terminal: `/stories epics`.
-- An epic says all that there will be, without code: why it comes now, each part of it and how it behaves, what is decided and what is still open, what is not in it, and when it is done. An agent writes it out from your guide and your documents before the epic is divided. The stories are made from that text alone, and only the agents that build a story read the code. You can have an epic written out at any time, and edit it. In the terminal: `/stories epic write <number>`.
+- An epic says all that there will be, without code: why it comes now, each part of it and how it behaves, what is decided and what is still open, what is not in it, and when it is done. An agent writes it out from your guide and your documents, always for the epic that is being built and the next four, so you can read and edit them long before their turn. The stories are made from that text alone, and only the agents that build a story read the code. You can have one that is further away written out too. In the terminal: `/stories epic write <number>`.
 - The page of an epic has that text, with a tick for what is true already. Next to it are how much is done, its stories, who built and reviewed them, what you decided, and what happened when.
 - The Plan page: the stories on a board with Backlog, Planned, To do, Working, On hold and Done. What needs you is on hold with its question, and the others go on. A story opens with what it asks for and, at its side, where it stands. `/stories` and `overseer stories` show the same columns in the terminal. A column shows the cards that fit on the screen, and "Show more" opens the rest.
 - Each story has a description and a list of what has to be true when it is done. You can read all of it, and edit it until an agent begins with it.
 - You approve a plan, change it, or ask for another one before it is built. A nonstop run begins without asking only when the epic is yours or comes from your guide.
 - You add stories of your own, to any epic or to none, also while a run goes on, and make stories of the ideas that the agents leave. An idea says what is there today, what to do and why, and stays until you add or dismiss it.
+- An epic is done when its stories are done and nothing that came up in it, such as a bug or an idea, is left to decide. Meanwhile the run goes on with the next epic.
+- A run of stories needs a guide, an epic or a story. Without any of them the panel asks what should be built, instead of letting an agent guess.
 - An idea that belongs to a story that nobody has begun says so, and becomes a task of that story when you add it. You can also choose another story, or make it one of its own. If the story was begun meanwhile, it is one of its own. In the terminal: `/stories take <number> [story]`.
 - A story goes straight to the branch, or gets a pull request of its own through the GitHub CLI. Overseer waits for CI, has an agent fix what fails, and merges it if you choose that. It merges only the approved commit, after CI passed.
 - A story in To do that an agent has begun already, such as one that asked you something and has its answer, says "Started".
@@ -28,6 +30,8 @@ A run can go story by story: it divides an epic into stories, builds one after t
 
 ### Changed
 
+- On a wide screen the pages are in the middle, and the epics to come are beside those in progress.
+- No notifications while you use the panel, on any device: what needs you is on the page already.
 - The name of an option is shown only when it is a letter or a number. Before, one could read "keep. Keep it".
 - On a phone, the answers of a question come after its pictures and do not cover them.
 - The option that an agent recommends is green, without the word next to it. Options with a picture are side by side.
@@ -45,6 +49,8 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - A stop or a pause in the first second of a run was lost, and the run went on.
 - After an update, a page that the browser had kept could stay on the old version.
 - An answer that was pressed twice in the panel was sent twice.
+- Notifications about a question came twice, or after you had answered it. Each question comes once, and a phone that wakes up late hears how things are by then. The window of the alerts shows how long the last one took to arrive.
+- A question that you had answered came back when its story went on.
 
 ## [0.15.0] - 2026-12-25
 

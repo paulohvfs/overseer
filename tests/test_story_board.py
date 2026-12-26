@@ -157,7 +157,7 @@ class TestRows(BoardCase):
             "  ✓ 1  The pier",
             "  ◈ 2  The bay at night   1 of 2 done",
             "  ○ 3  Boats              next, 1 story so far, yours",
-            "  ○ 4  The fair           only a summary", "",
+            "  ○ 4  The fair           will be written out", "",
             "  /stories epic <number> reads one, /stories epic add <title> adds one of yours",
         ]))
         self.assertEqual(shown("epic 3"), "\n".join([

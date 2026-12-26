@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tupl
 
 from .decisions import _question_digest
 from .forge import Check, ForgeError, GitHub, Pull, has_workflows, link_in, place_of
-from .guide import find_guide
+from .guide import NEW_GUIDE, find_guide, says_what_to_build
 from .media import Gallery, has_media
 from .stories import (
     BRANCH_FOLDER,
@@ -27,6 +27,7 @@ from .stories import (
     epic_of,
     goal_of,
     ideas_in,
+    is_blank,
     is_heard,
     named_in,
     names_epic,
@@ -93,7 +94,7 @@ class StoryTurns:
         said = "" if review or story["done_when"] else done_when_in(answer)
         if said:
             self._book.update(self.number, done_when=said)
-        new = self._book.add_ideas(ideas_in(answer), provider, f"{name_of(provider)} noticed it {'in the review of' if review else 'while building'} “{story['title']}”")
+        new = self._book.add_ideas(ideas_in(answer), provider, f"{name_of(provider)} noticed it {'in the review of' if review else 'while building'} “{story['title']}”", self.number)
         for idea in new:
             of = next((f" for “{s['title']}”" for s in self._book.read()["stories"] if s["id"] == idea["part_of"]), "")
             self._overseer._emit(format_notice(f"An idea from {name_of(provider)}{of}: {idea['title']}", kind="info", about="idea", more="/stories ideas", color=supports_color(self._overseer.out)))
@@ -172,6 +173,8 @@ class StoryLoop:
         self.by_pull, self._merges = data["deliver"] == "pr", data["merge"] == "overseer"
         if not o.config.auto_commit:
             return "each one is built in commits, and automatic commits are off (`auto_commit`)"
+        if is_blank(data) and not says_what_to_build(o.repo_root, find_guide(o.config)):
+            return f"nothing says yet what to build here. Write it down in a guide such as `{NEW_GUIDE}`, or add an epic with `/stories epic add <title>`"
         here = o.current_branch()
         self._base = next((s["base"] for s in data["stories"] if s["branch"] and s["branch"] == here and s["base"]), here)
         if not self.by_pull:
@@ -204,7 +207,7 @@ class StoryLoop:
             stories = data["stories"]
             story = None if data["changes"] else self.book.next()
             if not (story and story["status"] == "doing"):
-                wanted = self._to_write_out(ahead=bool(o._always), only_asked=bool(story) and not o._always)
+                wanted = self._to_write_out()
                 if wanted and not (self._home() and self._write(wanted)):
                     return
             if story:
@@ -701,9 +704,8 @@ class StoryLoop:
 
     # --- The plan of an epic
 
-    def _to_write_out(self, *, ahead: bool = False, only_asked: bool = False) -> List[Epic]:
-        data = self.book.read()
-        return [e for e in to_write_out(data, ahead=ahead) if e["id"] not in self._unwritten and (e["id"] in data["write"] or not only_asked)]
+    def _to_write_out(self) -> List[Epic]:
+        return [e for e in to_write_out(self.book.read()) if e["id"] not in self._unwritten]
 
     def _write(self, epics: List[Epic]) -> bool:
         """An agent says in full what these epics are, or without them what comes next in the guide. They stay as they are

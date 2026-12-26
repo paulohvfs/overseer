@@ -93,6 +93,10 @@ def read_guide(root: pathlib.Path, path: str) -> Optional[str]:
         return None
 
 
+def says_what_to_build(root: pathlib.Path, guide: Guide) -> bool:
+    return bool(guide.path and (read_guide(root, guide.path) or "").strip())
+
+
 # --- The goal that the user keeps for the project ------------------------------------------------------------------
 
 

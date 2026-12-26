@@ -68,8 +68,17 @@ function showLooks() {
     h('button', { class: name, role: 'radio', 'aria-checked': String(name === look), tabindex: name === look ? '0' : '-1', 'data-k': `look-${name}`, onclick: () => pick(name) }, h('span', { class: 'trio' }, Object.keys(AGENTS).map((agent) => mascot(agent, { still: true, as: name }))), h('b', {}, l.name), h('span', { class: 'soft small' }, l.about))))));
 }
 
+// When somebody last did something here. While they are at the panel, no alert goes to their phone.
+let touched = Date.now();
+let pointer = '';
+for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchmove']) addEventListener(kind, (event) => {
+  const at = `${event.screenX} ${event.screenY}`;
+  if (kind === 'pointermove' && at === pointer) return; // the page moved under it, and nobody did anything
+  if (kind === 'pointermove') pointer = at;
+  touched = Date.now();
+}, { passive: true, capture: true });
 async function call(path, body) {
-  const options = { headers: { 'X-Overseer-Token': token } };
+  const options = { headers: { 'X-Overseer-Token': token, ...(document.hidden ? {} : { 'X-Overseer-Touched': String(Math.max(0, Math.round((Date.now() - touched) / 1000))) }) } };
   if (body) Object.assign(options, { method: 'POST', body: JSON.stringify(body), headers: { ...options.headers, 'Content-Type': 'application/json' } });
   const reply = await fetch(path, options).catch(() => null);
   if (!reply) throw new Error('gone');
@@ -402,7 +411,7 @@ function drawRail() {
       h('div', { class: 'masthead' }, h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
         h('a', { class: 'btn bare to-projects', href: '#/', 'aria-current': !route.project && 'page', 'data-k': 'projects' }, icon('i-folder'), 'Projects', elsewhere ? h('span', { class: 'badge', title: `${plural(elsewhere, 'decision waits', 'decisions wait')} in other projects` }, String(elsewhere)) : ''),
         h('button', { title: 'Look', 'aria-label': 'Look', 'data-k': 'look', class: 'btn bare bell', onclick: showLooks }, icon('i-look')),
-        h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: showAlerts }, icon('i-bell'))),
+        h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: openAlerts }, icon('i-bell'))),
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
       overview && h('a', { class: 'go of-overseer', href: link(route.project, STORIES), 'aria-current': route.agent === STORIES && 'page', 'data-k': STORIES }, h('span', { class: 'face of-overseer' }, icon('i-epic')), h('span', {}, h('b', {}, 'Plan'), h('span', { class: 'small' }, t.needs ? `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` : far)), t.needs ? h('span', { class: 'badge', title: `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` }, String(t.needs)) : ''),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
@@ -691,6 +700,7 @@ function starter(o) {
     };
     show();
     const held = t.proposed.length && !t.changes && !t.stories.some((s) => s.status === 'doing' || s.next);
+    if (isBlank(o)) return [head, sayFirst(o)];
     return [head, o.guide.there ? '' : guide(o),
       h('div', { class: 'settings' }, h('span', { class: 'soft' }, 'Deliver each story'), choice('Deliver each story', 'seg', [['main', `Straight to ${t.base || 'the branch'}`], ['pr', 'As a pull request']], deliver, pick('deliver')),
         deliver === 'pr' ? [h('span', { class: 'soft' }, 'Who merges it'), choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer, once it passes']], merge, pick('merge'))] : ''),
@@ -725,7 +735,7 @@ function starter(o) {
 function guide(o) {
   const g = o.guide;
   if (!g.there) {
-    return h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, g.path ? `The guide ${g.path} doesn’t exist yet` : 'This project has no guide yet'), h('p', { class: 'soft small' }, 'A guide says what is done and what comes next, so every agent knows where to pick up.')),
+    return h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, g.path ? `The guide ${g.path} says nothing yet` : 'This project has no guide yet'), h('p', { class: 'soft small' }, 'A guide says what is done and what comes next, so every agent knows where to pick up.')),
       g.path ? '' : h('button', { class: 'btn', 'data-k': 'guide-write', onclick: () => writeGuide(o) }, icon('i-edit'), 'Write one'));
   }
   const read = () => showText(o, { title: 'Project guide', path: g.file, shown: g.path });
@@ -734,6 +744,10 @@ function guide(o) {
     g.configured ? '' : h('p', { class: 'soft small' }, 'Found by its name. To follow another file, set ', h('code', {}, 'state_file'), ' in overseer.json.')),
   h('button', { class: 'btn', 'data-k': 'guide-read', onclick: read }, 'Read it'));
 }
+// Story by story, the guide or the user says what is wanted. An agent that found nothing would have to guess
+const isBlank = (o) => !o.guide.there && !o.stories.epics.length && !o.stories.stories.some((s) => s.status !== 'dropped');
+const sayFirst = (o) => h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, 'What should be built here?'), h('p', { class: 'soft small' }, 'Nothing says it yet. A guide has what you want, in its order, and each phase of it becomes an epic. An agent writes one from a few words of yours, and you read it before anything runs. Or begin with an epic of your own.'),
+  h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'guide-write', onclick: () => writeGuide(o) }, icon('i-edit'), 'Write the guide'), h('button', { class: 'btn', 'data-k': 'epic-first', onclick: () => writeEpic(o) }, icon('i-plus'), 'Add an epic'))));
 function writeGuide(o) {
   const key = `${o.id}/about`;
   const about = h('textarea', { placeholder: 'A shop for board games. The catalog works; next comes the cart, then payment.', 'aria-label': 'About the project', maxLength: 10000, oninput: () => drafts.set(key, about.value) });
@@ -886,13 +900,14 @@ const epicCard = (o, e) => h('li', { class: 'item opens', onclick: (event) => { 
 const OWN = 'A story of its own';
 const take = (o, s, into) => change(o, 'take', { id: s.id, into }, (made) => (made.id !== s.id ? `It is a task of “${titleOf(o, made.id)}” now` : into ? `“${titleOf(o, into)}” has begun already, so this is a story of its own` : 'Added to the end of the list'));
 const titleOf = (o, id) => [...o.stories.stories, ...o.stories.past].find((s) => s.id === id)?.title || `#${id}`;
-const ideaCard = (o, s) => opens(o, s, h('li', { class: 'item' }, h('p', { class: 'small soft' }, `Idea${s.by ? ` from ${nameOf(s.by)}` : ''}`), nameOfStory(o, s), h('p', {}, sentence(s.why)), s.part_of ? h('p', { class: 'who' }, `It belongs to #${s.part_of.id} “${s.part_of.title}”.`) : '',
+const ideasOf = (o, epic) => o.stories.ideas.filter((s) => !epic || String(s.epic) === String(epic));
+const ideaCard = (o, s, tagged) => opens(o, s, h('li', { class: 'item' }, h('p', { class: 'small soft' }, `Idea${s.by ? ` from ${nameOf(s.by)}` : ''}`), nameOfStory(o, s), tagged && epicOf(o, s.epic) ? tagOf(o, epicOf(o, s.epic)) : '', h('p', {}, sentence(s.why)), s.part_of ? h('p', { class: 'who' }, `It belongs to #${s.part_of.id} “${s.part_of.title}”.`) : '',
   h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add${s.part_of ? ` to ${s.part_of.title}` : ''}: ${s.title}`, onclick: () => take(o, s, s.part_of?.id || 0) }, icon('i-plus'), s.part_of ? `Add to #${s.part_of.id}` : 'Add'), s.part_of ? h('button', { class: 'btn', 'data-k': `own-${s.id}`, 'aria-label': `${OWN}: ${s.title}`, onclick: () => take(o, s, 0) }, 'Own story') : '', h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss'))));
 const NOTHING = { backlog: 'No epics or ideas are left.', planned: 'No story waits for another one.', todo: 'Nothing is left to begin with.', working: 'Nobody builds anything now.', hold: 'Nothing waits for you.', done: 'Nothing yet.' };
 function board(o, rows, only, folded) {
   const t = o.stories;
   return LANES.map(([key, title, about]) => {
-    const cards = key === 'backlog' ? [...(only ? [] : t.ideas).map((s) => ideaCard(o, s)), ...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e))] : inTurn(rows, key).map((s) => opens(o, s, storyCard(o, s, true)));
+    const cards = key === 'backlog' ? [...ideasOf(o, only).map((s) => ideaCard(o, s, true)), ...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e))] : inTurn(rows, key).map((s) => opens(o, s, storyCard(o, s, true)));
     const n = String(cards.length);
     if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, 'open') }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
     const all = `${o.id}/lane/${key}`;
@@ -951,13 +966,14 @@ function drawStories(o) {
   const empty = !all.length && !t.ideas.length && !t.epics.some((e) => e.state === 'later');
   parts.list.hidden = empty && (t.proposed.length > 0 || planning);
   parts.list.classList.toggle('board', !empty);
+  parts.list.classList.remove('beside');
   parts.lanes.hidden = empty;
   if (empty) {
-    paint(parts.list, [o.guide.there, o.running], () => h('section', { class: 'card stories' }, h('header', {}, h('h2', {}, 'No stories yet')), h('p', { class: 'soft' }, `A run that goes story by story ${o.guide.there ? `makes the phases of ${o.guide.path} into epics, and divides the first one that is left into stories` : 'plans what to build first'}. You can also add your own.`), o.running ? '' : h('a', { class: 'btn', href: link(o.id), 'data-k': 'to-start', onclick: () => drafts.set(`${o.id}/way`, STORIES) }, icon('i-play'), 'Start a run')));
+    paint(parts.list, [o.guide.there, o.running], () => h('section', { class: 'card stories' }, h('header', {}, h('h2', {}, 'No stories yet')), isBlank(o) ? sayFirst(o) : [h('p', { class: 'soft' }, `A run that goes story by story ${o.guide.there ? `makes the phases of ${o.guide.path} into epics, and divides the first one that is left into stories` : 'plans what to build first'}. You can also add your own.`), o.running ? '' : h('a', { class: 'btn', href: link(o.id), 'data-k': 'to-start', onclick: () => drafts.set(`${o.id}/way`, STORIES) }, icon('i-play'), 'Start a run')]));
     return;
   }
   const counts = Object.fromEntries(LANES.map(([key]) => [key, rows.filter((s) => s.column === key).length]));
-  counts.backlog = t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).length + (only ? 0 : t.ideas.length);
+  counts.backlog = t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).length + ideasOf(o, only).length;
   const folded = foldedLanes(counts);
   if (!parts.list.children.length) followSwipe();
   const first = !parts.list.children.length || !laneAt;
@@ -970,12 +986,15 @@ function drawStories(o) {
 // --- The epics: what the guide and the user want, built one at a time in their order
 const fromWhom = (o, e) => (e.by === 'user' ? 'You' : e.by === 'guide' ? o.stories.source || 'The guide' : nameOf(e.by));
 const chip = (state, words, sign) => h('span', { class: `flag is-${state}` }, sign ? icon(sign) : '', words);
+// All of its stories are done, and what the agents noticed in it still waits for the user
+const leftToDecide = (e) => ['now', 'open'].includes(e.state) && e.ideas > 0 && e.done === e.total && !e.more;
 function stateOfEpic(o, e) {
   const t = o.stories;
   if (isPlanning(o) && e.writing) return chip('next', `${nameOf(o.live.provider)} is writing it out`, 'i-plan');
   if (isPlanning(o) && t.divided === e.id && !t.epics.some((other) => other.writing)) return chip('next', `${nameOf(o.live.provider)} is dividing it`, 'i-plan');
   if (e.needs || (e.id === t.epic && t.proposed.length)) return chip('hold', e.needs ? `${e.needs} on hold` : 'To approve', 'i-hold');
   if (e.state === 'later') return e.id === t.divided ? chip('next', 'Up next') : chip('backlog', 'Backlog', 'i-backlog');
+  if (leftToDecide(e)) return chip('hold', `${plural(e.ideas, 'idea')} to decide`, 'i-hold');
   return e.state === 'done' ? chip('done', 'Done', 'i-done') : chip('working', 'Working', 'i-working');
 }
 // How much of an epic is there, in the colors of the columns
@@ -986,7 +1005,7 @@ function farOf(e) {
 }
 const firstOf = (text) => prose(text).find((node) => node.tagName === 'P') || '';
 // What an epic says so far: all that there will be, or only a few sentences that an agent makes that of
-const isBare = (e) => !e.written && e.by !== 'user';
+const isBare = (e) => e.bare && e.by !== 'user';
 const heftOf = (e) => (e.written ? 'Written out, not divided yet' : isBare(e) ? 'Only a summary so far' : 'Not divided yet');
 const inTurnOf = (o) => (o.running && o.live.stories ? o.live.story ? 'after the story that is built now' : 'next' : 'when the next run of stories starts');
 const writeOut = (o, e) => change(o, 'write epic', { id: e ? e.id : 0 }, `An agent writes ${e ? 'it' : 'them'} out ${inTurnOf(o)}`);
@@ -995,11 +1014,11 @@ function when(o, e) {
   if (e.id === t.epic && t.proposed.length) return `${plural(t.proposed.length, 'story waits', 'stories wait')} for your approval`;
   if (e.state === 'later') {
     const now = epicOf(o, t.epic);
-    const says = e.write && !e.writing ? `An agent writes it out ${inTurnOf(o)}` : isBare(e) || e.id !== t.divided || isPlanning(o) ? heftOf(e) : `An agent divides it into stories ${now && now.state !== 'done' ? `when “${now.title}” ends` : 'in the next run'}`;
+    const says = e.write && !e.writing ? `${isBare(e) ? 'Only a summary so far: an' : 'An'} agent writes it out ${inTurnOf(o)}` : isBare(e) || e.id !== t.divided || isPlanning(o) ? heftOf(e) : `An agent divides it into stories ${now && now.state !== 'done' ? `when “${now.title}” ends` : 'in the next run'}`;
     return [says, e.total && `${plural(e.total, 'story', 'stories')} so far`, e.by === 'user' && 'Yours'].filter(Boolean).join(' · ');
   }
   const last = o.stories.deliver === 'pr' ? 'last merge' : 'last one done';
-  return [e.began && `${e.done || e.doing ? 'Started' : 'Divided'} ${clock(e.began)}`, e.ended ? `${last} ${clock(e.ended)}` : e.total && `nothing ${merges(o)} yet`, e.more && 'more stories to come'].filter(Boolean).join(' · ');
+  return [e.began && `${e.done || e.doing ? 'Started' : 'Divided'} ${clock(e.began)}`, e.ended ? `${last} ${clock(e.ended)}` : e.total && `nothing ${merges(o)} yet`, e.more && 'more stories to come', e.ideas > 0 && `${plural(e.ideas, 'idea')} to decide`].filter(Boolean).join(' · ');
 }
 function drawEpics(o) {
   const t = o.stories;
@@ -1016,11 +1035,12 @@ function drawEpics(o) {
       at >= 0 && later.length > 1 ? h('span', { class: 'moves' }, move(e, 'up', 'i-up', 'Build it earlier', at === 0), move(e, 'down', 'i-down', 'Build it later', at === later.length - 1)) : '', says, e.state === 'later' || e.state === 'done' ? '' : farOf(e), h('p', { class: 'soft small' }, e.state === 'done' ? [e.total && plural(e.total, 'story', 'stories'), e.ended && `done ${clock(e.ended)}`].filter(Boolean).join(' · ') : when(o, e)));
   };
   const list = (epics) => h('ul', { class: 'epics' }, epics.map(row));
+  parts.list.classList.toggle('beside', later.length > 0 && begun.length + past.length > 0);
   paint(parts.list, [t.epics, t.source, t.divided, t.epic, t.proposed.length, t.deliver, t.loose, isPlanning(o) && o.live.provider, o.running && [o.live.stories, o.live.story], o.guide.there], () => (t.epics.length ? [
     begun.length ? column('working', 'Working', begun.length, list(begun)) : '',
-    later.length ? column('backlog', 'Backlog, in the order in which they are built', later.length, bare.length > 1 ? h('div', { class: 'offer-line' }, h('p', { class: 'soft small' }, `${bare.length} of them are only a summary so far. An agent writes each out in full before it is divided.`), h('button', { class: 'btn', 'data-k': 'write-all', onclick: () => writeOut(o) }, icon('i-plan'), 'Write them out now')) : '', list(later)) : begun.length ? '' : h('section', { class: 'card' }, h('h2', {}, 'Everything is done'), h('p', { class: 'soft' }, `${o.guide.there ? 'When the guide has nothing left either, an' : 'An'} agent proposes the next one and asks you first. Or add one of yours.`)),
+    later.length ? column('backlog', 'Backlog, in the order in which they are built', later.length, bare.length ? h('div', { class: 'offer-line' }, h('p', { class: 'soft small' }, `${bare.length === 1 ? 'The last one is' : `The last ${bare.length} are`} only a summary until ${bare.length === 1 ? 'its' : 'their'} turn is closer.`), h('button', { class: 'btn', 'data-k': 'write-all', onclick: () => writeOut(o) }, icon('i-plan'), bare.length === 1 ? 'Write it out now' : 'Write them out now')) : '', list(later)) : begun.length ? '' : h('section', { class: 'card' }, h('h2', {}, 'Everything is done'), h('p', { class: 'soft' }, `${o.guide.there ? 'When the guide has nothing left either, an' : 'An'} agent proposes the next one and asks you first. Or add one of yours.`)),
     past.length ? column('done', 'Done', past.length, upTo(`${o.id}/past`, past, 0, list, (n) => `${plural(n, 'epic')}, the last one ${past[0].title}`)) : '',
-  ] : [h('section', { class: 'card' }, h('h2', {}, 'No epics yet'), h('p', { class: 'soft' }, `An epic is a larger result, such as “People can pay online”. When its turn comes, an agent writes it out in full and divides it into stories.${o.guide.there ? ` The phases of ${o.guide.path} become epics when the first run plans.` : ''}`))]).concat(t.loose.total ? h('p', { class: 'soft small' }, h('a', { href: link(o.id, STORIES, EPIC, '0'), 'data-k': 'epic-0' }, `${plural(t.loose.total, 'story is', 'stories are')} in no epic`), t.loose.done ? `, and ${t.loose.done === t.loose.total ? 'done' : `${t.loose.done} of them ${t.loose.done === 1 ? 'is' : 'are'} done`}.` : '.') : []));
+  ] : [h('section', { class: 'card' }, h('h2', {}, 'No epics yet'), h('p', { class: 'soft' }, `An epic is a larger result, such as “People can pay online”. An agent writes it out in full long before its turn, and divides it into stories when it comes.${o.guide.there ? ` The phases of ${o.guide.path} become epics when the first run plans.` : ''}`), isBlank(o) ? sayFirst(o) : '')]).concat(t.loose.total ? h('p', { class: 'soft small' }, h('a', { href: link(o.id, STORIES, EPIC, '0'), 'data-k': 'epic-0' }, `${plural(t.loose.total, 'story is', 'stories are')} in no epic`), t.loose.done ? `, and ${t.loose.done === t.loose.total ? 'done' : `${t.loose.done} of them ${t.loose.done === 1 ? 'is' : 'are'} done`}.` : '.') : []));
 }
 const checks = (lines) => h('ul', { class: 'checks' }, lines.map(([line, met]) => h('li', { class: met ? 'yes' : '' }, met ? icon('i-ok') : h('i'), h('span', {}, inline(line)))));
 const counted = (agents) => Object.entries(agents).map(([name, n]) => `${nameOf(name)} ${n}`).join(', ');
@@ -1036,7 +1056,7 @@ function toWrite(o, e) {
   const note = (sign, says, ...rest) => h('div', { class: 'note calm stuck' }, icon(sign), h('p', {}, says), rest);
   if (e.writing && isPlanning(o)) return note('i-plan', `${nameOf(o.live.provider)} is writing it out in full.`);
   if (e.write) return note('i-clock', `An agent writes it out in full ${inTurnOf(o)}.`);
-  const says = isBare(e) ? 'This is only a summary. Before it is divided into stories, an agent writes out all that there will be.' : 'An agent can write out all that there will be. What you wrote stays in it.';
+  const says = isBare(e) ? 'This is only a summary. An agent writes out all that there will be when its turn is closer.' : 'An agent can write out all that there will be. What it says already stays in it.';
   return note('i-plan', says, h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': 'write-out', onclick: () => writeOut(o, e) }, isBare(e) ? 'Write it out now' : 'Write it out')));
 }
 // One epic: what it says, how much of it is there, its stories and what came of them. 0 has the stories that are in none.
@@ -1065,9 +1085,10 @@ function drawEpic(o) {
     paint(parts.what, [e, page?.criteria, isPlanning(o) && o.live.provider, o.running && [o.live.stories, o.live.story]], () => [toWrite(o, e), e.goal || e.about || e.done_when ? [h('div', { class: 'prose' }, e.goal ? [h('h3', {}, 'Goal'), h('p', {}, inline(e.goal))] : '', prose(e.about)), page?.criteria.length ? [h('h3', {}, 'Done when'), checks(page.criteria.map((one) => [one.text, one.met]))] : ''] : h('p', { class: 'soft' }, 'It does not say yet what it is about.', '')]);
   }
   shows('list', Boolean(page));
-  paint(parts.list, [page?.stories, id, e?.state, waits, around(o)], () => {
+  paint(parts.list, [page?.stories, id, e?.state, waits, o.stories.ideas, around(o)], () => {
+    const ideas = id ? ideasOf(o, id) : [];
     const says = e?.state === 'later' ? `When its turn comes, an agent divides it into stories by what it says here.${page?.stories.length ? '' : ' You can add some yourself before that.'}` : !page?.stories.length && !waits ? 'There are no stories.' : '';
-    return [columnsOf(o, page?.stories || []), says ? h('p', { class: 'soft small' }, says) : ''];
+    return [ideas.length ? h('section', { class: 'card column is-backlog' }, h('header', {}, icon('i-plus'), h('h2', {}, 'Ideas to decide'), h('span', { class: 'num soft' }, String(ideas.length))), h('p', { class: 'soft small' }, `The agents noticed ${ideas.length === 1 ? 'this' : 'these'} in this epic. It stays open until you add or dismiss ${ideas.length === 1 ? 'it' : 'each'}.`), h('ul', {}, ideas.map((s) => ideaCard(o, s)))) : '', columnsOf(o, page?.stories || []), says ? h('p', { class: 'soft small' }, says) : ''];
   });
   if (shows('facts', Boolean(e && page))) {
     const begun = page.stories.some((s) => ['doing', 'ready', 'done'].includes(s.status) || s.branch);
@@ -1198,7 +1219,7 @@ function readStory(o, s) {
   const by = status === 'idea' ? '' : s.by === 'user' ? 'Written by you' : s.by ? `Written by ${nameOf(s.by)}` : '';
   const epic = proposed ? epicOf(o, o.stories.epic) : epicOf(o, s.epic);
   const lane = laneOf(proposed ? 'planned' : s.column || 'backlog');
-  const facts = [['State', h('span', { class: `in-lane is-${lane[0]}` }, icon(`i-${lane[0]}`), h('span', {}, h('b', {}, lane[1]), h('span', { class: 'soft small' }, says)))], status !== 'idea' && o.stories.epics.length && ['Epic', epic ? tagOf(o, epic) : 'None'], after.length && ['After', listed(after.map((title) => `“${title}”`))], s.built_by?.length && ['Built by', names(s.built_by)], s.reviewed_by?.length && ['Reviewed by', names(s.reviewed_by)], s.pr?.number && ['Pull request', pullOf(s, `#${s.pr.number}`)], s.sha && ['Commit', h('code', {}, s.sha.slice(0, 7))], by && ['Written by', s.by === 'user' ? 'You' : nameOf(s.by)]].filter(Boolean);
+  const facts = [['State', h('span', { class: `in-lane is-${lane[0]}` }, icon(`i-${lane[0]}`), h('span', {}, h('b', {}, lane[1]), h('span', { class: 'soft small' }, says)))], o.stories.epics.length > 0 && ['Epic', epic ? tagOf(o, epic) : 'None'], after.length && ['After', listed(after.map((title) => `“${title}”`))], s.built_by?.length && ['Built by', names(s.built_by)], s.reviewed_by?.length && ['Reviewed by', names(s.reviewed_by)], s.pr?.number && ['Pull request', pullOf(s, `#${s.pr.number}`)], s.sha && ['Commit', h('code', {}, s.sha.slice(0, 7))], by && ['Written by', s.by === 'user' ? 'You' : nameOf(s.by)]].filter(Boolean);
   const known = (some) => (some.length ? h('dl', {}, some.map(([name, what]) => h('div', {}, h('dt', {}, name), h('dd', {}, what)))) : '');
   const mayChange = ['proposed', 'waiting', 'todo', 'idea'].includes(status);
   const task = (one) => h('li', { class: status === 'done' ? 'yes' : '' }, status === 'done' ? icon('i-ok') : h('i'), h('div', {}, h('b', {}, inline(one.title)), one.about ? h('div', { class: 'prose' }, prose(one.about)) : '', h('p', { class: 'soft small' }, one.by ? `Noticed by ${nameOf(one.by)}` : '', mayChange ? h('button', { class: 'btn bare', 'aria-label': `Take out: ${one.title}`, onclick: async () => { if (await change(o, 'take out', { id: s.id, title: one.title }, 'It is an idea again, in Backlog')) sheet.close(); } }, 'Take out') : '')));
@@ -1219,7 +1240,7 @@ function writeStory(o, s, into) {
   const key = `${o.id}/story-${s ? s.id : 'new'}`;
   const kept = drafts.get(key);
   const { epics, epic: current, proposed } = o.stories;
-  // A story of a plan stays with it, and an idea is in no epic before it is in the list
+  // A story of a plan stays with it, and an idea is of the epic that it came up in
   const places = epics.length && !proposed.includes(s) && s?.status !== 'idea' ? epics.filter((e) => e.state !== 'done' || e.id === current || e.id === s?.epic) : [];
   const usual = s ? s.epic || 0 : into ?? (epics.find((e) => e.id === current && e.state !== 'done')?.id || 0);
   const was = kept ? JSON.parse(kept) : [s?.title || '', s?.about || '', s?.done_when || '', String(usual)];
@@ -1844,7 +1865,7 @@ function diff(patch) {
 }
 
 // --- Alerts on this device, also while the page is closed
-const alerts = { on: false, offer: false, busy: false, trouble: '', test: '', able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
+const alerts = { on: false, offer: false, busy: false, trouble: '', test: '', took: null, able: Boolean(isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification) };
 const packed = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unpacked = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function subscription() { return (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription(); }
@@ -1880,7 +1901,7 @@ async function follow(sub, at) {
   for (let seen = 0; alerts.test === 'sent'; drawAlerts()) {
     await new Promise((r) => { setTimeout(r, 1000); });
     const late = Date.now() > end; // before the question: a page that slept asks once more
-    seen = await tellPanel('asked', sub).then((reply) => reply.at, () => seen);
+    seen = await tellPanel('asked', sub).then((reply) => { alerts.took = reply.took; return reply.at; }, () => seen);
     if (!alerts.on) alerts.test = '';
     else if (seen >= at) alerts.test = 'here';
     else if (late) alerts.test = 'lost';
@@ -1946,13 +1967,25 @@ const TEST = {
   here: 'The test reached this device. If you saw nothing, allow notifications for this app in the settings of the device.',
   lost: 'The test did not reach this device. Set alerts up again, which gives the device a new address. If that does not help, let the browser show notifications and run in the background, in the settings of the device.',
 };
+// How long the last alert was on its way. A phone that saves battery holds it back
+const tookOf = (seconds) => (typeof seconds !== 'number' ? '' : seconds < 60 ? h('p', { class: 'soft small' }, `The last alert was here ${seconds < 2 ? 'at once' : `after ${span(seconds)}`}.`)
+  : h('p', { class: 'note' }, `The last alert was on its way for ${span(seconds)}. A device that saves battery holds alerts back. On Android, open the settings of your browser app, then Battery, and choose Unrestricted.`));
+async function openAlerts() {
+  showAlerts();
+  const sub = alerts.on && await subscription();
+  if (!sub) return;
+  alerts.took = await tellPanel('asked', sub).then((reply) => reply.took, () => null);
+  drawAlerts();
+}
+// What the device still shows from before says nothing new to somebody who looks at the panel
+const clearAlerts = async () => { for (const old of await (await navigator.serviceWorker?.getRegistration())?.getNotifications?.() || []) old.close(); };
 function showAlerts() {
   const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
   const blocked = alerts.able && Notification.permission === 'denied';
-  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, when a run looks stuck, and when it used a free reset that was about to expire. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
+  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, when a run looks stuck, and when it used a free reset that was about to expire. It works with this page closed, while the panel is open on your computer. While you are at the panel on any device, it stays quiet.'), h('p', { class: 'soft small' }, PRIVACY),
     !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
       : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
-        : alerts.on ? [alerts.test ? h('p', { class: `note${alerts.test === 'lost' ? '' : ' calm'}`, role: alerts.test === 'lost' ? 'alert' : 'status' }, TEST[alerts.test]) : '',
+        : alerts.on ? [alerts.test ? h('p', { class: `note${alerts.test === 'lost' ? '' : ' calm'}`, role: alerts.test === 'lost' ? 'alert' : 'status' }, TEST[alerts.test]) : '', alerts.test === 'sent' ? '' : tookOf(alerts.took),
           h('div', { class: 'acts' }, alerts.test === 'lost' ? h('button', { class: 'btn main of-overseer', onclick: async () => { if (await act(async () => { await turnOff(); return true; })) beginAlerts(false); } }, icon('i-bell'), 'Set up again') : '',
             h('button', { class: 'btn', disabled: alerts.test === 'sent', onclick: () => act(async () => sendTest(await subscription())) }, alerts.test === 'lost' ? '' : icon('i-bell'), 'Send a test'), h('button', { class: 'btn bare', onclick: () => change(turnOff, 'Alerts are off on this device') }, 'Turn off'))]
           : [alerts.trouble ? h('p', { class: 'note', role: 'alert' }, alerts.trouble) : '', alerts.busy ? h('p', { class: 'note calm', role: 'status' }, 'Turning on. The first time, the browser may take up to a minute to answer. You can close this window: it goes on.') : '',
@@ -1974,6 +2007,7 @@ ready = true;
 navigator.serviceWorker?.register('/worker.js').catch(() => {}); // a browser that refuses it shows its own page when the panel is closed
 await refresh();
 lookAtAlerts().then(draw).catch(() => {});
+if (!document.hidden) clearAlerts().catch(() => {});
 let beat = 0; // a tab in the background keeps its title and its sign up to date, at a slower pace
 setInterval(() => { beat += 1; if (!document.hidden || beat % 6 === 0) refresh(); }, POLL_MS);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; touched = Date.now(); clearAlerts().catch(() => {}); refresh(); });

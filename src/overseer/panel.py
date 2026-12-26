@@ -32,7 +32,7 @@ from .alerts import Alerts, CannotAlert, Seen, watch
 from .clips import Clips, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
-from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, writing_request
+from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, commits_of, done_since, turns_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
@@ -45,7 +45,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_heard, pass_on, questions_of, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
 from .updates import UPDATED_FROM, Updates, restart
 
@@ -348,11 +348,16 @@ class Project:
         running = self.running()
         ended = live.get("ended") if not running else None
         sign = self.stuck(live, turns, self._step(live, turns)) if running else None
-        asked = {f"{item.get('id')}/{_question_digest(item)}": item for item in store.open_and_answered()[0]}
+        book, (opened, answered) = StoryBook(self.root).read(), store.open_and_answered()
+
+        def key(item: Dict[str, Any]) -> str:
+            return f"{item.get('id')}/{_question_digest(item)}"
+
+        asked = {key(item): item for item in unsettled(book, opened)}
         return {
             "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
             "decisions": {key: str(item.get("title") or item.get("titulo") or item.get("id") or "") for key, item in asked.items()},
-            "stories": asks_of(view(StoryBook(self.root).read()), {str(item.get("id")) for item in asked.values()}),
+            "answered": [key(pair["item"]) for pair in answered], "stories": asks_of(view(book), {str(item.get("id")) for item in asked.values()}),
             "logins": self._lost_logins(), "reset": self._reset_lately(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
         }
@@ -388,7 +393,7 @@ class Project:
         if text is not None:
             self._texts[str(self.root / found.path)] = self.root / found.path
         return {
-            "path": found.path, "configured": found.configured, "there": text is not None, "tasks": tasks[:3], "more": max(0, len(tasks) - 3), "file": str(self.root / found.path) if text is not None else "",
+            "path": found.path, "configured": found.configured, "there": bool((text or "").strip()), "tasks": tasks[:3], "more": max(0, len(tasks) - 3), "file": str(self.root / found.path) if text is not None else "",
             "fresh": bool(found.path) and changes["paths"].get(found.path) == "A", "new": NEW_GUIDE,
         }
 
@@ -553,11 +558,12 @@ class Project:
     def brief(self) -> Dict[str, Any]:
         """A line of the list of projects."""
         live = self.live()
-        opened = DecisionStore(self.root, decisions_dir=self.config().decisions_dir).open_and_answered()[0]
+        book = StoryBook(self.root).read()
+        opened = unsettled(book, DecisionStore(self.root, decisions_dir=self.config().decisions_dir).open_and_answered()[0])
         return {
             "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": live["phase"],
             "provider": live.get("provider") or "", "role": live.get("role") or "", "cause": live.get("cause") or "",
-            "waiting": len(opened) + len(asks_of(view(StoryBook(self.root).read()), {str(item.get("id")) for item in opened})),
+            "waiting": len(opened) + len(asks_of(view(book), {str(item.get("id")) for item in opened})),
         }
 
     def overview(self) -> Dict[str, Any]:
@@ -661,7 +667,7 @@ class Project:
 
         opened, answered = store.open_and_answered()
         book = StoryBook(store.repo_root).read()
-        return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered if not is_heard(book, pair)]
+        return [shown(item, None) for item in unsettled(book, opened)] + [shown(pair["item"], pair["answer"]) for pair in answered if not is_heard(book, pair)]
 
     def media(self, item_id: str, story: str = "", question: str = "") -> Dict[str, Any]:
         """The pictures, clips and sounds of a decision, or of what a story asks: its own question, or a decision that is
@@ -880,6 +886,8 @@ class Project:
         by_story = way == "stories"
         if by_story:
             told = book.read()
+            if is_blank(told) and not says_what_to_build(self.root, find_guide(self.config())):
+                raise Refused("say first what to build here: write a guide, or add an epic or a story", 409)
             proposed = sum(s["status"] == "proposed" for s in told["stories"])
             if proposed and not told["changes"] and book.next() is None:
                 raise Refused(f"{'a story waits' if proposed == 1 else f'{proposed} stories wait'} for your approval first", 409)
@@ -1008,7 +1016,7 @@ class Panel:
                 self.alerts.tell("Alerts work", "Overseer will tell you here when it needs you.", only=endpoint)
                 return {"at": began}
             elif action == "asked":
-                return {"at": self.alerts.asked(endpoint)}
+                return {"at": self.alerts.asked(endpoint), "took": self.alerts.took(endpoint)}
             else:
                 raise Refused(f"unknown action: {action}")
         except CannotAlert as exc:
@@ -1163,7 +1171,12 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
 
         def _has_token(self) -> bool:
             """Another user of this machine, or a sandboxed process, can reach the port too."""
-            return keys.opens(self.headers.get("X-Overseer-Token", ""))
+            if not keys.opens(self.headers.get("X-Overseer-Token", "")):
+                return False
+            touched = self.headers.get("X-Overseer-Touched", "")  # a page in view says how many seconds ago somebody did something at it
+            if re.fullmatch(r"[0-9]{1,6}", touched):
+                panel.alerts.is_here(float(touched))
+            return True
 
         def _send(self, code: int, body: bytes, kind: str, policy: str = "default-src 'none'; sandbox", *, headers: Iterable[Tuple[str, str]] = (), length: int = -1, keep: str = "no-store") -> None:
             """With `length`, whoever calls writes the body."""

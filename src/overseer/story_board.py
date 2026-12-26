@@ -145,7 +145,7 @@ def far(epic: Mapping[str, Any]) -> str:
     """How far an epic is, in a few words."""
     count = f"{epic['done']} of {epic['total']} done" if epic["total"] and epic["state"] != "later" else plural(epic["total"], "story", "stories") + " so far" if epic["total"] else ""
     needs = f"{epic['needs']} {'needs' if epic['needs'] == 1 else 'need'} you" if epic["needs"] else ""
-    return ", ".join(filter(None, (count, needs, "more to come" if epic["more"] else "")))
+    return ", ".join(filter(None, (count, needs, "more to come" if epic["more"] else "", f"{plural(epic['ideas'], 'idea')} to decide" if epic["ideas"] else "")))
 
 
 def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -> List[str]:
@@ -170,8 +170,7 @@ def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -
 
 def _writing(epic: Mapping[str, Any]) -> str:
     """What an agent still has to say about an epic that is not built yet."""
-    bare = epic["state"] == "later" and epic["by"] != USER and not epic["written"]
-    return "being written out" if epic["writing"] else "will be written out" if epic["write"] else "only a summary" if bare else ""
+    return "being written out" if epic["writing"] else "will be written out" if epic["write"] else "only a summary" if epic["bare"] and epic["state"] == "later" else ""
 
 
 def one_epic(told: Mapping[str, Any], number: int, page: Mapping[str, Any], *, cols: int, color: bool) -> List[str]:

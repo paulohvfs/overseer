@@ -246,7 +246,7 @@ class TestTheBook(BookCase):
         [seen] = [s for s in self.seen()["stories"] if s["status"] == "waiting"]
         beam, bell = seen["questions"]
         self.assertEqual((beam["options"], beam["recommended"], beam["media"], bell["title"]), ([{"id": "keep", "text": "As it is"}, {"id": "B", "text": ""}], "keep", False, "Which bell?"))
-        self.assertEqual(asks_of(self.seen(), []), {f"{a['id']}/Which beam?": "A: Which beam?"})
+        self.assertEqual(asks_of(self.seen(), []), {f"beam/{_question_digest(self.book.read()['stories'][0]['questions'][0])}": "A: Which beam?"})
         for option, question in (("C", beam["question"]), ("keep", bell["question"]), ("keep", "of another time")):
             with self.subTest(option=option, question=question):
                 self.assertRaisesRegex(StoryRefused, "asks something else now", self.book.reply, a["id"], "", option, question)
@@ -519,7 +519,7 @@ class TestEpics(BookCase):
         self.assertEqual([e["title"] for e in self.book.wrote_epics(told, before, source="PLAN.md")], titles)
         self.assertEqual({name: self.of("Fair")[name] for name in self.FULL}, self.FULL)  # whole, with a fence of its own in it
         self.assertEqual((self.of("Fair")["written"], self.of("Hail")["about"], self.of("Hail")["written"]), (True, "Ice.", False))
-        self.assertEqual([e["title"] for e in to_write_out(self.book.read())], [])
+        self.assertEqual([e["title"] for e in to_write_out(self.book.read())], ["Hail"])  # there now too, and written with the next ones
         plan = plan_request(self.book.read(), guide="PLAN.md")
         self.assertIn("The epic below says all that there will be", plan)
         self.assertIn("Ten of them.", plan)
@@ -533,10 +533,10 @@ class TestEpics(BookCase):
         self.assertEqual([e["title"] for e in self.book.ask_to_write(mine["id"])], ["Shop"])
         self.assertTrue(next(e for e in self.seen()["epics"] if e["title"] == "Shop")["write"])
         before = to_write_out(self.book.read())
-        self.assertEqual([e["title"] for e in before], ["Shop"])
+        self.assertEqual([e["title"] for e in before], ["Shop", "Fair"])
         self.assertIn("**Shop** (the user wrote it: all that it says stays true, so keep it and add what is missing)\n\nPostcards.", write_request(self.book.read(), before, guide=""))
         self.book.edit_epic(mine["id"], title="Shop", about="Postcards and stamps.")
-        self.assertEqual(self.book.wrote_epics(read_epics(self.written("Shop"), ["Shop"]), before, source=""), [])  # they changed it meanwhile
+        self.assertEqual(self.book.wrote_epics(read_epics(self.written("Shop"), ["Shop"]), before[:1], source=""), [])  # they changed it meanwhile
         self.assertEqual((self.of("Shop")["about"], self.book.read()["write"]), ("Postcards and stamps.", []))
         every = self.book.ask_to_write(0)
         self.assertEqual([e["title"] for e in every], [e["title"] for e in self.book.read()["epics"] if e["state"] in ("later", "now") and not e["written"]])
@@ -552,6 +552,34 @@ class TestEpics(BookCase):
         night = self.of("Night")
         self.assertEqual(self.book.wrote_epics(read_epics(self.written("Night", "Day").replace("Ten of them", "Two of them"), []), [], source="PLAN.md"), [])  # these are there already
         self.assertEqual(self.of("Night"), night)
+
+    def test_epics_say_everything_long_before_their_turn(self) -> None:
+        self.plan(planned("A"))
+        self.book.wrote_epics(read_epics('{"epics": []}', [])._replace(phases=[{"title": f"Phase {n}", "about": "Ice.", "done": False} for n in range(1, 7)]), [], source="PLAN.md")
+        self.assertEqual([e["title"] for e in to_write_out(self.book.read())], ["Fair", "Phase 1", "Phase 2", "Phase 3"])  # A is not even built
+        for number in range(1, 4):
+            self.book.add_epic(f"Mine {number}", "All of it.")
+        self.assertEqual([e["title"] for e in to_write_out(self.book.read())], ["Fair"])  # the user wrote the three before it
+        self.book.ask_to_write(0)
+        self.assertEqual(len(to_write_out(self.book.read())), stories.MAX_WRITTEN)
+
+    def test_an_epic_stays_open_while_an_idea_from_it_waits(self) -> None:
+        def states() -> Dict[str, Tuple[str, int]]:
+            return {e["title"]: (e["state"], e["ideas"]) for e in self.seen()["epics"] if e["title"] in ("Night", "Fair")}
+
+        self.plan(planned("A"))
+        [a] = [s["id"] for s in self.book.read()["stories"] if s["title"] == "A"]
+        [moth, owl] = self.book.add_ideas([("Moths", "They come to the light.", 0), ("Owls", "", 0)], "codex", "Codex noticed it", a)
+        self.finish()
+        self.assertEqual(states(), {"Night": ("now", 2), "Fair": ("later", 0)})
+        self.plan(planned("B"))  # the next one begins all the same
+        self.assertEqual(states(), {"Night": ("open", 2), "Fair": ("now", 0)})
+        self.assertEqual([i["epic"] for i in self.seen()["ideas"]], [self.of("Night")["id"]] * 2)
+        self.book.remove(owl["id"])
+        self.assertEqual(self.book.take(moth["id"], 0)["epic"], self.of("Night")["id"])
+        self.assertEqual((states()["Night"], (self.book.next() or {})["title"]), (("open", 0), "Moths"))  # before what the next epic has
+        self.book.update(moth["id"], status="done", ended=1.0)
+        self.assertEqual(states()["Night"], ("done", 0))
 
     def test_an_answer_about_epics_that_cannot_be_used(self) -> None:
         for said, text in (("no JSON block", "Nothing."), ("no JSON block", '{"epics": 3}'), ("needs a `title`", '{"epics": [{"title": "Fair"}]}'), ("needs a `title`", '{"epics": ["Fair"]}'), ("not in it, or have another title: Fair", self.written("Night"))):
