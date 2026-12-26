@@ -173,6 +173,7 @@ def _epoch(raw: Any) -> Optional[float]:
         return None
 
 
+_LINE_RE = re.compile(r"(?m)^\W*OVERSEER_(?:IDEA|DONE_WHEN)\W*:.*$")  # the stories have it
 _SIGNAL_RE = re.compile(r"\s*\bOVERSEER_(?:STATUS|REVIEW): [A-Z_]+(?=\s|$)")  # for Overseer. The page shows the verdict in its own way.
 
 
@@ -242,7 +243,7 @@ class TurnLog:
         return entry
 
     def _say(self, text: str, at: Optional[float] = None) -> None:
-        text = _SIGNAL_RE.sub("", " ".join(text.split()))
+        text = _SIGNAL_RE.sub("", " ".join(_LINE_RE.sub("", text).split()))
         if text and not (self.entries and self.entries[-1]["kind"] == "say" and self.entries[-1]["label"] == text):
             self._add("say", text[:3000], at=at)
 

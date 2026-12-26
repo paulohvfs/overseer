@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from . import __version__, resets, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
@@ -43,6 +43,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
+from .stories import StoryBook, StoryRefused, asks_of, view
 from .team import JOBS, Team, load_team, save_team
 
 DEFAULT_PANEL_PORT = 4820
@@ -329,9 +330,11 @@ class Project:
         running = self.running()
         ended = live.get("ended") if not running else None
         sign = self.stuck(live, turns, self._step(live, turns)) if running else None
+        asked = {f"{item.get('id')}/{_question_digest(item)}": item for item in store.open_and_answered()[0]}
         return {
             "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
-            "decisions": {f"{item.get('id')}/{_question_digest(item)}": str(item.get("title") or item.get("titulo") or item.get("id") or "") for item in store.open_and_answered()[0]},
+            "decisions": {key: str(item.get("title") or item.get("titulo") or item.get("id") or "") for key, item in asked.items()},
+            "stories": asks_of(view(StoryBook(self.root).read()), {str(item.get("id")) for item in asked.values()}),
             "logins": self._lost_logins(), "reset": self._reset_lately(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
         }
@@ -529,7 +532,8 @@ class Project:
         opened = DecisionStore(self.root, decisions_dir=self.config().decisions_dir).open_and_answered()[0]
         return {
             "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": live["phase"],
-            "provider": live.get("provider") or "", "role": live.get("role") or "", "waiting": len(opened),
+            "provider": live.get("provider") or "", "role": live.get("role") or "", "cause": live.get("cause") or "",
+            "waiting": len(opened) + len(asks_of(view(StoryBook(self.root).read()), {str(item.get("id")) for item in opened})),
         }
 
     def overview(self) -> Dict[str, Any]:
@@ -577,7 +581,14 @@ class Project:
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": sum(len(r.get("commits") or []) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict)), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
+            "stories": self.stories(changes.get("branch") or ""),
         }
+
+    def stories(self, branch: str) -> Dict[str, Any]:
+        book = StoryBook(self.root).read()
+        # In the middle of a story the checkout is on the branch of that story
+        begun = StoryBook(self.root).of_branch(branch) if book["way"] == "stories" else None
+        return {**view(book), "base": begun["base"] if begun else branch}
 
     def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:
         config, team = self.config(), load_team(self.root)
@@ -797,8 +808,9 @@ class Project:
         self.send(writer.provider, "implement", writing_request(about), "next")
         return writer.provider
 
-    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None) -> None:
-        """Starts the loop, as `overseer continue` does in a terminal. With `keep` the goal is that of the next runs too."""
+    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None, *, way: str = "", deliver: str = "", merge: str = "") -> None:
+        """Starts the loop, as `overseer continue` does in a terminal. With `keep` the goal is that of the next runs too.
+        `way` says whether it goes step by step or story by story, and the next run is offered the same."""
         if self.running():
             raise Refused("Overseer already runs here", 409)
         if len(goal) > MAX_PROMPT_CHARS:
@@ -816,11 +828,40 @@ class Project:
         # Quota comes back by itself. A CLI that is not there, or a plan that ended, does not.
         if usage and not any(q.eligible or (always and q.status not in ("unavailable", "unpaid")) for q in quotas):
             raise Refused("nobody can work now: " + "; ".join(f"{name}: {q.reason or q.status}" for name, q in usage["quotas"].items()), 409)
+        book = StoryBook(self.root)
+        by_story = way == "stories"
+        if by_story:
+            told = book.read()
+            proposed = sum(s["status"] == "proposed" for s in told["stories"])
+            if proposed and not told["changes"] and book.next() is None:
+                raise Refused(f"{'a story waits' if proposed == 1 else f'{proposed} stories wait'} for your approval first", 409)
         remember_project(self.root)
-        if isinstance(keep, bool):
+        if way:
+            with _in_words_of_the_book():
+                book.choose(way=way, deliver=deliver, merge=merge)
+        if isinstance(keep, bool) and not by_story:
             save_goal(self.root, goal if keep else "")
-        tell.start_loop(self.root, goal.strip(), steps, always)
+        if by_story:
+            tell.start_stories(self.root, always)
+        else:
+            tell.start_loop(self.root, goal.strip(), steps, always)
         self._owner = (-1e9, None, False)
+
+    def change_stories(self, action: str, number: Any, told: Callable[[str], str]) -> Dict[str, Any]:
+        """What the user does with the stories. A run that waits for it sees it by itself."""
+        book, n = StoryBook(self.root), number if type(number) is int else 0
+        if max(len(told(name)) for name in ("text", "title", "done_when")) > MAX_PROMPT_CHARS:
+            raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
+        does: Dict[str, Callable[[], Any]] = {
+            "add": lambda: book.add(told("text"), told("done_when")), "edit": lambda: book.edit(n, title=told("title"), done_when=told("done_when")), "remove": lambda: book.remove(n),
+            "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
+        }
+        if action not in does:
+            raise Refused(f"unknown action: {action}")
+        with _in_words_of_the_book():
+            made = does[action]()
+        remember_project(self.root)
+        return {"id": made["id"]} if isinstance(made, dict) else {"count": made} if type(made) is int else {}
 
     def control(self, action: str) -> None:
         kind, _, said = action.partition(" ")
@@ -847,6 +888,14 @@ class Project:
             DecisionStore(self.root, decisions_dir=self.config().decisions_dir).withdraw(item_id)
         except AnswerRefused as exc:
             raise Refused(str(exc), 409) from exc
+
+
+@contextlib.contextmanager
+def _in_words_of_the_book() -> Iterator[None]:
+    try:
+        yield
+    except StoryRefused as exc:
+        raise Refused(str(exc), 409) from exc
 
 
 def _minutes(seconds: float) -> str:
@@ -989,7 +1038,9 @@ class Panel:
         if path == "/api/send":
             return {"result": project.send(told("agent"), told("role"), told("text"), told("mode"))}
         if path == "/api/start":
-            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"))
+            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
+        if path == "/api/stories":
+            return project.change_stories(told("action"), body.get("id"), told)
         if path == "/api/guide":
             return {"agent": project.write_guide(told("about"))}
         if path == "/api/control":

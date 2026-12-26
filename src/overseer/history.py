@@ -26,7 +26,7 @@ _LOG_RE = re.compile(r"^turn-(\d+)-([\w.-]+)-out\.md\.log$")
 _LABELS = {profile.label: role for role, profile in SPECIALISTS.items()}
 _STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
 _REPORT_RE = re.compile(r"^\W*status\b\W*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)\b", re.IGNORECASE | re.MULTILINE)
-_FOR_OVERSEER_RE = re.compile(r"^\W*(?:OVERSEER_(?:NEXT|STATUS|REVIEW)|suggested commit)\b\W*:.*$", re.IGNORECASE | re.MULTILINE)
+_FOR_OVERSEER_RE = re.compile(r"^\W*(?:OVERSEER_(?:NEXT|STATUS|REVIEW|IDEA|DONE_WHEN)|suggested commit)\b\W*:.*$", re.IGNORECASE | re.MULTILINE)
 _LINK_RE = re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)")
 _BLOCK_RE = re.compile(r"\s*(?:[-*+] |\d+[.)] |[#|>]|\*\*|```)")
 

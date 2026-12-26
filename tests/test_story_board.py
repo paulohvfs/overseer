@@ -1,0 +1,249 @@
+"""The stories in the terminal: what `/stories` and `overseer stories` show, and what they change."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import tempfile
+import time
+import unittest
+from typing import Any, Dict, List, Optional
+from unittest import mock
+
+from overseer.orchestrator import Overseer
+from overseer.stories import Plan, StoryBook, view
+from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, idea_rows, show, story_rows, usage
+from overseer.ui import visible_len
+
+from .helpers import CliCase, Harness, implement_then_approve, run_repl
+
+NOW = 1_800_000_000.0
+PR = {"number": 14, "url": "https://github.com/ada/bay/pull/14"}
+
+
+def plan(*titles: str, asks: str = "", new: bool = False) -> Plan:
+    stories = [{"title": t, "done_when": f"{t} is there", "after": [n - 1] if n else [], "asks": asks if n == 0 else ""} for n, t in enumerate(titles)]
+    return Plan("The bay at night", ["The pier"], ["The fair"], stories, new, "")
+
+
+class BoardCase(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name).resolve()
+        (self.root / "repo").mkdir()
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.book = StoryBook(self.root / "repo")
+
+    def plan(self, *titles: str, approved: bool = True, **what: Any) -> None:
+        self.book.planned(plan(*titles, **what), by="codex", source="PLAN.md", approved=approved)
+
+    def rows(self, *, cols: int = 100, opened: Optional[List[str]] = None, doing: Optional[Doing] = None, shell: bool = False, color: bool = False) -> List[str]:
+        return story_rows(view(self.book.read()), opened=opened or [], now=NOW, cols=cols, doing=doing, shell=shell, color=color)
+
+
+class TestRows(BoardCase):
+    def fill(self) -> None:
+        self.plan("Windows light up one by one", "Fishing boats come home at dusk", "Stars over the bay", "The harbor bell", "A lamp", "A gull")
+        self.book.update(1, status="done", ended=NOW - 60, pr={"number": 13, "url": "u"})
+        self.book.update(2, status="doing", pr=PR, stage="ci")
+        self.book.update(4, status="waiting", why="Which bell should ring?", after=[])
+        self.book.update(5, status="ready", pr=PR, after=[], why="GitHub asks for a second approval")
+        self.book.update(6, status="ready", branch="overseer/a-gull", after=[])
+        self.book.add_ideas(["Let the gulls sleep"], "claude", "Claude noticed it")
+
+    def test_what_is_shown_of_each(self) -> None:
+        self.fill()
+        doing = Doing(2, ["Write", "Checks", "Review", "CI", "Merge"], "Review", "codex")
+        text = "\n".join(self.rows(doing=doing))
+        for said in (
+            "  Stories   The bay at night, phase 2 of 3 · 1 of 6 done",
+            "  ! The harbor bell   Which bell should ring?\n    /stories reply 4 <answer>",
+            "GitHub asks for a second approval. Pull request 14 waits for you to merge it\n    https://github.com/ada/bay/pull/14",
+            "  ! A gull            Its branch waits for you to merge it\n    overseer/a-gull\n    /stories merged 6, once it is",
+            "  ◈ Fishing boats come home at dusk   pull request 14\n    Write ─ Checks ─ Codex reviews ─ CI ─ Merge",
+            "  ○ Stars over the bay   after Fishing boats come home at dusk",
+            "  ✓ Windows light up one by one   pull request 13 · merged ",
+            "  1 idea from the agents: /stories ideas",
+        ):
+            self.assertIn(said, text)
+        self.assertIn("overseer stories reply 4 <answer>", "\n".join(self.rows(shell=True)))
+        self.assertIn("It is not finished. The next run goes on with it", "\n".join(self.rows()))
+        self.book.update(4, decisions=["bell"])
+        self.assertIn("Which bell should ring?\n    /decisions", "\n".join(self.rows(opened=["bell"])))
+
+    def test_it_fits_in_every_terminal(self) -> None:
+        self.fill()
+        self.plan("A story with quite a long title that goes on and on for a while", "B", approved=False, asks="Is it a matter of taste, of money, or of both of them at the same time?")
+        told = view(self.book.read())
+        doing = Doing(2, ["Write", "Checks", "Review", "CI", "Merge"], "Write", "antigravity")
+        for cols in (40, 57, 80, 100, 160):
+            for color in (True, False):
+                rows = [*self.rows(cols=cols, doing=doing, color=color), *idea_rows(told, cols=cols, shell=True, color=color), *asks_row(told, [], cols=cols, color=color)]
+                rows += [usage(shell=shell, cols=cols) for shell in (True, False)]
+                for row in "\n".join(rows).splitlines():
+                    self.assertLessEqual(visible_len(row), cols, row)
+
+    def test_a_plan_to_approve(self) -> None:
+        self.plan("A lamp", "A bell", approved=False, asks="White or amber?")
+        text = "\n".join(self.rows())
+        for said in ("  2 stories to approve   planned by Codex from PLAN.md", "  1  A lamp\n     Done when A lamp is there\n     ! Needs you: White or amber?", "  2  A bell\n     Done when A bell is there\n     After 1", "/stories approve accepts them"):
+            self.assertIn(said, text)
+        self.book.ask_changes("Only the lamp")
+        self.assertIn("Your changes go to the planner: Only the lamp", "\n".join(self.rows()))
+        self.plan("A shop", approved=False, new=True)
+        self.assertIn("1 story to approve   proposed by Codex\n", "\n".join(self.rows()))
+
+    def test_nothing_yet(self) -> None:
+        self.assertEqual(self.rows(), ["  Stories   none yet", "", "  /stories start plans the next phase and shows it to you. /stories add puts one of yours in"])
+        self.assertIn("overseer continue --stories plans", " ".join(row.strip() for row in self.rows(shell=True)))
+
+    def test_which_step_a_story_is_at(self) -> None:
+        self.plan("A")
+        book = self.book.read()
+
+        def at(live: Dict[str, Any], **changes: Any) -> Doing:
+            return doing_now({"story": 1, **live}, {**book, **changes}, checks=True, review=True, push=True)
+
+        self.assertEqual(at({"phase": "turn", "role": "implement", "provider": "codex"}), Doing(1, ["Write", "Checks", "Review", "Push"], "Write", "codex"))
+        self.assertEqual(at({"phase": "turn", "role": "re_review", "provider": "claude"}).stage, "Review")
+        self.assertEqual(at({"phase": "verify", "provider": "codex"}, deliver="pr"), Doing(1, ["Write", "Checks", "Review", "CI", "Merge"], "Checks", ""))
+        self.assertEqual(at({"phase": "ci"}, deliver="pr").stage, "CI")
+        self.book.update(1, stage="merge")
+        self.assertEqual(at({"phase": "waiting"}, stories=self.book.read()["stories"], deliver="pr").stage, "Merge")
+        self.assertEqual(at({"phase": "waiting", "story": None}).story, None)
+        self.assertEqual(doing_now({}, book, checks=False, review=False, push=False), Doing(None, ["Write"], "", ""))
+
+    def test_what_waits_is_one_line(self) -> None:
+        self.assertEqual(asks_row(view(self.book.read()), [], cols=100, color=False), [])
+        self.plan("A", "B")
+        self.book.update(1, status="waiting", why="Which?")
+        self.assertEqual(asks_row(view(self.book.read()), [], cols=100, color=False), ["  ! A: Which?   /stories"])
+        self.book.update(2, status="ready")
+        self.assertEqual(asks_row(view(self.book.read()), [], cols=100, shell=True, color=False), ["  ! 2 stories need you   A: Which?   overseer stories"])
+
+
+class TestCommands(BoardCase):
+    def do(self, line: str, **how: Any) -> str:
+        went, said = change(self.book, line, color=False, **how)
+        self.assertEqual(went, said.startswith("  ✓"), said)
+        return said
+
+    def test_each_of_them(self) -> None:
+        self.plan("A", "B", approved=False)
+        self.assertEqual(self.do("change Only A"), "  ✓ The plan is made again with that  /stories start does it")
+        self.assertEqual(self.do("approve", running=True), "  ✓ 2 stories are in the list now")
+        self.assertEqual(self.do("ADD Mine", shell=True), "  ✓ Added “Mine”  overseer continue --stories builds it")
+        self.assertEqual(self.do("remove 2"), "  ✓ “B” is out of the list")
+        self.book.update(1, status="waiting", why="Which?")
+        self.assertEqual(self.do("reply 1 The left one"), "  ✓ “A” goes on with your answer  /stories start does it")
+        self.assertEqual(self.book.read()["stories"][1]["said"], "The left one")
+        self.book.update(1, status="waiting", why="Which?")
+        self.assertEqual(self.do("reply 1", running=True), "  ✓ “A” goes on")
+        self.book.add_ideas(["Paint it"], "claude", "x")
+        self.assertEqual(self.do("take 4"), "  ✓ “Paint it” is at the end of the list")
+        self.book.update(3, status="ready")
+        self.assertEqual(self.do("merged 3"), "  ✓ “Mine” is done")
+        self.do("deliver pr")
+        self.assertEqual(self.do("merge overseer", running=True), "  ✓ Overseer merges a pull request once it passes  From the next run on")
+        self.do("merge me")
+        self.assertEqual({k: self.book.read()[k] for k in ("deliver", "merge")}, {"deliver": "pr", "merge": "you"})
+
+    def test_what_is_wrong_is_said(self) -> None:
+        for line, said in (
+            ("reply", "Usage: /stories reply <number> [answer]"), ("remove A", "Usage: /stories remove <number>"), ("add", "Usage: /stories add <story>"), ("deliver", "Usage: /stories deliver <main|pr>"),
+            ("deliver ftp", "Usage: /stories deliver <main|pr>"), ("explode 1", "There is no `/stories explode`"), ("remove 9", "There is no story 9"), ("approve", "No story waits for your approval"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(said, self.do(line))
+
+    def test_what_only_shows_something(self) -> None:
+        def shown(argument: str) -> Optional[List[str]]:
+            return show(self.book, argument, opened=[], doing=None, cols=100, shell=False, color=False)
+
+        self.assertIn("left no idea", (shown("ideas") or [""])[0])
+        self.assertIsNone(shown("ideas are good"))
+        self.assertIsNone(shown("add help"))
+        text = " ".join("\n".join(shown("help") or []).split())
+        for form, what in FORMS:
+            self.assertIn(f"/stories {form}".rstrip(), text)
+            self.assertIn(what, text)
+        self.assertNotIn("nonstop", usage(shell=True, cols=100))
+
+
+class TestWhereTheyAreTyped(BoardCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.h = Harness(self.root / "h" if (self.root / "h").mkdir() is None else self.root, implement_then_approve)
+        self.book = StoryBook(self.h.repo)
+
+    def test_at_the_prompt(self) -> None:
+        with mock.patch.object(Overseer, "run_autonomous_loop") as ran:
+            run_repl(self.h.ov, ["/stories add Ring the bell", "/stories", "/stories start", "/stories nonstop"])
+        said = self.h.out.getvalue()
+        self.assertIn("Added “Ring the bell”", said)
+        self.assertIn("○ Ring the bell", said)
+        self.assertEqual([c.kwargs["always"] for c in ran.call_args_list], [False, True])
+        self.assertTrue(all(c.kwargs["stories"] for c in ran.call_args_list))
+        self.assertEqual((self.book.read()["way"], self.h.calls), ("stories", []))
+
+    def test_while_a_run_goes_on(self) -> None:
+        self.h.ov.handle_live_line("/stories start")
+        self.assertIn("A run is going on already", self.h.out.getvalue())
+        self.h.ov._wake.clear()
+        self.h.ov.handle_live_line("/stories add Ring the bell")
+        self.assertTrue(self.h.ov._wake.is_set())
+        self.assertIn("Added “Ring the bell”", self.h.notices())
+        self.assertNotIn("/stories start", self.h.notices().split("Added")[1])
+
+    def test_stories_that_wait_are_told_when_the_user_comes_back(self) -> None:
+        self.plan("A", approved=False)
+        self.assertEqual([row.split("   ")[0] for row in self.h.ov._waits(color=False)], ["  ! A story to approve"])
+
+
+class TestShell(CliCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.loops: List[Dict[str, Any]] = []
+
+    def run_(self, *argv: str) -> Any:
+        def loop(_ov: Overseer, *_goal: str, **how: Any) -> List[Any]:
+            self.loops.append(how)
+            return []
+
+        with mock.patch.object(Overseer, "run_autonomous_loop", loop):
+            return self.sb.run_cli(list(argv))
+
+    def told(self) -> Dict[str, Any]:
+        code, out, err = self.run_("--json", "stories")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_stories(self) -> None:
+        self.assertEqual(self.run_("stories", "add", "Ring", "the", "bell")[0], 0)
+        self.assertEqual([s["title"] for s in self.told()["stories"]], ["Ring the bell"])
+        code, out, _ = self.run_("stories")
+        self.assertEqual((code, "○ Ring the bell" in out), (0, True), out)
+        code, out, _ = self.run_("stories", "remove", "9")
+        self.assertEqual((code, "There is no story 9" in out), (1, True), out)
+        code, _, err = self.run_("stories", "nonstop")
+        self.assertEqual((code, "overseer continue --stories --always" in err), (2, True), err)
+
+    def test_continue_with_stories(self) -> None:
+        self.run_("continue", "--stories", "--always", "--deliver", "pr", "--merge", "overseer")
+        self.assertEqual((self.loops[-1]["stories"], self.loops[-1]["always"], self.loops[-1]["max_steps"]), (True, True, None))
+        told = self.told()
+        self.assertEqual((told["way"], told["deliver"], told["merge"]), ("stories", "pr", "overseer"))
+        self.run_("continue")
+        self.assertFalse(self.loops[-1]["stories"])
+        ran = len(self.loops)
+        for wrong in (["--deliver", "pr"], ["--stories", "a goal"], ["--stories", "--max-steps", "2"], ["--stories", "--deliver", "ftp"]):
+            self.assertEqual(self.run_("continue", *wrong)[0], 2, wrong)
+        self.assertEqual(len(self.loops), ran)
+
+
+if __name__ == "__main__":
+    unittest.main()

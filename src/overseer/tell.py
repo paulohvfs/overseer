@@ -2,7 +2,8 @@
 
 It is a process of its own (`python -m overseer.tell <repository> <provider> [<role>]`, the prompt in stdin), so that closing
 the panel does not end the work. The turn is the same as for `overseer "<prompt>"`: what it changes stays uncommitted. With
-`--loop [<steps>|always]` in place of the provider, it is the same as `overseer continue "<goal>"`.
+`--loop [<steps>|always]` in place of the provider, it is the same as `overseer continue "<goal>"`, and with
+`--stories [always]` the same as `overseer continue --stories`.
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ def start(repo_root: pathlib.Path, provider: str, role: str, prompt: str) -> Non
 
 def start_loop(repo_root: pathlib.Path, goal: str, max_steps: Optional[int], always: bool) -> None:
     _run([str(repo_root), "--loop", "always" if always else str(max_steps or "")], goal)
+
+
+def start_stories(repo_root: pathlib.Path, always: bool) -> None:
+    _run([str(repo_root), "--stories", "always" if always else ""], "")
 
 
 def _run(arguments: List[str], prompt: str) -> None:
@@ -49,9 +54,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     prompt = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
     try:
         overseer = Overseer(load_config(pathlib.Path(root)))
-        if provider == "--loop":
+        if provider in ("--loop", "--stories"):
             always = role == "always"
-            overseer.run_autonomous_loop(*([prompt] if prompt else []), max_steps=int(role) if role and not always else None, always=always)
+            overseer.run_autonomous_loop(*([prompt] if prompt else []), max_steps=int(role) if role and not always else None, always=always, stories=provider == "--stories")
             return 1 if overseer.loop_failed else 0
         outcome = overseer.ask(prompt, role=role, forced_provider=provider, forced_reason=f"the prompt is for {provider}")
     except (ConfigError, LockHeldError, StateDirError, OSError):

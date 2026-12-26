@@ -13,7 +13,7 @@ import pathlib
 import re
 import time
 import unicodedata
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
 from .live import project_dir, read_json
 from .state import atomic_write_json, encodable, guard_for, private_dir
@@ -69,7 +69,7 @@ def _long(value: Any) -> str:
 
 def slug(title: str) -> str:
     """The title as the name of a branch."""
-    plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    plain = unicodedata.normalize("NFKD", re.sub(r"['’]", "", title)).encode("ascii", "ignore").decode()
     words = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
     return words if len(words) <= 48 else words[:49].rpartition("-")[0] or words[:48]
 
@@ -161,7 +161,7 @@ class StoryBook:
         with self._change() as data:
             data.update({name: value for name, value in (("way", way), ("deliver", deliver), ("merge", merge)) if value})
 
-    def add(self, text: str) -> Story:
+    def add(self, text: str, done_when: str = "") -> Story:
         """A story of the user goes before what the agents planned, and after what the user added before."""
         text = _long(text)
         if not text:
@@ -170,7 +170,7 @@ class StoryBook:
         title = one_line(first, MAX_TITLE)
         said = "\n".join(filter(None, (first.strip() if title.endswith("…") else "", rest.strip())))
         with self._change() as data:
-            story = _new(data, title, by="user", status="todo", said=said)
+            story = _new(data, title, by="user", status="todo", said=said, done_when=_without_when(one_line(done_when, MAX_TITLE * 2)))
             stories = data["stories"]
             at = next((n for n, s in enumerate(stories) if s["status"] in ("todo", "proposed") and s["by"] != "user"), len(stories))
             stories.insert(at, story)
@@ -232,6 +232,10 @@ class StoryBook:
             data["changes"] = _long(text)
 
     # --- What a run does
+
+    def of_branch(self, branch: str) -> Optional[Story]:
+        """The story that is built on the branch, unless it is done."""
+        return next((s for s in self.read()["stories"] if branch and s["branch"] == branch and s["status"] not in CLOSED), None)
 
     def next(self) -> Optional[Story]:
         """The one to build now: first what was begun, then what the user has answered, then the list in its order."""
@@ -357,11 +361,25 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
     places = {s["id"]: n for n, s in enumerate(proposed, 1)}
     return {
         "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "source": book["source"], "phases": phases, "stories": rows, "done": done, "total": len(shown),
-        "needs": sum(s["status"] in ("waiting", "ready") for s in shown) + bool(proposed),
+        "needs": sum(s["status"] in ("waiting", "ready") for s in shown) + bool(proposed and not book["changes"]),
         "proposed": [{"id": s["id"], "title": s["title"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places]} for s in proposed],
         "planned_by": book["planned_by"], "is_new": book["is_new"], "changes": book["changes"],
         "ideas": [{"id": s["id"], "title": s["title"], "by": s["by"], "about": s["why"]} for s in stories if s["status"] == "idea"],
     }
+
+
+def asks_of(stories: Mapping[str, Any], opened: Collection[str]) -> Dict[str, str]:
+    """What the stories need from the user. One that waits for the answer to a decision counts as that decision."""
+    asks = {}
+    for story in stories["stories"]:
+        if story["status"] == "waiting" and set(opened).isdisjoint(story["decisions"]):
+            asks[f"{story['id']}/{story['why']}"] = f"{story['title']}: {story['why']}"
+        elif story["status"] == "ready":
+            asks[f"{story['id']}/ready"] = f"{story['title']}: its pull request waits for you to merge it"
+    proposed = stories["proposed"]
+    if proposed and not stories["changes"]:
+        asks[f"plan/{proposed[0]['id']}"] = f"{len(proposed)} stories to approve" if len(proposed) > 1 else "A story to approve"
+    return asks
 
 
 def _held_by(story: Story, known: Dict[int, Story]) -> List[int]:

@@ -135,6 +135,9 @@ class StoryLoop:
         finally:
             o.config.auto_push = pushes
             o._story = None
+            begun = self.book.of_branch(o.current_branch())
+            if begun and begun["status"] == "doing":
+                self._tell(f"The checkout stays on {begun['branch']}, because “{begun['title']}” is not finished", more=f"The next run goes on with it. `git switch {begun['base']}` goes back")
         return self._outcomes
 
     def _problem(self) -> str:
@@ -191,14 +194,14 @@ class StoryLoop:
             proposed = [s for s in stories if s["status"] == "proposed"]
             ready, waiting = ([s for s in stories if s["status"] == status] for status in ("ready", "waiting"))
             if proposed and not data["changes"]:
-                self._tell(f"{plural(len(proposed), 'story waits', 'stories wait')} for your approval", "warn", more="/stories shows them, and /stories approve starts them", about="ask")
+                self._tell(f"{plural(len(proposed), 'story waits', 'stories wait')} for your approval", "warn", more="/stories shows them, and /stories approve starts them")
                 if not o._goes_on() or not self._rest("The plan waits for your approval", "approve", tell=False):
                     break
                 continue
             now = next((n for n, p in enumerate(data["phases"]) if p["state"] == "now"), None)
             behind = [s for s in stories if s["status"] in ("todo", "waiting") and now is not None and s["phase"] is not None and s["phase"] < now]
             if not data["changes"] and (ready or behind or (waiting and not o._goes_on())):
-                self._tell(self._what_waits(ready, waiting), "warn", more="/stories shows them", about="ask")
+                self._tell(self._what_waits(ready, waiting), "warn", more="/stories shows them")
                 if not o._goes_on() or not self._rest(self._what_waits(ready, waiting), "merge" if ready else "stories", tell=False):
                     break
                 continue
@@ -326,7 +329,7 @@ class StoryLoop:
                 return False
         self.book.update(story["id"], status="waiting", why=why or "It could not be finished", decisions=decisions, stage="")
         o.loop_failed = False
-        self._tell(f"“{story['title']}” needs you: {why or 'it could not be finished'}", "warn", more="/stories shows what waits", about="ask")
+        self._tell(f"“{story['title']}” needs you: {why or 'it could not be finished'}", "warn", more="/stories shows what waits")
         return self._home()
 
     def _finish(self, story: Story, pull: Optional[Pull]) -> str:
@@ -477,7 +480,7 @@ class StoryLoop:
             except ForgeError as exc:
                 why = str(exc)
         self.book.update(story["id"], status="ready", stage="merge", why=why)
-        self._tell(f"Pull request {pull.number} passed and waits for you to merge it{f': {why}' if why else ''}", "warn" if why else "ok", more=pull.url, about="ask")
+        self._tell(f"Pull request {pull.number} passed and waits for you to merge it{f': {why}' if why else ''}", "warn" if why else "ok", more=pull.url)
         return ("ready" if self._home() else "stopped"), None
 
     def _body(self, story: Story) -> str:
@@ -586,9 +589,9 @@ class StoryLoop:
         if not plan.stories:
             self._tell(f"Nothing is left to plan: {plan.nothing}", "ok")
             return "nothing"
-        approved = o._goes_on() and not plan.is_new and not data["changes"]
+        approved = o._goes_on() and bool(guide) and not plan.is_new and not data["changes"]
         made = self.book.planned(plan, by=outcome.provider, source=guide, approved=approved)
-        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{plan.phase}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story")
+        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{plan.phase}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story", more="" if approved else "/stories shows them, and /stories approve starts them")
         return "planned"
 
 

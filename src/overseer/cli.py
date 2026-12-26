@@ -24,9 +24,10 @@ from .orchestrator import Overseer, TurnOutcome, command_meant, interrupted_noti
 from .panel import DEFAULT_PANEL_PORT, run as run_panel
 from .preflight import find_executable, path_outside_repo
 from .state import LockHeldError, StateDirError, git_dir, owner_is_running
+from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, view as view_stories
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
-KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "init"}
+KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "init"}
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, what a shell reports for a command stopped with Ctrl+C
 # More than it takes to stop what is running and release the lock. A process that is still here after
 # this lost the exception that was to end it: Python drops one raised inside a finalizer.
@@ -75,6 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_cont.add_argument("goal", nargs="*", help="Optional goal override")
     how_far = p_cont.add_mutually_exclusive_group()
     how_far.add_argument("--max-steps", type=int, help="Maximum autonomous steps per run (default: no limit)")
+    p_cont.add_argument("--stories", action="store_true", help="Go story by story: plan the next phase, and build one story, or with --always one after the other")
+    p_cont.add_argument("--deliver", choices=DELIVERIES, help="With --stories: send each story straight to the branch (main), or as a pull request (pr). It is remembered")
+    p_cont.add_argument("--merge", choices=MERGERS, help="With --deliver pr: who merges a pull request that passes. It is remembered")
     how_far.add_argument("--always", action="store_true", help="Keep going: wait when nobody has quota, and begin again after a pause, until nothing is left to do")
 
     p_panel = sub.add_parser("panel", help="Open the panel: every project and agent, live, in the browser")
@@ -96,6 +100,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ans.add_argument("item_id", help="Decision ID")
     p_ans.add_argument("option", help="Chosen option ID")
     p_ans.add_argument("note", nargs="*", help="Optional note")
+
+    p_stories = sub.add_parser("stories", help="Show the stories of the project, or change them: `overseer stories help`")
+    p_stories.add_argument("words", nargs="*", metavar="command", help="add, approve, change, reply, remove, merged, ideas, take, deliver or merge, and what it needs")
 
     sub.add_parser("init", help="Create a starter overseer.json in the repository root")
 
@@ -193,6 +200,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         with _exit_on_termination():
             return _run(list(sys.argv[1:] if argv is None else argv))
     except LockHeldError as exc:
+        print(f"[overseer] {plain_line(exc)}", file=sys.stderr)
+        return 1
+    except StoryRefused as exc:
         print(f"[overseer] {plain_line(exc)}", file=sys.stderr)
         return 1
     except StateDirError as exc:
@@ -370,13 +380,29 @@ def _run(raw_argv: List[str]) -> int:
         print(json.dumps({"ok": True, "answer": entry}, indent=2) if args.json else saved)
         return 0
 
+    if args.command == "stories":
+        words = " ".join(args.words)
+        if args.json and not words:
+            print(json.dumps(view_stories(StoryBook(repo_root).read()), indent=2, ensure_ascii=False))
+            return 0
+        if words.lower() in ("start", "nonstop"):
+            parser.error(f"`overseer continue --stories{' --always' if words.lower() == 'nonstop' else ''}` starts it")
+        remember_project(repo_root)
+        return 0 if overseer.stories_command(words, shell=True, color=supports_color()) else 1
+
+    if args.command == "continue" and (args.stories or args.deliver or args.merge):
+        if not args.stories:
+            parser.error("--deliver and --merge go with --stories")
+        if args.goal or args.max_steps is not None:
+            parser.error("with --stories the goal of a run is one story after the other. `overseer stories add` puts one of yours in")
+        StoryBook(repo_root).choose(way="stories", deliver=args.deliver or "", merge=args.merge or "")
     remember_project(repo_root)  # what is left runs agents here
     overseer.presence.typed(time.time())
     if args.command == "continue":
         goal = " ".join(args.goal).strip()
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
         try:
-            code = _loop_exit_code(overseer, overseer.run_autonomous_loop(goal, max_steps=args.max_steps, always=args.always))
+            code = _loop_exit_code(overseer, overseer.run_autonomous_loop(goal, max_steps=args.max_steps, always=args.always, stories=args.stories))
         except KeyboardInterrupt:
             if not interactive:
                 raise

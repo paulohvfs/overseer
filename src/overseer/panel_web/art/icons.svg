@@ -33,6 +33,7 @@
     <symbol id="i-bell" viewBox="0 0 20 20"><path d="M10 3C6.800 3 5 5.300 5 8.300C5 12 3.500 13 3.500 14.500H16.500C16.500 13 15 12 15 8.300C15 5.300 13.200 3 10 3ZM8 14.500C8 18 12 18 12 14.500"/></symbol>
     <symbol id="i-hourglass" viewBox="0 0 20 20"><path d="M5 3H15M5 17H15M6 3C6 8 9 8.500 9 10C9 11.500 6 12 6 17M14 3C14 8 11 8.500 11 10C11 11.500 14 12 14 17"/></symbol>
     <symbol id="i-install" viewBox="0 0 20 20"><path d="M10 3V12M6.500 8.800L10 12.300L13.500 8.800M3.500 13V17H16.500V13"/></symbol>
+    <symbol id="i-plan" viewBox="0 0 20 20"><path d="M8 5H17M8 10H17M8 15H17M3 5L4 6L5.800 4M3 10L4 11L5.800 9M3.500 15H5"/></symbol>
     <symbol id="i-checks" viewBox="0 0 20 20"><path d="M1.800 11L5.300 14.500L12.500 6.500M9.300 13.700L10.200 14.500L18 6.500"/></symbol>
     <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2.500L16.500 5V10C16.500 13.800 13.800 16.500 10 17.800C6.200 16.500 3.500 13.800 3.500 10V5ZM7 10L9.200 12.200L13.200 7.800"/></symbol>
     <symbol id="i-camera" viewBox="0 0 20 20"><path d="M2.500 6.500H6L7.500 4H12.500L14 6.500H17.500V16H2.500Z"/><circle cx="10" cy="11" r="2.800"/></symbol>

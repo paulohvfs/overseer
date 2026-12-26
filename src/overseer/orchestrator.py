@@ -51,7 +51,7 @@ from .quotas import ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
 from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
-from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, process_start
+from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start
 from .team import Team, job_of, load_team
 from .ui import (
     APP_SLUG,
@@ -73,7 +73,8 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
-from .stories import REVIEWER_RULE
+from .stories import REVIEWER_RULE, StoryBook, view as view_stories
+from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
 from .words import why as why_words
@@ -220,6 +221,7 @@ COMMANDS: Dict[str, Command] = {
         Command("/reset [codex]", "show the free resets of the quota, or use one now", "both"),
         Command("/decisions", "show what waits for your answer", "both"),
         Command("/answer <id> <option> [note]", "answer one of them", "both"),
+        Command("/stories [command]", "show the stories, add one, or have them built: /stories help", "both"),
         Command("/switch [<provider>|auto]", "choose who gets the turns", "both"),
         Command("/role [name|auto]", "choose what a turn is for", "prompt"),
         Command("/roles", "list those, with the model and effort of each", "prompt"),
@@ -1870,12 +1872,34 @@ class Overseer:
     def _open_decisions(self) -> List[Dict[str, Any]]:
         return [in_words(item) for item in self.decisions.open_and_answered()[0]]
 
+    def _waits(self, *, shell: bool = False, color: bool) -> List[str]:
+        """What waits for the user: decisions, and stories."""
+        opened, cols = self._open_decisions(), self._cols()
+        stories = asks_row(view_stories(StoryBook(self.repo_root).read()), {str(item["id"]) for item in opened}, cols=cols, shell=shell, color=color)
+        return [*waiting_row(opened, cols=cols, shell=shell, color=color), *stories]
+
+    def stories_command(self, argument: str, *, shell: bool = False, running: bool = False, color: bool) -> bool:
+        """Shows the stories, or does what the user wants with them. Returns whether it went well."""
+        book = StoryBook(self.repo_root)
+        told, lock = read_json(self.store.root / LIVE_NAME), self.store.read_lock()
+        here = isinstance(told, dict) and lock is not None and told.get("pid") == lock.get("pid") and owner_is_running(lock)
+        doing = doing_now(told, book.read(), checks=self.config.run_verify and bool(self.config.verify_command.strip()), review=self.reviews_are_on(), push=self.config.auto_push) if here else None
+        opened = {str(item["id"]) for item in self._open_decisions()}
+        rows = show_stories(book, argument, opened=opened, doing=doing, cols=self._cols(), shell=shell, color=color)
+        if rows is not None:
+            self._emit("\n".join(rows))
+            return True
+        went, said = change_stories(book, argument, shell=shell, running=running or here, color=color)
+        self._emit(said)
+        self._wake.set()  # a run may wait for this
+        return went
+
     def _tell_missed(self, *, color: bool) -> None:
         """At the start of a session: what was done while the user was away, and what waits for them."""
         now, cols = time.time(), self._cols()
         since = self.presence.gone_since(now)
         rows = away_row(done_since(since, self.store.root, self._git_bytes), now=now, cols=cols, color=color) if since is not None else []
-        rows += waiting_row(self._open_decisions(), cols=cols, color=color)
+        rows += self._waits(color=color)
         if rows:
             self._emit("\n".join([*rows, ""]))
         self._emit(format_notice("/continue starts the loop · /help lists the commands · or just say what you want", color=color))
@@ -1896,7 +1920,7 @@ class Overseer:
         rows = recap_rows(done, now=now, cols=cols, every=every, color=color) if done and done["work"] else [
             format_notice(f"Nothing was done since {clock(since, now)}" if since is not None else "No agent has worked here yet", color=color)
         ]
-        waiting = waiting_row(self._open_decisions(), cols=cols, shell=shell, color=color)
+        waiting = self._waits(shell=shell, color=color)
         return "\n".join([*rows, *(["", *waiting] if waiting else [])])
 
     def _tell_answer(self, outcome: TurnOutcome, *, color: bool) -> None:
@@ -2325,6 +2349,11 @@ class Overseer:
                 self._show_decisions_url(color=color)
         elif name == "/answer":
             self._answer_command(argument, color=color)
+        elif name == "/stories":
+            if argument.lower() in ("start", "nonstop"):
+                self._emit(format_notice("A run is going on already", kind="warn", more="/always on keeps it going" if self._always is not None else "/stop ends it", color=color))
+            else:
+                self.stories_command(argument, running=True, color=color)
         elif name == "/switch":
             self._switch_command(argument, color=color)
         elif name == "/queue":
@@ -3042,6 +3071,9 @@ class Overseer:
                     if self._story_loop:
                         outcomes = self._story_loop.run(draw_header=draw_header, auto_cross_review=auto_cross_review)
                     else:
+                        begun = StoryBook(self.repo_root).of_branch(self.current_branch())
+                        if begun:
+                            self._emit(format_notice(f"This goes into {begun['branch']}, the branch of the story “{begun['title']}”", kind="warn", more=f"/stop and `git switch {begun['base']}` for another", color=supports_color(self.out)))
                         outcomes = self._run_rounds(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
                     self._tell_end(outcomes, began, start, color=supports_color(self.out))
                     return outcomes
@@ -3078,7 +3110,7 @@ class Overseer:
         last = outcomes[-1] if outcomes else None
         fine = last is not None and last.ok and last.status != "PAUSED" and not (self.loop_failed or self._stop_requested or self._pause_requested)
         rule = format_rule("Done" if fine else "Paused" if self._pause_requested and not self._stop_requested else "Stopped", tail=span(now - began), cols=cols, color=color)
-        self._emit("\n".join(["", rule, "", *rows, *waiting_row(self._open_decisions(), cols=cols, color=color), ""]))
+        self._emit("\n".join(["", rule, "", *rows, *self._waits(color=color), ""]))
 
     def _run_rounds(
         self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool], fresh: bool = True
@@ -3677,6 +3709,16 @@ class Overseer:
                 continue
             if name == "/answer":
                 self._answer_command(argument, color=color)
+                continue
+            if name == "/stories":
+                if argument.lower() not in ("start", "nonstop"):
+                    self.stories_command(argument, color=color)
+                    continue
+                StoryBook(self.repo_root).choose(way="stories")
+                try:
+                    self.run_autonomous_loop(always=argument.lower() == "nonstop", stories=True, draw_header=False)
+                except KeyboardInterrupt:
+                    self._discard_queue_on_interrupt(color=color)
                 continue
             if name == "/new":
                 self.session.reset()

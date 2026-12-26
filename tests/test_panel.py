@@ -16,9 +16,11 @@ import xml.etree.ElementTree as ElementTree
 from typing import Any, Dict, Optional, Tuple
 from unittest import mock
 
-from overseer import accounts, live, orchestrator, panel, tell, ui
+from overseer import accounts, live, orchestrator, panel, story_loop, tell, ui
 from overseer.config import OverseerConfig
+from overseer.alerts import news
 from overseer.quotas import ProviderQuota
+from overseer.stories import Plan, StoryBook
 from overseer.team import TEAM_NAME, Team, load_team
 from overseer.about import instructions_of, models_of, skills_of
 
@@ -200,7 +202,8 @@ class TestItsFiles(unittest.TestCase):
         self.assertEqual(set(re.findall(r"'(\w+)'", names.group(1) if names else "")), set(pictures))
         ids = {e.get("id") for e in pictures["gear"].iter()} | {e.get("id") for e in pictures["icons"].iter()}
         for role in panel.SPECIALISTS:
-            self.assertLessEqual({f"hat-{role}", f"tool-{role}"}, ids)
+            wears = "explore" if role == "plan" and "replace(/plan$/, 'explore')" in script else role
+            self.assertLessEqual({f"hat-{wears}", f"tool-{wears}"}, ids)
             self.assertIn(f"  {role}: '", script.replace(", ", "\n  "))
             self.assertRegex(script.split("const JOBS = {")[1].split("}")[0], rf"\b{role}: 'i-")
         self.assertLessEqual(set(re.findall(r"'(i-[a-z0-9]+)'", script)), ids)
@@ -246,7 +249,7 @@ class TestItsFiles(unittest.TestCase):
     def test_each_kind_of_event_has_its_sign(self) -> None:
         script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
         signs = dict(re.findall(r"(\w+): '([\w-]+)'", script.split("const SIGNS = {")[1].split("}")[0]))
-        said = "".join(pathlib.Path(m.__file__).read_text(encoding="utf-8") for m in (orchestrator, ui))
+        said = "".join(pathlib.Path(m.__file__).read_text(encoding="utf-8") for m in (orchestrator, story_loop, ui))
         self.assertEqual(set(signs), set(re.findall(r'\babout="(\w+)"', said)))
         drawn = (panel.WEB_DIR / "art" / "icons.svg").read_text(encoding="utf-8")
         for sign in signs.values():
@@ -430,11 +433,18 @@ class TestStart(PanelCase):
         with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b" Draw \n"))):
             made.return_value.loop_failed = False
             self.assertEqual(tell.main([str(self.h.repo), "--loop", "3"]), 0)
-            made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=3, always=False)
+            made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=3, always=False, stories=False)
         with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b"Draw"))):
             made.return_value.loop_failed = False
             self.assertEqual(tell.main([str(self.h.repo), "--loop", "always"]), 0)
-            made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=None, always=True)
+            made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=None, always=True, stories=False)
+
+    def test_the_process_builds_stories(self) -> None:
+        for how, always in (("", False), ("always", True)):
+            with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b""))):
+                made.return_value.loop_failed = always
+                self.assertEqual(tell.main([str(self.h.repo), "--stories", how]), int(always))
+                made.return_value.run_autonomous_loop.assert_called_once_with(max_steps=None, always=always, stories=True)
 
     def test_a_project_where_overseer_runs_goes_to_the_list_by_itself(self) -> None:
         other = self.h.repo.parent / "running"
@@ -443,6 +453,91 @@ class TestStart(PanelCase):
         (other / ".overseer" / "lock.json").write_text(json.dumps({"pid": os.getppid()}), encoding="utf-8")
         self.assertNotIn("running", [r["name"] for r in self.get("found")["found"]])
         self.assertIn(str(other), [p["path"] for p in self.get("projects")["projects"]])
+
+
+class TestStories(PanelCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.h = Harness(self.root, implement_then_approve, claude_5h=10.0)
+        self.open_panel(self.h.repo)
+        self.book = StoryBook(self.h.repo)
+        usage = mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": []})
+        usage.start()
+        self.addCleanup(usage.stop)
+
+    def plan(self, *titles: str, approved: bool = False) -> None:
+        self.book.planned(Plan("Night", [], [], [{"title": t, "done_when": "it is there", "after": [], "asks": ""} for t in titles], False, ""), by="codex", source="PLAN.md", approved=approved)
+
+    def told(self) -> Dict[str, Any]:
+        return self.get("overview")["stories"]
+
+    def do(self, action: str, number: Any = None, **said: str) -> Tuple[int, Dict[str, Any]]:
+        return self.post("stories", action=action, id=number, **said)
+
+    def test_the_user_does_all_of_it_from_the_page(self) -> None:
+        self.plan("A", "B")
+        self.assertEqual(([s["title"] for s in self.told()["proposed"]], self.told()["needs"], self.told()["base"]), (["A", "B"], 1, "main"))
+        self.assertEqual([p["waiting"] for p in self.get("projects")["projects"]], [1])
+        self.assertEqual(self.do("edit", 1, title="A bell", done_when="it rings"), (200, {}))
+        self.assertEqual(self.do("change", text="Less"), (200, {}))
+        self.assertEqual(self.told()["changes"], "Less")
+        self.assertEqual(self.do("approve"), (200, {"count": 2}))
+        self.assertEqual(self.do("add", text="Mine", done_when="it works"), (200, {"id": 3}))
+        self.assertEqual(self.do("remove", 2), (200, {}))
+        self.assertEqual([(s["title"], s["done_when"]) for s in self.told()["stories"]], [("Mine", "it works"), ("A bell", "it rings")])
+        self.book.update(1, status="waiting", why="Which?")
+        self.assertEqual(self.do("reply", 1, text="That one")[0], 200)
+        self.book.add_ideas(["Paint it"], "claude", "x")
+        self.assertEqual(self.do("take", 4)[0], 200)
+        self.book.update(3, status="ready")
+        self.assertEqual(self.do("merged", 3), (200, {}))
+        self.assertEqual([(s["title"], s["status"]) for s in self.told()["stories"]], [("A bell", "todo"), ("Paint it", "todo"), ("Mine", "done")])
+
+    def test_what_it_refuses(self) -> None:
+        for code, action, number, said in ((400, "explode", 1, "unknown action"), (409, "remove", 7, "no story 7"), (409, "remove", "1", "no story 0"), (409, "approve", None, "no story waits"), (409, "add", None, "say what the story is")):
+            with self.subTest(action=action):
+                got, reply = self.do(action, number)
+                self.assertEqual((got, said in reply["error"]), (code, True), reply)
+        self.assertEqual(self.do("add", text="x" * (panel.MAX_PROMPT_CHARS + 1))[0], 400)
+        self.assertEqual(self.ask("/api/stories", {"project": self.id, "action": "approve"}, X_Overseer_Token="")[0], 403)
+
+    def test_a_run_of_stories_starts_and_the_choice_is_kept(self) -> None:
+        with mock.patch.object(tell, "_run") as ran:
+            self.assertEqual(self.post("start", goal="", way="stories", deliver="pr", merge="overseer", always=True)[0], 200)
+            ran.assert_called_once_with([str(self.h.repo), "--stories", "always"], "")
+            told = self.told()
+            self.assertEqual((told["way"], told["deliver"], told["merge"]), ("stories", "pr", "overseer"))
+            self.assertEqual(self.post("start", goal="Draw", way="steps")[0], 200)
+            ran.assert_called_with([str(self.h.repo), "--loop", ""], "Draw")
+            self.assertEqual((self.told()["way"], self.told()["deliver"]), ("steps", "pr"))
+            self.assertEqual(self.post("start", goal="", way="stories", deliver="ftp")[0], 409)
+            self.plan("A")
+            self.assertEqual(self.post("start", goal="", way="stories"), (409, {"error": "a story waits for your approval first"}))
+            self.assertEqual(ran.call_count, 2)
+            self.do("change", text="Less")  # it can plan again
+            self.assertEqual(self.post("start", goal="", way="stories")[0], 200)
+
+    def test_what_is_told_on_the_phone(self) -> None:
+        project = panel.Project(self.h.repo)
+        before = project.seen()
+        self.plan("A", "B")
+        self.assertEqual(news(before, project.seen()), [("repo: your call", "2 stories to approve")])
+        self.book.approve()
+        before = project.seen()
+        (self.h.repo / ".overseer" / "decisions.json").write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": ["a", "b"]}]), encoding="utf-8")
+        self.book.update(1, status="waiting", why="Which beam?", decisions=["beam"])
+        self.assertEqual(news(before, project.seen()), [("repo: your call", "Which beam?")])  # once
+        before = project.seen()
+        self.book.update(2, status="ready")
+        self.assertEqual(news(before, project.seen()), [("repo: your call", "B: its pull request waits for you to merge it")])
+
+    def test_the_branch_of_a_story_is_not_the_branch_of_the_project(self) -> None:
+        self.plan("A", approved=True)
+        git(self.h.repo, "checkout", "-qb", "overseer/a")
+        self.book.update(1, branch="overseer/a", base="main", status="doing")
+        self.assertEqual(self.told()["base"], "overseer/a")  # the next run goes step by step, on this branch
+        self.book.choose(way="stories")
+        self.assertEqual(self.told()["base"], "main")
 
 
 class TestEndedPlan(PanelCase):

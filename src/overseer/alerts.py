@@ -264,7 +264,7 @@ def news(before: Optional[Seen], seen: Seen) -> List[Tuple[str, str]]:
     if before is None:
         return []
     name, found = seen["name"], []
-    asked = [title for key, title in seen["decisions"].items() if key not in before["decisions"]]
+    asked = [title for kind in ("decisions", "stories") for key, title in seen.get(kind, {}).items() if key not in before.get(kind, {})]
     if asked:
         found.append((f"{name}: your call", asked[0] if len(asked) == 1 else f"{asked[0]}, and {len(asked) - 1} more"))
     locked = [who for who in seen.get("logins", {}) if who not in before.get("logins", {})] if seen["running"] else []

@@ -97,6 +97,10 @@ class StoryCase(unittest.TestCase):
         self.answers: Dict[str, List[str]] = {}  # by title: what the turns that build it say, instead of being done
         self.verdicts: List[str] = []
         self.h = Harness(self.root, self.turn)
+        (self.h.repo / "PLAN.md").write_text("# The bay\n\n- [x] The pier\n- [ ] The bay at night\n", encoding="utf-8")
+        git(self.h.repo, "add", "PLAN.md")
+        git(self.h.repo, "commit", "-qm", "docs: the plan")
+        git(self.h.repo, "push", "-q", "origin", "main")
         self.book = StoryBook(self.h.repo)
         self.github = FakeGitHub(self.h.origin)
         for name, value in (("GitHub", lambda _place, _root: self.github), ("place_of", lambda _url: Place("github.com", "a/b")), ("MAX_CI_FIXES", 1), ("CI_LOOK_SECONDS", 0.01), ("NO_CI_SECONDS", 0.05), ("CI_STARTS_SECONDS", 0.05), ("MERGE_LOOK_SECONDS", 0.05)):
@@ -180,6 +184,13 @@ class TestStoryRun(StoryCase):
         self.assertTrue(wait_for(lambda: self.status() == {"Sell postcards": "proposed"} and self.phase() == "waiting"), self.h.notices())
         self.book.approve()
         self.assertTrue(wait_for(lambda: self.status() == {"Sell postcards": "done"}), self.h.notices())
+
+    def test_a_plan_without_a_guide_waits_too(self) -> None:
+        (self.h.repo / "PLAN.md").unlink()
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.phase() == "waiting"), self.h.notices())
+        self.assertEqual(self.status(), {"Light the pier": "proposed", "Ring the bell": "proposed"})
+        self.assertIn("/stories approve starts them", self.h.notices())
 
     def phase(self) -> object:
         return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("phase")
@@ -310,6 +321,27 @@ class TestPullRequests(StoryCase):
         self.assertNotIn("notes-of-the-user.txt", self.h.origin_files())
         self.assertEqual(self.github.dropped, ["overseer/light-the-pier", "overseer/ring-the-bell"])
         self.assertTrue(self.h.ov.config.auto_push)
+
+    def test_a_run_that_is_stopped_says_where_the_checkout_is(self) -> None:
+        self.go()
+        self.book.approve()
+        turn = self.turn
+
+        def stops(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            done = turn(h, provider, role, prompt, out)
+            h.ov.handle_live_line("/stop")
+            return done
+
+        self.h.new_overseer(stops)
+        self.go()
+        self.assertEqual((self.status()["Light the pier"], git(self.h.repo, "branch", "--show-current")), ("doing", "overseer/light-the-pier"))
+        self.assertIn("The checkout stays on overseer/light-the-pier, because “Light the pier” is not finished", self.h.notices())
+        self.h.new_overseer(lambda _h, provider, role, _prompt, out: reply(provider, role, out, "OVERSEER_NEXT: DONE\n"))
+        self.h.ov.run_autonomous_loop("Something else", draw_header=False)
+        self.assertIn("This goes into overseer/light-the-pier, the branch of the story “Light the pier”", self.h.notices())
+        self.h.new_overseer(self.turn)
+        self.go()
+        self.assertEqual((self.status()["Light the pier"], self.branches()), ("done", ["main"]))
 
     def test_a_failed_check_goes_back_to_an_agent(self) -> None:
         self.plans = [a_plan("Light the pier")]
