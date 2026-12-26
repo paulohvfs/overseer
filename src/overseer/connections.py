@@ -58,7 +58,7 @@ class Service:
     fixed: bool = False  # it comes from somewhere else, such as a plugin, and is not taken out here
 
     def to_dict(self) -> Dict[str, Any]:
-        return dataclasses.asdict(self)
+        return {**dataclasses.asdict(self), "called": plain_name(self.name) or self.name}
 
 
 class Cli(NamedTuple):
@@ -246,14 +246,20 @@ def name_for(where: str) -> str:
     return (re.sub(r"^(?:mcp-)?server-|^mcp-|(?:-mcp)?-server$|-mcp$", "", name) or name)[:40]
 
 
+def plain_name(name: str) -> str:
+    """One that every CLI takes: `plugin:context7:context7` is context7, and `claude.ai Linear` is Linear."""
+    last = re.sub(r"^claude\.ai\s+", "", name.strip().rpartition(":")[2])
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", last).strip("-_")[:40]
+
+
 def wanted(where: str, name: str = "", keys: str = "") -> Wanted:
     """What the user typed. Each line of `keys` is a header or a variable: `NAME: value` or `NAME=value`."""
     where = where.strip()
     if not where or len(where) > MAX_WHERE or "\n" in where:
         raise NotConnected("say where the service is: its address, or the command that starts it")
-    name = name.strip() or name_for(where)
+    name = plain_name(name) or name_for(where)
     if not _NAME_RE.fullmatch(name):
-        raise NotConnected("the name has letters, numbers, `-` and `_`, and up to 40 of them")
+        raise NotConnected("give it a name, with letters or numbers")
     pairs, is_url = [], where.startswith(("http://", "https://"))
     for line in filter(None, map(str.strip, keys.splitlines())):
         found = re.fullmatch(r"([A-Za-z0-9-]+)\s*[:=]\s*(\S.*)" if is_url else r"([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(\S.*)", line)

@@ -252,8 +252,10 @@ function crest(project) {
   return h('span', { class: 'crest', vars: { '--hue': String(n % 360) } }, icon(`c-${(n >>> 9) % 8}`));
 }
 
-// --- Where the user is: #/<project>/<agent>/<tab>/<log>, or #/<project>/stories
+// --- Where the user is: #/<project>/<agent>/<tab>/<log>, #/<project>/stories, or #/<project>/connections
 const [STORIES, EPICS, EPIC] = ['stories', 'epics', 'epic']; // the page of the stories, and what else it shows
+const LINKS = 'connections';
+const ofAgent = () => (route.agent === STORIES || route.agent === LINKS ? '' : route.agent);
 let route = {};
 function readRoute() {
   const [project = '', agent = '', tab = '', log = ''] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
@@ -297,7 +299,7 @@ async function refresh(must) {
     if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await call('/api/projects')); renew(); drawUpdate(); }
     ticks += 1;
     if (!data.projects.some((p) => p.id === route.project)) route.project = '';
-    const asked = { ...route, agent: route.agent === STORIES ? '' : route.agent };
+    const asked = { ...route, agent: ofAgent() };
     if (!asked.project) {
       data.overview = null;
       draw();
@@ -312,7 +314,7 @@ async function refresh(must) {
       wants.push(call(query('/api/about', { project: asked.project, agent: asked.agent })).then((about) => { data.about = { ...about, project: asked.project }; }));
     }
     const [overview, turn] = await Promise.all(wants);
-    if (JSON.stringify({ ...asked, agent: asked.agent || (route.agent === STORIES ? STORIES : '') }) !== JSON.stringify(route)) return;
+    if (JSON.stringify({ ...asked, agent: asked.agent || (ofAgent() ? '' : route.agent) }) !== JSON.stringify(route)) return;
     data.overview = overview;
     if (!document.hidden) await comeBack(asked.project);
     data.epic = !asked.agent && turn ? { ...turn, project: asked.project } : null;
@@ -404,7 +406,8 @@ function drawRail() {
   const waiting = overview ? loose(overview).length : 0;
   const t = overview?.stories;
   const far = !t ? '' : overview.live.role === 'plan' ? 'Being planned' : t.total || t.past.length ? [['working', 'working'], ['todo', 'to do'], ['planned', 'planned']].map(([key, words]) => [t.stories.filter((s) => s.column === key).length, words]).filter(([n]) => n).slice(0, 2).map(([n, words]) => `${n} ${words}`).join(' · ') || 'All done' : t.proposed.length ? `${t.proposed.length} to approve` : 'None yet';
-  paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, waiting, far, t?.needs, alerts.on], () => {
+  const linked = overview ? linksInWords(overview) : '';
+  paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, waiting, far, t?.needs, linked, alerts.on], () => {
     const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => GONE[look].rail, ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
     const elsewhere = data.projects.reduce((n, p) => n + (p.id === route.project ? 0 : p.waiting || 0), 0);
     return [
@@ -414,6 +417,7 @@ function drawRail() {
         h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: openAlerts }, icon('i-bell'))),
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
       overview && h('a', { class: 'go of-overseer', href: link(route.project, STORIES), 'aria-current': route.agent === STORIES && 'page', 'data-k': STORIES }, h('span', { class: 'face of-overseer' }, icon('i-board')), h('span', {}, h('b', {}, 'Plan'), h('span', { class: 'small' }, t.needs ? `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` : far)), t.needs ? h('span', { class: 'badge', title: `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` }, String(t.needs)) : ''),
+      overview && h('a', { class: 'go of-overseer', href: link(route.project, LINKS), 'aria-current': route.agent === LINKS && 'page', 'data-k': LINKS }, h('span', { class: 'face of-overseer' }, icon('i-plug')), h('span', {}, h('b', {}, 'Connections'), h('span', { class: 'small' }, linked))),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
         face(a[0], { role: a[1] === 'working' ? a[2] : '', state: stateOf(a[1], a[5]) }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
       h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
@@ -473,18 +477,19 @@ function draw() {
   if (shown !== wanted) {
     shown = wanted;
     painted.delete(view);
-    view.replaceChildren(...(route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), ...(route.tab === EPIC ? [h('div', { class: 'two' }, h('div', { class: 'stack' }, part('far', 'section', 'card'), part('what', 'section', 'card about-epic'), part('list', 'div', 'columns')), h('div', { class: 'stack' }, part('facts', 'section', 'card'), part('decided', 'section', 'card'), part('history', 'section', 'card')))]
+    view.replaceChildren(...(route.agent === LINKS ? [part('top', 'header', 'top'), part('problem', 'div'), part('list', 'div', 'services')] : route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), ...(route.tab === EPIC ? [h('div', { class: 'two' }, h('div', { class: 'stack' }, part('far', 'section', 'card'), part('what', 'section', 'card about-epic'), part('list', 'div', 'columns')), h('div', { class: 'stack' }, part('facts', 'section', 'card'), part('decided', 'section', 'card'), part('history', 'section', 'card')))]
       : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')])] : route.agent
       ? [part('problem', 'div'), part('hero', 'section', `hero ${ownOf(route.agent)}`), part('say', 'section', `card say ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent))]
       : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
-        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team'), part('links', 'section', 'card links')))]));
+        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team')))]));
     scrollTo(0, 0);
+    if (route.agent === LINKS) askServices(o);
   }
   const problems = [o.problem, o.unread].filter(Boolean);
   if (o.running && !o.live.talks) problems.push('This run uses an older Overseer: you can watch it, but not control it from here. Restart it to use the buttons.');
   const sign = o.running && o.stuck;
   paint(parts.problem, [problems, sign?.kind, sign?.text, o.live.provider, route.agent, o.live.talks], () => [problems.map((p) => h('p', { class: 'note' }, p)), sign ? stuck(o, sign) : '']);
-  if (route.agent === STORIES) ({ [EPICS]: drawEpics, [EPIC]: drawEpic }[route.tab] || drawStories)(o); else if (route.agent) drawAgent(o); else drawOverview(o);
+  if (route.agent === STORIES) ({ [EPICS]: drawEpics, [EPIC]: drawEpic }[route.tab] || drawStories)(o); else if (route.agent === LINKS) drawLinks(o); else if (route.agent) drawAgent(o); else drawOverview(o);
   const worker = o.agents.find((a) => a.state === 'working');
   const waiting = loose(o).length + o.stories.needs;
   signTab(o, o.running);
@@ -564,7 +569,6 @@ function drawOverview(o) {
   ]);
   drawStage(o);
   paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks], () => team(o));
-  paint(parts.links, [o.id], () => h('header', {}, h('div', {}, h('h2', {}, 'Connections'), h('p', { class: 'soft small' }, 'What the agents can use besides the project, such as Figma or an issue tracker.')), h('button', { class: 'btn', 'data-k': 'services', onclick: () => openServices(o) }, icon('i-plug'), 'Manage')));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   // Nothing gets to CI before a review approved it
@@ -1357,105 +1361,121 @@ function team(o) {
 const KNOWN_SERVICES = [['Figma', 'https://mcp.figma.com/mcp'], ['Linear', 'https://mcp.linear.app/mcp'], ['Notion', 'https://mcp.notion.com/mcp'], ['Sentry', 'https://mcp.sentry.dev/mcp'], ['Context7', 'https://mcp.context7.com/mcp']];
 const LOGS_IN = ['claude', 'codex'];
 const onThisComputer = ['127.0.0.1', 'localhost'].includes(location.hostname);
-const links = { of: '', told: {}, logins: {} };
+const links = { of: '', told: {}, logins: {}, at: 0 };
 const askedOf = (o) => o.agents.filter((a) => !a.plan).map((a) => a.name);
-async function askServices(o, name) {
-  links.told[name] = await call(`/api/connections?project=${o.id}&agent=${name}`).catch((error) => ({ services: [], trouble: error.message === 'gone' ? 'The panel is closed.' : error.message }));
-  showServices(o);
+async function askService(o, name) {
+  const came = await call(`/api/connections?project=${o.id}&agent=${name}`).catch((error) => ({ services: [], trouble: error.message === 'gone' ? 'The panel is closed.' : error.message }));
+  if (links.of === o.id) { links.told[name] = came; draw(); }
 }
-function openServices(o) {
-  if (links.of !== o.id) Object.assign(links, { of: o.id, told: {}, logins: {} });
-  openSheet('Connections', h('div', { class: 'stack services', id: 'services' }));
-  showServices(o);
-  for (const name of askedOf(o)) askServices(o, name);
+// Asking starts the services, so it is done when somebody comes to look, and not again within a minute
+function askServices(o, again) {
+  if (links.of !== o.id) Object.assign(links, { of: o.id, told: {}, logins: {}, at: 0 });
+  if (again) links.told = {};
+  else if (Date.now() - links.at < 60000 && askedOf(o).every((name) => links.told[name])) return;
+  links.at = Date.now();
+  for (const name of askedOf(o)) askService(o, name);
 }
 const changeService = (o, name, action, service, body = {}) => call('/api/connections', { project: o.id, agent: name, action, name: service, ...body });
-function showServices(o) {
-  const at = document.getElementById('services');
-  if (!at || links.of !== o.id) return;
+// One service has another name where a plugin or the account brought it. What the user added gives the name and the address.
+function servicesOf(o) {
   const names = askedOf(o);
-  const all = [...new Map(names.flatMap((name) => links.told[name]?.services || []).map((s) => [s.name, s])).values()].sort((a, b) => a.name.localeCompare(b.name));
-  const waits = names.filter((name) => !links.told[name]);
-  const has = (s) => names.map((name) => [name, links.told[name]?.services.find((one) => one.name === s.name)]);
-  const own = all.filter((s) => has(s).some(([, one]) => one && !one.fixed));
-  const card = (s) => h('section', { class: 'service' }, h('h3', {}, s.name), h('p', { class: 'soft small mono' }, s.where), h('ul', {}, has(s).filter(([name, one]) => one || links.told[name]).map(([name, one]) => serviceRow(o, name, s, one))));
-  paint(at, [links.told, links.logins, names], () => [
-    h('p', { class: 'soft' }, 'What the agents reach besides the project, through MCP. Each agent has its own list and its own login, in its own CLI. Overseer keeps no keys and no logins.'),
-    own.map(card),
-    waits.length ? h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `Asking ${waits.map(nameOf).join(' and ')}`) : own.length ? '' : h('p', {}, 'No agent has one yet.'),
-    names.filter((name) => links.told[name]?.trouble).map((name) => h('p', { class: 'note', role: 'alert' }, `${nameOf(name)}: ${links.told[name].trouble}`)),
-    all.length > own.length ? h('details', {}, h('summary', {}, `${all.length - own.length} more from accounts and plugins`), all.filter((s) => !own.includes(s)).map(card)) : '',
-    h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'service-add', onclick: () => addService(o) }, icon('i-plus'), 'Connect a service'), h('button', { class: 'btn', 'data-k': 'service-again', disabled: waits.length > 0, onclick: () => { links.told = {}; openServices(o); } }, icon('i-again'), 'Look again')),
+  const told = links.of === o.id ? links.told : {};
+  const all = [...new Map(names.flatMap((name) => told[name]?.services || []).sort((a, b) => b.fixed - a.fixed).map((s) => [s.called.toLowerCase(), s])).values()].sort((a, b) => a.called.localeCompare(b.called));
+  const has = (s) => names.flatMap((name) => { const mine = (told[name]?.services || []).filter((one) => one.called.toLowerCase() === s.called.toLowerCase()); return mine.length ? mine.map((one) => [name, one]) : [[name, undefined]]; });
+  return { names, told, all, has, own: all.filter((s) => !s.fixed) };
+}
+function linksInWords(o) {
+  const { own, has } = servicesOf(o);
+  const wants = own.filter((s) => has(s).some(([, one]) => one?.state === 'login')).length;
+  return wants ? `${wants} ${wants === 1 ? 'needs' : 'need'} a login` : own.length ? plural(own.length, 'service') : 'Tools and services';
+}
+function drawLinks(o) {
+  const { names, told, all, has, own } = servicesOf(o);
+  const waits = names.filter((name) => !told[name]);
+  const card = (s) => h('section', { class: 'card service' }, h('h2', {}, s.called), h('p', { class: 'soft small mono' }, s.where), h('ul', {}, has(s).filter(([name, one]) => one || (told[name] && s.name !== 'codex_apps')).map(([name, one]) => serviceRow(o, name, s, one, has(s).filter(([, its]) => its).map(([n]) => n)))));
+  paint(parts.top, [o.id, waits.length > 0], () => [h('div', { class: 'what' }, h('h1', {}, 'Connections'), h('p', {}, 'What the agents reach besides the project, through MCP. Each one has its own list and its own login, in its own CLI. Overseer keeps no keys and no logins.')),
+    h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': 'service-again', disabled: waits.length > 0, onclick: () => { askServices(o, true); draw(); } }, icon('i-again'), 'Look again'), h('button', { class: 'btn main of-overseer', 'data-k': 'service-add', onclick: () => addService(o) }, icon('i-plus'), 'Connect a service'))]);
+  paint(parts.list, [o.id, told, links.logins, names], () => [
+    names.filter((name) => told[name]?.trouble).map((name) => h('p', { class: 'note', role: 'alert' }, `${nameOf(name)}: ${told[name].trouble}`)),
+    waits.length ? h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `Asking ${listed(waits.map(nameOf))}`) : '',
+    own.length ? h('div', { class: 'cards' }, own.map(card)) : waits.length ? '' : h('section', { class: 'card' }, h('h2', {}, 'Nothing connected yet'), h('p', { class: 'soft' }, 'Connect a design tool, an issue tracker or the docs of a library, and the agents use it in their turns.')),
+    all.length > own.length ? fold(`${o.id}/brought`, `Show ${all.length - own.length} more from accounts and plugins`, () => h('div', { class: 'cards' }, all.filter((s) => s.fixed).map(card))) : '',
   ]);
 }
 const HOW_IT_IS = { ready: ['i-ok', 'Ready'], login: ['i-key', 'Needs a login'], failed: ['i-warn', 'Does not answer'], off: ['i-off', 'Off'], asks: ['i-hold', 'Asks before each use'], there: ['i-ok', 'Added'] };
-function serviceRow(o, name, service, one) {
-  const key = `${name}/${service.name}`;
+const broughtBy = (s) => (!s.fixed ? '' : s.name.startsWith('plugin:') ? ', from a plugin' : s.name.startsWith('claude.ai ') || s.name === 'codex_apps' ? ', from the account' : '');
+function serviceRow(o, name, service, one, having) {
+  const key = `${name}/${one ? one.name : service.called}`;
   const login = links.logins[key];
-  const does = async (action, done) => { if (await act(() => changeService(o, name, action, service.name).then(() => true), done)) askServices(o, name); };
+  const does = async (action, done) => { if (await act(() => changeService(o, name, action, one.name).then(() => true), done)) askService(o, name); };
   const [sign, word] = one ? HOW_IT_IS[one.state] : ['i-minus', 'Not connected'];
-  const told = !one ? '' : one.state === 'failed' ? one.why : one.state === 'asks' ? 'Nobody can answer it in the middle of a run, so there it is refused.' : one.state === 'there' ? 'If it wants a login, open agy in this project, type /mcp, choose it and then Authenticate.' : '';
+  const told = !one ? '' : one.state === 'failed' ? one.why : one.state === 'asks' ? 'Nobody can answer it in the middle of a run, so there it is refused.' : one.state === 'there' ? 'If it wants a login, open agy in this project, type /mcp, choose it and then Authenticate.' : one && !one.fixed && having.filter((n) => n === name).length > 1 ? 'It is here twice, so you can remove this one.' : '';
   const acts = [
-    !one ? h('button', { class: 'btn', 'data-k': `${key}-add`, onclick: () => addService(o, service, [name]) }, icon('i-plus'), 'Connect') : '',
-    one && ['login', 'failed'].includes(one.state) && LOGS_IN.includes(name) && !login && /^https?:/.test(service.where) ? h('button', { class: `btn${one.state === 'login' ? ' main of-overseer' : ''}`, 'data-k': `${key}-login`, onclick: () => logInTo(o, name, service.name) }, icon('i-key'), 'Log in') : '',
+    !one ? h('button', { class: 'btn', 'data-k': `${key}-add`, onclick: () => addService(o, service, [name], having) }, icon('i-plus'), 'Connect') : '',
+    one && ['login', 'failed'].includes(one.state) && LOGS_IN.includes(name) && !login && /^https?:/.test(one.where) ? h('button', { class: `btn${one.state === 'login' ? ' main of-overseer' : ''}`, 'data-k': `${key}-login`, onclick: () => logInTo(o, name, one.name) }, icon('i-key'), 'Log in') : '',
     one?.state === 'asks' ? h('button', { class: 'btn', 'data-k': `${key}-allow`, onclick: () => does('allow', `${nameOf(name)} uses it without asking`) }, 'Allow') : '',
-    one && !one.fixed ? h('button', { class: 'btn bare', 'data-k': `${key}-remove`, 'aria-label': `Remove ${service.name} from ${nameOf(name)}`, title: 'Remove', onclick: () => { if (confirm(`Remove ${service.name} from ${nameOf(name)}?${name === 'claude' ? '' : ` It goes from every project of ${accountOf(o.agents.find((a) => a.name === name))}.`}`)) does('remove', `${nameOf(name)} does not have it any more`); } }, icon('i-remove')) : '',
+    one && !one.fixed ? h('button', { class: 'btn bare', 'data-k': `${key}-remove`, 'aria-label': `Remove ${service.called} from ${nameOf(name)}`, title: 'Remove', onclick: () => { if (confirm(`Remove ${service.called} from ${nameOf(name)}?${name === 'claude' ? '' : ` It goes from every project of ${accountOf(o.agents.find((a) => a.name === name))}.`}`)) does('remove', `${nameOf(name)} does not have it any more`); } }, icon('i-remove')) : '',
   ];
-  return h('li', { class: ownOf(name) }, face(name, { tiny: true }), h('div', {}, h('b', {}, nameOf(name)), h('p', { class: `small how is-${one ? one.state : 'none'}` }, icon(sign), h('span', {}, word, one?.tools != null ? `, ${plural(one.tools, 'tool')}` : '')), told ? h('p', { class: 'small soft' }, told) : ''), h('div', { class: 'acts' }, acts), login ? loginSteps(o, name, service.name, login) : '');
+  return h('li', { class: ownOf(name) }, face(name, { tiny: true }), h('div', {}, h('b', {}, nameOf(name)), h('p', { class: `small how is-${one ? one.state : 'none'}` }, icon(sign), h('span', {}, word, one?.tools != null ? `, ${plural(one.tools, 'tool')}` : '', one ? broughtBy(one) : '')), told ? h('p', { class: 'small soft' }, told) : ''), h('div', { class: 'acts' }, acts), login ? loginSteps(o, name, one.name, login) : '');
 }
 // The login is on a page of the service. After it, the browser goes to an address of this computer, where the CLI waits.
 function loginSteps(o, name, service, login) {
-  const stop = h('button', { class: 'btn bare', onclick: () => { delete links.logins[`${name}/${service}`]; showServices(o); changeService(o, name, 'cancel', service).catch(() => 0); } }, 'Cancel');
+  const stop = h('button', { class: 'btn bare', onclick: () => { delete links.logins[`${name}/${service}`]; draw(); changeService(o, name, 'cancel', service).catch(() => 0); } }, 'Cancel');
   if (login.state === 'failed') return h('div', { class: 'login' }, h('p', { class: 'note', role: 'alert' }, `It did not work: ${login.why}`), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => logInTo(o, name, service) }, icon('i-again'), 'Try again'), stop));
   if (!login.link) return h('div', { class: 'login' }, h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `${nameOf(name)} is asking for the login page`), stop);
   const address = h('input', { type: 'url', placeholder: 'http://localhost…', 'aria-label': 'Address of the last page', autocomplete: 'off', 'data-k': `${name}-${service}-address` });
   const bring = (event) => { event.preventDefault(); act(() => changeService(o, name, 'address', service, { address: address.value }).then(() => true)); };
   const elsewhere = h('form', { class: 'say plain', onsubmit: bring }, h('label', { class: 'small soft' }, 'The page after it opens only on the computer of Overseer. If your browser says that it cannot open it, copy its address and paste it here.', address), h('button', { class: 'btn' }, 'Done'));
-  return h('div', { class: 'login' }, h('p', { class: 'small' }, `Log in as the account that ${nameOf(name)} should use here. This window sees by itself when it is done.`), h('div', { class: 'acts' }, h('a', { class: 'btn main of-overseer', href: login.link, target: '_blank', rel: 'noopener noreferrer', 'data-k': `${name}-${service}-page` }, 'Open the login page', icon('i-out')), stop),
+  return h('div', { class: 'login' }, h('p', { class: 'small' }, `Log in as the account that ${nameOf(name)} should use here. This page sees by itself when it is done.`), h('div', { class: 'acts' }, h('a', { class: 'btn main of-overseer', href: login.link, target: '_blank', rel: 'noopener noreferrer', 'data-k': `${name}-${service}-page` }, 'Open the login page', icon('i-out')), stop),
     onThisComputer ? h('details', {}, h('summary', {}, 'The last page did not open?'), elsewhere) : elsewhere);
 }
 async function logInTo(o, name, service) {
   const key = `${name}/${service}`;
   const mine = links.logins[key] = { state: 'starting', link: '' };
-  showServices(o);
+  draw();
   try {
     await changeService(o, name, 'login', service);
     while (links.logins[key] === mine && !['done', 'failed'].includes(mine.state)) {
       await new Promise((then) => setTimeout(then, mine.link ? 1500 : 400));
-      if (!sheet.open && links.logins[key] === mine && document.hidden) continue; // they are on the other page
       Object.assign(mine, await call(`/api/connections?project=${o.id}&agent=${name}&login=${encodeURIComponent(service)}`));
-      showServices(o);
+      draw();
     }
   } catch (error) { Object.assign(mine, { state: 'failed', why: error.message }); }
   if (links.logins[key] !== mine) return;
-  if (mine.state === 'done') { delete links.logins[key]; toast(`${nameOf(name)} is logged in to ${service}`); await askServices(o, name); }
-  showServices(o);
+  if (mine.state === 'done') { delete links.logins[key]; toast(`${nameOf(name)} is logged in to ${service}`); await askService(o, name); }
+  draw();
 }
-function addService(o, service, only) {
+function addService(o, service, only, having = []) {
   const names = askedOf(o);
   const where = h('input', { value: service?.where || '', placeholder: 'https://mcp.example.com/mcp', 'aria-label': 'Address or command', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', required: true, maxLength: 2000 });
-  const name = h('input', { value: service?.name || '', placeholder: 'From its address', 'aria-label': 'Name', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxLength: 40 });
+  const name = h('input', { value: service?.called || '', placeholder: 'From its address', 'aria-label': 'Name', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxLength: 40 });
   const keys = h('textarea', { placeholder: 'Authorization: Bearer …', 'aria-label': 'Keys', autocomplete: 'off', spellcheck: 'false' });
-  const who = names.map((n) => [n, h('input', { type: 'checkbox', checked: !only || only.includes(n) })]);
+  const who = names.map((n) => [n, h('input', { type: 'checkbox', checked: having.includes(n) ? false : !only || only.includes(n), disabled: having.includes(n) })]);
+  const trouble = h('div', { role: 'alert' });
+  const says = (words) => trouble.replaceChildren(...(words ? [h('p', { class: 'note' }, inline(words))] : []));
   const go = h('button', { class: 'btn main of-overseer' }, icon('i-plus'), 'Connect');
   const save = async (event) => {
     event.preventDefault();
     const chosen = who.filter(([, box]) => box.checked).map(([n]) => n);
-    if (!chosen.length) { toast('Choose at least one agent', true); return; }
+    if (!chosen.length) { says('Choose at least one agent.'); return; }
+    says('');
     go.disabled = true;
-    const came = await Promise.all(chosen.map((n) => changeService(o, n, 'add', name.value.trim(), { where: where.value, keys: keys.value }).then(() => '', (error) => `${nameOf(n)}: ${error.message}`)));
-    const troubles = came.filter(Boolean);
-    if (troubles.length) toast(troubles.join('. '), true);
-    if (troubles.length === chosen.length) { go.disabled = false; return; }
-    links.told = {};
-    openServices(o);
+    const came = await Promise.all(chosen.map((n) => changeService(o, n, 'add', name.value.trim(), { where: where.value, keys: keys.value }).then(() => '', (error) => (error.message === 'gone' ? 'the panel is closed' : error.message))));
+    // What stops all of them is said once
+    const troubles = [...new Set(came.filter(Boolean))].map((words) => { const who = chosen.filter((_, i) => came[i] === words); return sentence(who.length === chosen.length ? words.charAt(0).toUpperCase() + words.slice(1) : `${listed(who.map(nameOf))}: ${words}`); }).join(' ');
+    if (came.every(Boolean)) { says(troubles); go.disabled = false; return; }
+    if (troubles) toast(troubles, true);
+    const went = chosen.filter((_, i) => !came[i]);
+    sheet.close();
+    toast(`Connected to ${listed(went.map(nameOf))}`);
+    for (const n of went) askService(o, n);
   };
   openSheet('Connect a service', h('form', { class: 'stack say plain write', onsubmit: save },
     service ? '' : h('div', { class: 'known' }, h('span', { class: 'small soft' }, 'Often used'), h('div', { class: 'acts' }, KNOWN_SERVICES.map(([label, address]) => h('button', { class: 'btn', type: 'button', onclick: () => { where.value = address; name.value = label.toLowerCase(); } }, label)))),
     h('label', { class: 'small soft' }, 'Its address, or the command that starts it', where), h('label', { class: 'small soft' }, 'Name (optional)', name),
-    h('fieldset', {}, h('legend', { class: 'small soft' }, 'Who gets it'), who.map(([n, box]) => h('label', { class: ownOf(n) }, box, face(n, { tiny: true }), h('span', {}, h('b', {}, nameOf(n)), h('span', { class: 'small soft' }, n === 'claude' ? 'In this project only' : `In every project of ${accountOf(o.agents.find((a) => a.name === n))}`))))),
+    h('fieldset', {}, h('legend', { class: 'small soft' }, 'Who gets it'), who.map(([n, box]) => h('label', { class: ownOf(n) }, box, face(n, { tiny: true }), h('span', {}, h('b', {}, nameOf(n)), h('span', { class: 'small soft' }, having.includes(n) ? 'Has it already' : n === 'claude' ? 'In this project only' : `In every project of ${accountOf(o.agents.find((a) => a.name === n))}`))))),
     h('details', {}, h('summary', {}, 'It needs a key, not a login'), h('label', { class: 'small soft' }, 'One in each line: a header for an address, or a variable for a command. It goes to the CLI of the agent, which keeps it in its own settings.', keys)),
-    h('div', { class: 'acts' }, go, h('button', { class: 'btn bare', type: 'button', onclick: () => openServices(o) }, 'Back'))));
+    trouble, h('div', { class: 'acts' }, go, h('button', { class: 'btn bare', type: 'button', onclick: () => sheet.close() }, 'Cancel'))));
   if (!service) where.focus();
 }
 // An agent that the user does not pay for any more, and the way back

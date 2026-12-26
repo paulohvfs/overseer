@@ -26,7 +26,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - A story that waited gets what was merged meanwhile, and an agent resolves the conflicts before the pull request is opened.
 - A newer version shows up in the corner of the page, on the computer and on the phone, with what is new in it. One press updates Overseer and brings the page back, and a run that goes on nonstop comes along after its step.
 - The panel opens pages of the project, such as a gallery that the agents build or a coverage report, on the computer and on the phone. They are at the top of the overview, and always show the file as it is now.
-- Connections, on the overview: what the agents reach through MCP, such as Figma or Linear, in one place for the three of them. You connect a service by its address or its command, log in from there, and take it out again. Each agent keeps its own list and its own login in its own CLI, of the account that it uses in this project. In the terminal: `/connections` and `overseer connections`.
+- Connections, a page next to the plan: what the agents reach through MCP, such as Figma or Linear, in one place for the three of them. You connect a service by its address or its command, log in from there, and take it out again. What one of them already has from a plugin or its account goes to the others with one press. Each agent keeps its own list and its own login in its own CLI, of the account that it uses in this project. In the terminal: `/connections` and `overseer connections`.
 - Decisions and answers show video clips too, next to images and sounds. Each one has a picture from inside it, its length, and whether it has sound. It plays at once, and from it you go to the clips of the other answers and choose.
 
 ### Changed

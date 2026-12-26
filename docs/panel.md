@@ -87,15 +87,17 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 ## Connect a service
 
-"Connections", on the overview, is what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the window shows, for each service, how it is for each of them.
+"Connections", next to the plan, is what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the page shows, for each service, how it is for each of them.
 
 **Connect.** Choose a service that is known, or give the address of another one, or the command that starts it, and which agents get it. If it wants a key, open "It needs a key, not a login" and write it as the service tells you: Overseer gives it to the CLI and keeps nothing.
 
-**Log in.** Each agent logs in by itself, as the account that you choose on the page of the service. On another device, such as a phone, the last page of the login does not open, because it is on the computer of Overseer: copy its address and paste it in the window. Antigravity logs in only on its own screen: open `agy` in the project, type `/mcp`, choose the service, and then Authenticate.
+**Log in.** Each agent logs in by itself, as the account that you choose on the page of the service. On another device, such as a phone, the last page of the login does not open, because it is on the computer of Overseer: copy its address and paste it into the page. Antigravity logs in only on its own screen: open `agy` in the project, type `/mcp`, choose the service, and then Authenticate.
 
 **Whom it counts for.** With Claude a service is for you in this project only. Codex and Antigravity keep one list for each account, so what you connect there is in every project that uses that account. [An account for this project](configuration.md#another-account-for-this-repository) keeps them apart.
 
 **Without asking.** What you connect here is used without a question to you, because in the middle of a run nobody is there to answer. A service that you gave to Codex yourself may say "Asks before each use", and then a run cannot use it until you press "Allow". Think of what the service lets an agent do before you connect it: [What Overseer does on your machine](safety.md#agents-run-without-permission-prompts).
+
+**From a plugin or an account.** What an agent has from there is at the end of the page, and "Connect" gives it to the others. Overseer does not take it out: turn the plugin off in the CLI of that agent.
 
 What you change counts from the next turn of that agent. Some services limit how often a free account may read from them, and agents that work all night reach such a limit soon.
 

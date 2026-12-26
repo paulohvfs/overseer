@@ -16,7 +16,7 @@ from unittest import mock
 
 from overseer import connections, panel
 from overseer.config import OverseerConfig
-from overseer.connections import Login, NotConnected, Wanted, allow, cli_of, connect, disconnect, name_for, services, wanted
+from overseer.connections import Login, NotConnected, Wanted, allow, cli_of, connect, disconnect, name_for, plain_name, services, wanted
 
 from .helpers import Harness, implement_then_approve
 from .test_panel import PanelCase
@@ -114,6 +114,13 @@ class TestWhatTheUserTypes(unittest.TestCase):
             with self.subTest(where=where):
                 self.assertEqual(name_for(where), name)
 
+    def test_a_name_of_one_cli_is_good_for_all(self) -> None:
+        for name, plain in (("plugin:context7:context7", "context7"), ("claude.ai Linear", "Linear"), ("claude.ai Google Drive", "Google-Drive"), ("My files", "My-files"), ("-x", "x"), ("a" * 60, "a" * 40), ("codex_apps", "codex_apps"), ("…", "")):
+            with self.subTest(name=name):
+                self.assertEqual(plain_name(name), plain)
+        self.assertEqual(wanted("https://x.test/mcp?a=b", "plugin:files:files").name, "files")
+        self.assertEqual(wanted("https://mcp.figma.com/mcp", "…").name, "figma")
+
     def test_what_is_wanted(self) -> None:
         self.assertEqual(wanted(" https://mcp.figma.com/mcp "), Wanted("figma", "https://mcp.figma.com/mcp"))
         self.assertEqual(wanted("https://x.test/mcp", "mine", "Authorization: Bearer a=b\n\nX-Team = 7"), Wanted("mine", "https://x.test/mcp", (), (("Authorization", "Bearer a=b"), ("X-Team", "7"))))
@@ -121,7 +128,7 @@ class TestWhatTheUserTypes(unittest.TestCase):
 
     def test_what_is_not(self) -> None:
         for where, name, keys, said in (
-            ("", "", "", "say where"), ("a\nb", "", "", "say where"), ("https://x.test/mcp", "a b", "", "the name has"), ("https://x.test/mcp", "-x", "", "the name has"), ("http://x.test/mcp", "", "", "begins with https"),
+            ("", "", "", "say where"), ("a\nb", "", "", "say where"), ("…", "", "", "give it a name"), ("http://x.test/mcp", "", "", "begins with https"),
             ("https://me:secret@x.test/mcp", "", "", "not an address"), ("https://x.test/mcp", "", "Bearer", "each key is a line such as `Authorization"), ("run 'it", "", "", "is not closed"), ("run-it", "", "A-B=c", "each key is a line such as `API_KEY"),
         ):
             with self.subTest(where=where, name=name):
@@ -265,7 +272,7 @@ class TestPanel(PanelCase):
                 return code, json.loads(body)
 
             self.assertEqual(does("add", where="https://mcp.figma.com/mcp"), (200, {"name": "figma"}))
-            self.assertEqual(self.get("connections", agent="claude")["services"], [{"name": "figma", "where": "https://mcp.figma.com/mcp", "state": "login", "why": "", "tools": None, "fixed": False}])
+            self.assertEqual(self.get("connections", agent="claude")["services"], [{"name": "figma", "where": "https://mcp.figma.com/mcp", "state": "login", "why": "", "tools": None, "fixed": False, "called": "figma"}])
             self.assertEqual(does("address", name="figma", address="x")[0], 404)
             self.assertEqual(does("login", name="figma"), (200, {}))
             
