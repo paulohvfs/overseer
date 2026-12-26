@@ -242,11 +242,11 @@ def decision_rows(opened: Iterable[Mapping[str, Any]], *, cols: int, shell: bool
 
 def ended_rows(did: Mapping[str, Mapping[str, int]], *, steps: int, commits: int, waiting: int, gated: bool, pushed: bool, cols: int, color: bool = True) -> List[str]:
     """What a run amounts to. `waiting` is how many commits have no approval, and `pushed` whether all are published."""
-    said = f"{plural(steps, 'step')}, {plural(commits, 'commit') if commits else 'no commit'}"
+    said = f"{plural(steps, 'step')}, {plural(commits, 'commit') if commits else 'no commit'}" if steps or commits else "Nothing was built"
     if waiting:
         said += f", {waiting} not approved yet"
     elif commits:
         good = " and ".join(word for word, so in (("approved", gated), ("pushed", pushed)) if so)
         said += f", {'all ' if commits > 1 else ''}{good}" if good else ""
-    jobs = [f"{name_of(who)} {' and '.join(f'{job} {n}' for job, n in counts.items() if n)}" for who, counts in did.items()]
+    jobs = [f"{name_of(who)} {listed(['planned' if job == 'planned' else f'{job} {n}' for job, n in counts.items() if n])}" for who, counts in did.items()]
     return [row for text, tone in ((f"{said}.", FG_WHITE), (" · ".join(jobs), FG_GRAY)) if text for row in fold(f"  {style(text, tone, enabled=color)}", cols - 1)]

@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-from .providers import SAID_MARK, TOOL_MARK, next_fence, parse_control_signal, parse_review_verdict
+from .providers import SAID_MARK, STORY_LINE_RE, TOOL_MARK, next_fence, parse_control_signal, parse_review_verdict
 from .words import name_of, span
 
 APP_SLUG = "overseer"
@@ -328,7 +328,7 @@ def render_markdown_ansi(text: str, *, color: bool = True) -> str:
     while i < len(raw_lines):
         line = raw_lines[i]
         stripped = line.strip()
-        if not fence and (parse_control_signal(line)[0] or parse_review_verdict(line)):  # meant for Overseer, which says what it does about it
+        if not fence and (parse_control_signal(line)[0] or parse_review_verdict(line) or STORY_LINE_RE.match(line)):  # meant for Overseer, which says what it does about it
             i += 1
             continue
         before, fence = fence, next_fence(fence, line)

@@ -591,7 +591,7 @@ class StoryLoop:
             return "nothing"
         approved = o._goes_on() and bool(guide) and not plan.is_new and not data["changes"]
         made = self.book.planned(plan, by=outcome.provider, source=guide, approved=approved)
-        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{plan.phase}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story", more="" if approved else "/stories shows them, and /stories approve starts them")
+        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{plan.phase}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story")
         return "planned"
 
 

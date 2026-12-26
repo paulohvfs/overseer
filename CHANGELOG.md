@@ -2,6 +2,23 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+A run can go story by story: it plans a phase, builds one story after the other, and delivers each one, up to a pull request that is merged when CI passes.
+
+### Added
+
+- "Story by story", next to "Step by step", when you start a run. An agent divides the next phase of your guide into stories, and the others build them one at a time. A normal run ends after one story. A nonstop run builds all of them, plans the next phase, and goes on. In the terminal: `overseer continue --stories`, with `--always` for nonstop.
+- The Stories page: the phases, what is being built and how far it is, what comes next, and what is done. `/stories` and `overseer stories` show the same in the terminal.
+- You approve a plan, change it, or ask for another one before it is built. A nonstop run begins without asking only with a phase from your guide.
+- You add stories of your own, also while a run goes on, and make stories of the ideas that the agents leave.
+- A story goes straight to the branch, or gets a pull request of its own through the GitHub CLI. Overseer waits for CI, has an agent fix what fails, and merges it if you choose that. It merges only the approved commit, after CI passed.
+- A story that needs you is set aside with the reason, and the run goes on with the others. The page, the terminal and the alerts tell you.
+
+### Changed
+
+- The link to everything that an agent did in its turn says "See all it did".
+
 ## [0.15.0] - 2026-12-25
 
 The terminal tells as much as the panel, in the same words.

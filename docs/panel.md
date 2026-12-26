@@ -19,6 +19,8 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 The loop runs as with `overseer continue`, and goes on when you close the panel.
 
+**Step by step or story by story.** Step by step, the agents follow the guide. Story by story, they divide its next phase into pieces first and deliver them one at a time, on the branch or as pull requests, and the Stories page shows how far each one is: [Stories](stories.md).
+
 A project without a guide has a button that asks an agent to write one, for you to read before anything runs with it.
 
 **Run nonstop.** A switch next to Start, and at the top while the loop runs. When nobody has quota, Overseer waits and picks up again on its own.
@@ -136,7 +138,7 @@ The bell turns them on, for each device, and the first one comes at once to show
 
 **Send a test** in the same window says whether this device got it. If it did not, **Set up again** gives the device a new address. If the test arrived and you saw nothing, the device hides it: allow notifications for the app and the browser in its settings.
 
-You get a notification on your phone or computer when a decision waits, when an agent of a run needs you to log in, when a run ends without you, when Overseer used a free reset that was about to expire, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
+You get a notification on your phone or computer when a decision or a story waits for you, when an agent of a run needs you to log in, when a run ends without you, when Overseer used a free reset that was about to expire, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
 
 They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.
 

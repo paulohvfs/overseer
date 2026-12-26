@@ -39,9 +39,9 @@ class Doing(NamedTuple):
 
 def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool, review: bool, push: bool) -> Doing:
     by_pull = book["deliver"] == "pr"
-    wanted = (("Write", True), ("Checks", checks), ("Review", review), ("Push", push and not by_pull), ("CI", by_pull), ("Merge", by_pull))
+    wanted = (("Write", True), ("Check", checks), ("Review", review), ("Push", push and not by_pull), ("CI", by_pull), ("Merge", by_pull))
     phase, role = live.get("phase"), str(live.get("role") or "")
-    stage = {"verify": "Checks", "ci": "CI"}.get(str(phase), ("Review" if "review" in role else "Write") if phase == "turn" else "")
+    stage = {"verify": "Check", "ci": "CI"}.get(str(phase), ("Review" if "review" in role else "Write") if phase == "turn" else "")
     number = live.get("story")
     if not stage and any(s["id"] == number and s["stage"] == "merge" for s in book["stories"]):
         stage = "Merge"
@@ -114,7 +114,7 @@ def story_id(story: Mapping[str, Any]) -> str:
 def _path(doing: Doing, *, color: bool) -> str:
     """The way of a story, with who is at it now."""
     who = name_of(doing.provider)
-    says = {"Write": f"{who} writes" if who else "Write", "Checks": "Checks run", "Review": f"{who} reviews" if who else "Review", "CI": "CI runs", "Merge": "Merging"}
+    says = {"Write": f"{who} writes" if who else "Write", "Check": "Checks run", "Review": f"{who} reviews" if who else "Review", "CI": "CI runs", "Merge": "Merging"}
     at = doing.stages.index(doing.stage) if doing.stage in doing.stages else -1
     shown = [style(name, FG_GREEN, enabled=color) if n < at else style(says.get(name, name), BOLD, FG_WHITE, enabled=color) if n == at else style(name, FG_GRAY, enabled=color) for n, name in enumerate(doing.stages)]
     return style(" ─ ", FG_GRAY, enabled=color).join(shown)

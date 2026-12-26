@@ -13,6 +13,9 @@ overseer "Explain how authentication works in this repo"
 # Start continuous autonomous loop (commit -> verify -> cross-review)
 overseer continue "Work through docs/plan.md task by task"
 
+# Plan the next phase, and build it story by story
+overseer continue --stories
+
 # Generate a starter overseer.json in your repo
 overseer init
 
@@ -32,7 +35,7 @@ A session opens with a line for what was done since you last typed something, if
 - `┃` is where even use would be by now. It is green while the agent has quota in reserve, and red when it is in deficit.
 - The end of the line tells what comes next: when the quota begins again, or when the agent reaches its limit at this pace.
 
-While an agent works, the last line tells where the step is (`Write ─ Check ─ Review ─ Push`), what the agent does, and for how long. What you type is on the line below it. When a run ends, Overseer sums it up: the steps, the commits, whether all of them are approved and pushed, and who did what.
+While an agent works, the last line tells where the step is (`Write ─ Check ─ Review ─ Push`, and `CI ─ Merge` for a pull request), what the agent does, and for how long. What you type is on the line below it. When a run ends, Overseer sums it up: the steps, the commits, whether all of them are approved and pushed, and who did what.
 
 The signs in front of the lines: `✓` done, `!` needs your attention, `↩` sent back by the review, `↑` pushed, `◷` waiting, `↻` a free reset of the quota. The bar `┃` at the side of an answer has the color of the agent.
 
@@ -43,6 +46,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | Command | Description |
 |---|---|
 | `/continue [goal]` | Start continuous autonomous loop with verification and cross-review |
+| `/stories [command]` | Show [the stories](stories.md), add one, or have them built. `/stories help` lists the commands |
 | `/recap [all]` | Tell what was done since you were last here, in the words of the agents. `all` adds the turns that led to no commit |
 | `/quotas` | Show what each agent has left and until when, who builds and who reviews next, and what a turn usually takes |
 | `/reset [codex]` | Show the free resets of the quota, or use the one that expires first |
@@ -55,7 +59,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/queue [clear]` | Show or drop the prompts waiting for the next step |
 | `/status` / `/clear` / `/new` / `/help` / `/exit` | Tell what runs and what waits, clear the screen and show the agents, forget the conversation, list the commands, or exit |
 
-From the shell, the same are `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer decisions` and `overseer status`. For scripts, `quotas`, `decisions` and `status` take `--json`.
+From the shell, the same are `overseer stories`, `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer decisions` and `overseer status`. For scripts, `stories`, `quotas`, `decisions` and `status` take `--json`.
 
 ## Prompts
 
@@ -85,7 +89,7 @@ A text pasted at the prompt or while an agent works is one prompt, whatever numb
 
 While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt to queue it for the next step.
 
-Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`, `/decisions`, `/answer`, `/help`) work while an agent runs.
+Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`, `/decisions`, `/answer`, `/stories`, `/help`) work while an agent runs.
 
 A line that starts with `/` is never sent to an agent, not from the shell either (`overseer /pause` is an error).
 

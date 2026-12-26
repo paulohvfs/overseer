@@ -71,6 +71,8 @@ When an agent switches branches, only a branch that did not exist before, here o
 
 **The gate is not a security boundary.** Agents run as you, with your credentials, and can run `git push` themselves.
 
+**Pull requests** are only for runs that go [story by story](stories.md#how-they-are-delivered), and only if you choose them. Overseer then pushes to branches of its own (`overseer/…`), and opens the pull request with your GitHub CLI, in your name. It merges only if you choose that too: exactly the commit that was approved, after CI passed, and never around the rules of the repository. A branch that was merged is deleted, here and on GitHub.
+
 ## Who reviews
 
 A provider reviews its own work only when no other is left. Every provider that wrote part of what is waiting for approval is left out of the review while another one can do it, including when the chosen reviewer hits a limit and Overseer fails over. After that, [one of the authors reviews it](how-it-works.md#when-no-other-provider-is-left), and Overseer says so.
@@ -148,7 +150,7 @@ When an agent cleans the repository (`git clean`), the session memory, the quest
 
 </details>
 
-Your messages, your choices of team, model and effort, the goal you kept, the agents you retired, the last usage and the free resets that Claude Code and Codex reported, what the last turns of each agent took from its quota, the devices with alerts, and the list of repositories are kept in `~/.local/state/overseer` (or `$XDG_STATE_HOME/overseer`), out of the repository, where an agent in a sandbox cannot write in your name.
+Your messages, your choices of team, model and effort, the goal you kept, [the stories](stories.md), the agents you retired, the last usage and the free resets that Claude Code and Codex reported, what the last turns of each agent took from its quota, the devices with alerts, and the list of repositories are kept in `~/.local/state/overseer` (or `$XDG_STATE_HOME/overseer`), out of the repository, where an agent in a sandbox cannot write in your name.
 
 In `.overseer/` the panel itself writes only the last reading of the Antigravity quota, as `overseer status` does.
 
@@ -162,7 +164,7 @@ Who has the key can give orders to your agents, so do not put it on the internet
 
 ## What leaves your computer
 
-The agents talk to their own services, as they do without Overseer. Overseer has no telemetry: apart from your Git remote, it writes only to the push service of your browser, if you turn alerts on.
+The agents talk to their own services, as they do without Overseer. Overseer has no telemetry. Apart from your Git remote, it writes to the push service of your browser if you turn alerts on, and to GitHub if you have the stories delivered as pull requests: the title of the story, when it is done, which agents built and reviewed it, and your verify command.
 
 **Alerts go through the push service of your browser** (Google's for Chrome, or that of Mozilla, Apple, Microsoft or the maker of the phone), and only after you turn them on, for each device. The browser names the service, and Overseer writes to it only when it is on the internet, never to an address in your own network.
 

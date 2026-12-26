@@ -397,7 +397,7 @@ class Overseer:
         self.presence = Presence(self.repo_root)
         self._told_team = ""
         self._working: Dict[str, str] = {}  # who has the turn, and what it does with it
-        self._did: Dict[str, Dict[str, int]] = {}  # in this run, by agent: how many turns it built and reviewed
+        self._did: Dict[str, Dict[str, int]] = {}  # in this run, by agent: how many turns it built, reviewed and planned
         self._steps = 0
         self._last_of: Dict[str, str] = {}  # job -> who had it last, in this run
         self._unmeasured: Dict[str, costs.Turn] = {}  # by provider, until it tells what it has left
@@ -1882,7 +1882,7 @@ class Overseer:
         """Shows the stories, or does what the user wants with them. Returns whether it went well."""
         book = StoryBook(self.repo_root)
         told, lock = read_json(self.store.root / LIVE_NAME), self.store.read_lock()
-        here = isinstance(told, dict) and lock is not None and told.get("pid") == lock.get("pid") and owner_is_running(lock)
+        here = isinstance(told, dict) and lock is not None and told.get("pid") == lock.get("pid") and (self._always is not None or owner_is_running(lock))
         doing = doing_now(told, book.read(), checks=self.config.run_verify and bool(self.config.verify_command.strip()), review=self.reviews_are_on(), push=self.config.auto_push) if here else None
         opened = {str(item["id"]) for item in self._open_decisions()}
         rows = show_stories(book, argument, opened=opened, doing=doing, cols=self._cols(), shell=shell, color=color)
@@ -2749,7 +2749,8 @@ class Overseer:
                     )
 
                 signal, detail = parse_control_signal(response_text)
-                done, job = self._did.setdefault(prov, {"built": 0, "reviewed": 0}), "reviewed" if job_of(profile.role) == "review" else "built"
+                done = self._did.setdefault(prov, {"built": 0, "reviewed": 0, "planned": 0})
+                job = "planned" if profile.role == "plan" else "reviewed" if job_of(profile.role) == "review" else "built"
                 done[job] += 1
                 if response_text:
                     self.session.append_turn(

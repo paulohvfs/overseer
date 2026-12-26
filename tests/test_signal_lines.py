@@ -66,6 +66,11 @@ class TestControlLine(unittest.TestCase):
                 self.assertIn("After.", shown)
 
 
+    def test_what_is_for_the_stories_is_not_shown(self) -> None:
+        shown = format_response_block("codex", "Before.\n- `OVERSEER_IDEA: Paint it`\nOVERSEER_DONE_WHEN: it rings\nIt writes OVERSEER_IDEA: in its answer.", color=False)
+        self.assertEqual(shown.splitlines(), ["  ┃ Before.", "  ┃ It writes OVERSEER_IDEA: in its answer."])
+
+
 class TestVerdict(unittest.TestCase):
     def test_closing_line_with_markdown_is_an_approval(self) -> None:
         for line in (

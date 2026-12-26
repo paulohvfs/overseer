@@ -181,6 +181,8 @@ class TestEndOfARun(unittest.TestCase):
     def test_who_did_what(self) -> None:
         rows = ended_rows({"claude": {"built": 4, "reviewed": 1}, "codex": {"built": 0, "reviewed": 5}}, steps=1, commits=1, waiting=0, gated=True, pushed=True, cols=100, color=False)
         self.assertEqual(rows[1].strip(), "Claude built 4 and reviewed 1 · Codex reviewed 5")
+        rows = ended_rows({"claude": {"built": 4, "reviewed": 1, "planned": 2}, "codex": {"built": 0, "reviewed": 0, "planned": 1}}, steps=0, commits=0, waiting=0, gated=True, pushed=True, cols=100, color=False)
+        self.assertEqual([row.strip() for row in rows], ["Nothing was built.", "Claude built 4, reviewed 1 and planned · Codex planned"])
 
 
 if __name__ == "__main__":

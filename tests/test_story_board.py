@@ -57,14 +57,14 @@ class TestRows(BoardCase):
 
     def test_what_is_shown_of_each(self) -> None:
         self.fill()
-        doing = Doing(2, ["Write", "Checks", "Review", "CI", "Merge"], "Review", "codex")
+        doing = Doing(2, ["Write", "Check", "Review", "CI", "Merge"], "Review", "codex")
         text = "\n".join(self.rows(doing=doing))
         for said in (
             "  Stories   The bay at night, phase 2 of 3 · 1 of 6 done",
             "  ! The harbor bell   Which bell should ring?\n    /stories reply 4 <answer>",
             "GitHub asks for a second approval. Pull request 14 waits for you to merge it\n    https://github.com/ada/bay/pull/14",
             "  ! A gull            Its branch waits for you to merge it\n    overseer/a-gull\n    /stories merged 6, once it is",
-            "  ◈ Fishing boats come home at dusk   pull request 14\n    Write ─ Checks ─ Codex reviews ─ CI ─ Merge",
+            "  ◈ Fishing boats come home at dusk   pull request 14\n    Write ─ Check ─ Codex reviews ─ CI ─ Merge",
             "  ○ Stars over the bay   after Fishing boats come home at dusk",
             "  ✓ Windows light up one by one   pull request 13 · merged ",
             "  1 idea from the agents: /stories ideas",
@@ -79,7 +79,7 @@ class TestRows(BoardCase):
         self.fill()
         self.plan("A story with quite a long title that goes on and on for a while", "B", approved=False, asks="Is it a matter of taste, of money, or of both of them at the same time?")
         told = view(self.book.read())
-        doing = Doing(2, ["Write", "Checks", "Review", "CI", "Merge"], "Write", "antigravity")
+        doing = Doing(2, ["Write", "Check", "Review", "CI", "Merge"], "Write", "antigravity")
         for cols in (40, 57, 80, 100, 160):
             for color in (True, False):
                 rows = [*self.rows(cols=cols, doing=doing, color=color), *idea_rows(told, cols=cols, shell=True, color=color), *asks_row(told, [], cols=cols, color=color)]
@@ -108,9 +108,9 @@ class TestRows(BoardCase):
         def at(live: Dict[str, Any], **changes: Any) -> Doing:
             return doing_now({"story": 1, **live}, {**book, **changes}, checks=True, review=True, push=True)
 
-        self.assertEqual(at({"phase": "turn", "role": "implement", "provider": "codex"}), Doing(1, ["Write", "Checks", "Review", "Push"], "Write", "codex"))
+        self.assertEqual(at({"phase": "turn", "role": "implement", "provider": "codex"}), Doing(1, ["Write", "Check", "Review", "Push"], "Write", "codex"))
         self.assertEqual(at({"phase": "turn", "role": "re_review", "provider": "claude"}).stage, "Review")
-        self.assertEqual(at({"phase": "verify", "provider": "codex"}, deliver="pr"), Doing(1, ["Write", "Checks", "Review", "CI", "Merge"], "Checks", ""))
+        self.assertEqual(at({"phase": "verify", "provider": "codex"}, deliver="pr"), Doing(1, ["Write", "Check", "Review", "CI", "Merge"], "Check", ""))
         self.assertEqual(at({"phase": "ci"}, deliver="pr").stage, "CI")
         self.book.update(1, stage="merge")
         self.assertEqual(at({"phase": "waiting"}, stories=self.book.read()["stories"], deliver="pr").stage, "Merge")
@@ -198,6 +198,16 @@ class TestWhereTheyAreTyped(BoardCase):
         self.assertTrue(self.h.ov._wake.is_set())
         self.assertIn("Added “Ring the bell”", self.h.notices())
         self.assertNotIn("/stories start", self.h.notices().split("Added")[1])
+
+    def test_the_story_that_this_run_builds(self) -> None:
+        self.plan("Light the pier")
+        self.h.ov._always = False  # a run goes on in this process
+        self.book.update(1, status="doing")
+        with self.h.ov.store.acquire_lock():
+            self.h.ov.live.start()
+            self.h.ov.live.tell(phase="turn", role="implement", provider="codex", story=1)
+            self.h.ov.handle_live_line("/stories")
+        self.assertIn("Codex writes ─", self.h.notices())
 
     def test_stories_that_wait_are_told_when_the_user_comes_back(self) -> None:
         self.plan("A", approved=False)

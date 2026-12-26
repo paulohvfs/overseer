@@ -24,6 +24,7 @@
 - **Goes on when one hits its limit.** The next agent takes over in the middle of the task, with the context and the unfinished changes.
 - **Has another agent review every commit.** With only one agent left, that one reviews its own work in a new session, and Overseer says so.
 - **Works through your plan.** It follows a document in your repository, step after step, and piles up the decisions that need you.
+- **Or builds it story by story.** It divides each phase of the plan into stories, and delivers them one at a time: straight to your branch, or as a pull request that is merged when CI passes. [Stories](docs/stories.md)
 - **Shows what goes on,** in the terminal, in the browser and on your phone.
 
 [How it works](docs/how-it-works.md)
