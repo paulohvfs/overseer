@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 from unittest import mock
 
 from overseer import forge
-from overseer.forge import Check, ForgeError, GitHub, Place, has_workflows, link_in, place_of
+from overseer.forge import Check, ForgeError, GitHub, Place, has_workflows, home_of, link_in, place_of
 
 LOGINS = """github.com
   ✓ Logged in to github.com account work (keyring)
@@ -29,6 +29,19 @@ class TestTheRemote(unittest.TestCase):
         self.assertEqual(place_of("git@home:ada/bay.git", named={"home": "github.com"}.__getitem__), there)
         for url in ("/srv/bay.git", "../bay.git", "git@home:ada/bay.git", "https://gitlab.com/group/sub/bay.git", "file:///srv/a/b.git", "-oProxyCommand=x:ada/bay", ""):
             self.assertIsNone(place_of(url, named=lambda host: host), url)
+
+    def test_the_page_of_the_repository(self) -> None:
+        for url, name, page in (
+            ("git@github.com:ada/bay.git", "GitHub", "https://github.com/ada/bay"), ("https://ada:secret@github.com/ada/bay.git", "GitHub", "https://github.com/ada/bay"),
+            ("git@home:ada/bay.git", "GitHub", "https://github.com/ada/bay"), ("ssh://git@ssh.github.com:443/ada/bay.git", "GitHub", "https://github.com/ada/bay"),
+            ("https://gitlab.com/group/sub/bay.git", "GitLab", "https://gitlab.com/group/sub/bay"), ("git@gitlab.acme.example:group/bay", "GitLab", "https://gitlab.acme.example/group/bay"),
+            ("ssh://git@git.acme.example:2222/~ada/bay.git", "git.acme.example", "https://git.acme.example/~ada/bay"), ("http://git.acme.example:3000/ada/a b.git", "git.acme.example", "http://git.acme.example:3000/ada/a%20b"),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(home_of(url, named={"home": "github.com"}.__getitem__), {"name": name, "url": page})
+        for url in ("", "/srv/bay.git", "../ada/bay.git", "my.folder/ada/bay.git", "file:///srv/a/b.git", "home:ada/bay.git", "git@ssh.dev.azure.com:v3/ada/bay/bay", "-oProxyCommand=x.y:ada/bay", "javascript://x.y/%0aalert(1)"):
+            with self.subTest(url=url):
+                self.assertIsNone(home_of(url, named=lambda host: host))
 
     def test_the_link_in_the_answer_to_a_push(self) -> None:
         said = "remote:\nremote: Create a pull request for 'x' on GitHub by visiting:\nremote:      https://github.com/ada/bay/pull/new/x\nremote:"

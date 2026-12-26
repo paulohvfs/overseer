@@ -32,6 +32,7 @@ from .alerts import Alerts, CannotAlert, Seen, watch
 from .clips import Clips, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
+from .forge import home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, commits_of, done_since, turns_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
@@ -199,6 +200,7 @@ class Project:
         self._logs: Dict[str, TurnLog] = {}
         self._owner: Tuple[float, Any, bool] = (-1e9, None, False)
         self._usage = _Kept(self._read_usage, QUOTA_SECONDS, first_wait=6.0)
+        self._home: Tuple[float, str, Optional[Dict[str, str]]] = (-1e9, "", None)
         self._logins: Dict[Tuple[str, str], connections.Login] = {}  # to services, by agent and name
         self._signed_in: Tuple[Dict[str, str], Optional[_Kept]] = ({}, None)  # for these accounts
         self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
@@ -273,6 +275,14 @@ class Project:
 
     def _git(self, *args: str) -> Any:
         return self._overseer()._git_bytes(*args)
+
+    def home(self) -> Optional[Dict[str, str]]:
+        """The page of the repository on GitHub, GitLab or another server. It hardly ever changes, so it is kept for a minute."""
+        if time.monotonic() - self._home[0] > 60:
+            told = self._git("remote", "get-url", "origin")
+            url = told.stdout.decode("utf-8", "replace").strip() if told.returncode == 0 else ""
+            self._home = (time.monotonic(), url, self._home[2] if url == self._home[1] else home_of(url))
+        return self._home[2]
 
     def commits(self) -> List[Dict[str, Any]]:
         waiting = {sha for r in self.state().get("pending_reviews") or [] if isinstance(r, dict) for sha in r.get("commits") or [] if isinstance(sha, str)}
@@ -612,7 +622,7 @@ class Project:
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
-            "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root),
+            "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "home": self.home(),
         }
 
     def change_pages(self, action: str, path: str) -> None:

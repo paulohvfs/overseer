@@ -308,6 +308,16 @@ class TestWhileItRuns(PanelCase):
         self.loop.join(30)
         self.assertFalse(self.loop.is_alive())
 
+    def test_the_repository_opens_from_the_overview(self) -> None:
+        repo = Harness(self.root, implement_then_approve).repo
+        git(repo, "remote", "remove", "origin", check=False)
+        self.open_panel(repo)
+        self.assertIsNone(self.get("overview")["home"])
+        project = panel.Project(repo)
+        self.addCleanup(project.close)
+        git(repo, "remote", "add", "origin", "https://ada:secret@gitlab.com/group/bay.git")
+        self.assertEqual(project.home(), {"name": "GitLab", "url": "https://gitlab.com/group/bay"})
+
     def test_it_shows_who_works_and_on_what(self) -> None:
         self.start()
         seen = self.get("overview")

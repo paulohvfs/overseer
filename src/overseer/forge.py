@@ -13,6 +13,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import urllib.parse
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from .preflight import find_executable
@@ -76,6 +77,27 @@ def place_of(url: str, *, named: Callable[[str], str] = _named_in_ssh) -> Option
     if "." not in host and not re.match(r"https?:", url.strip()):
         host = named(found["host"]).lower()
     return Place(host, found["path"]) if "." in host else None
+
+
+_NAMES = {"github": "GitHub", "gitlab": "GitLab", "bitbucket": "Bitbucket", "codeberg": "Codeberg"}
+
+
+def home_of(url: str, *, named: Callable[[str], str] = _named_in_ssh) -> Optional[Dict[str, str]]:
+    """The page of the repository for a browser, and what the place is called, from the address of a remote."""
+    url = url.strip()
+    found = _REMOTE_RE.match(url)
+    if not found or found["host"].startswith("-") or found["path"].startswith((".", "/")) or not re.match(r"(?:https?|ssh|git|git\+ssh)://|(?![a-z+]+://)[^/]+:", url):
+        return None
+    host, scheme = found["host"].lower(), "https"
+    if web := re.match(r"https?:", url):
+        parts = urllib.parse.urlsplit(url)
+        scheme, port = web[0][:-1], re.search(r":\d+$", parts.netloc)
+        where = host + (port[0] if port else "")
+    else:
+        where = host = re.sub(r"^(?:alt)?ssh\.(?=(?:github|gitlab|bitbucket)\.)", "", named(found["host"]).lower() if "." not in host else host)
+    if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or host.startswith("ssh."):  # a folder, or a server without such pages
+        return None
+    return {"name": next((name for word, name in _NAMES.items() if word in host.split(".")), host), "url": f"{scheme}://{where}/{urllib.parse.quote(found['path'], safe='/~@:+%')}"}
 
 
 def link_in(said: str) -> str:

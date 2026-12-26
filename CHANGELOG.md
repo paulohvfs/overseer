@@ -2,7 +2,7 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
-## [Unreleased]
+## [0.16.0] - 2026-12-26
 
 A run can go story by story: it divides an epic into stories, builds one after the other, and delivers each one, up to a pull request that is merged when CI passes.
 
@@ -26,6 +26,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - A story that waited gets what was merged meanwhile, and an agent resolves the conflicts before the pull request is opened.
 - A newer version shows up in the corner of the page, on the computer and on the phone, with what is new in it. One press updates Overseer and brings the page back, and a run that goes on nonstop comes along after its step.
 - The panel opens pages of the project, such as a gallery that the agents build or a coverage report, on the computer and on the phone. They are at the top of the overview, and always show the file as it is now.
+- A button at the top of the overview opens the repository on GitHub, GitLab or wherever its remote is.
 - Connections, a page next to the plan: what the agents reach through MCP, such as Figma or Linear, in one place for the three of them. You connect a service by its address or its command, log in from there, and take it out again. What one of them already has from a plugin or its account goes to the others with one press. Each agent keeps its own list and its own login in its own CLI, of the account that it uses in this project. In the terminal: `/connections` and `overseer connections`.
 - Decisions and answers show video clips too, next to images and sounds. Each one has a picture from inside it, its length, and whether it has sound. It plays at once, and from it you go to the clips of the other answers and choose.
 
@@ -438,6 +439,13 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.16.0]: https://github.com/paulohvfs/overseer/compare/v0.15.0...v0.16.0
+[0.15.0]: https://github.com/paulohvfs/overseer/compare/v0.14.2...v0.15.0
+[0.14.2]: https://github.com/paulohvfs/overseer/compare/v0.14.1...v0.14.2
+[0.14.1]: https://github.com/paulohvfs/overseer/compare/v0.14.0...v0.14.1
+[0.14.0]: https://github.com/paulohvfs/overseer/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/paulohvfs/overseer/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/paulohvfs/overseer/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/paulohvfs/overseer/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/paulohvfs/overseer/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/paulohvfs/overseer/compare/v0.8.0...v0.9.0

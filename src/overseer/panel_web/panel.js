@@ -538,7 +538,7 @@ function whyOf(o, agent, reason, job) {
 }
 
 // Pages of the project itself, such as a gallery that the agents build. Each opens in a tab of its own.
-const pagesOf = (o) => h('nav', { class: 'pages', 'aria-label': 'Pages of the project' }, o.pages.map((p) => (p.at
+const pagesOf = (o) => h('nav', { class: 'pages', 'aria-label': 'Pages of the project' }, o.home ? h('a', { class: 'btn', href: o.home.url, target: '_blank', rel: 'noreferrer', title: 'The repository of this project', 'data-k': 'repository' }, icon('i-repo'), o.home.name, outside()) : '', o.pages.map((p) => (p.at
   ? h('a', { class: 'btn', href: p.url, target: '_blank', rel: 'noopener', title: `${p.path}, from ${clock(p.at)}`, 'data-k': `page-${p.path}` }, icon('i-web'), p.name)
   : h('button', { class: 'btn', title: `${p.path} is not there now`, 'data-k': `page-${p.path}`, onclick: () => choosePages(o.id) }, icon('i-web'), p.name, h('span', { class: 'soft small' }, 'not there now')))),
 h('button', { class: 'btn bare', 'data-k': 'pages', title: o.pages.length ? 'Add or remove a page' : '', 'aria-label': o.pages.length ? 'Add or remove a page' : false, onclick: () => choosePages(o.id) }, o.pages.length ? icon('i-edit') : [icon('i-web'), 'Add a page']));
@@ -563,7 +563,7 @@ function drawOverview(o) {
   const was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
   paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
-  paint(parts.top, [o.name, o.pages, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
+  paint(parts.top, [o.name, o.home, o.pages, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
     h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { title: live.goal || '' }, o.stories.base ? [icon('i-git'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
