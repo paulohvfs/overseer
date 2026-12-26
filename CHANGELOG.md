@@ -21,6 +21,10 @@ A run can go story by story: it plans a phase, builds one story after the other,
 - The option that an agent recommends is green, without the word next to it. Options with a picture are side by side.
 - The link to everything that an agent did in its turn says "See all it did".
 
+### Fixed
+
+- A stop or a pause in the first second of a run was lost, and the run went on.
+
 ## [0.15.0] - 2026-12-25
 
 The terminal tells as much as the panel, in the same words.

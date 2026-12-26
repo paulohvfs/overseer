@@ -76,6 +76,22 @@ class TestAlways(unittest.TestCase):
             self.assertTrue(wait_for(held))
         self.assertFalse(held())
 
+    def test_a_stop_in_the_first_moment_counts(self) -> None:
+        for stories in (False, True):
+            with self.subTest(stories=stories):
+                h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), one_commit)
+
+                @contextlib.contextmanager
+                def stopped_at_once() -> Iterator[None]:
+                    h.ov.handle_live_line("/stop")  # the panel shows the run already, and the first round has not begun
+                    yield
+
+                with mock.patch("overseer.orchestrator.stay_awake", stopped_at_once):
+                    h.ov.run_autonomous_loop("" if stories else "Build", draw_header=False, always=True, stories=stories)
+                self.assertEqual(h.calls, [])
+                h.ov.run_autonomous_loop("Build", draw_header=False)  # and it is not about the next run
+                self.assertTrue(h.calls)
+
     def test_it_begins_again_until_a_round_finds_nothing_to_do(self) -> None:
         for always, rounds in ((True, 2), (False, 1)):
             with self.subTest(always=always):

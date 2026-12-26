@@ -3055,6 +3055,7 @@ class Overseer:
         there would work in the same tree. With `always` it then waits, and begins again (see `_run_rounds`).
         With `stories` the goal is one story after the other (see `StoryLoop`)."""
         self.loop_failed = False
+        self._clear_stop_and_pause()  # before the panel can ask for one: from then on it is about this run
         kept = "" if goal.strip() or stories else load_goal(self.repo_root)
         goal = goal.strip() or kept or DEFAULT_GOAL
         try:
@@ -3114,18 +3115,18 @@ class Overseer:
         self._emit("\n".join(["", rule, "", *rows, *self._waits(color=color), ""]))
 
     def _run_rounds(
-        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool], fresh: bool = True
+        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool]
     ) -> List[TurnOutcome]:
         """One round of steps, or with `always` one after the other. Then the loop ends when a round finds nothing left
         to do, or when the user stops or pauses it. Without quota it waits. Any other end of a round gets one more try
         at once, and after that one from time to time, because each may cost a turn. Returns the turns of the last round.
-        A story ends it too, when it is built or needs the user. It is not `fresh` when the run has done something before."""
+        A story ends it too, when it is built or needs the user."""
         color = supports_color(self.out)
         fruitless = 0
         for number in itertools.count(1):
             before, answers = self.head_sha(), len(self.decisions.open_and_answered()[1])
             self.loop_failed = False
-            outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review, first=fresh and number == 1)
+            outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
             self._user_paths = None
             if self._story and self._story.ends(outcomes):
                 break
@@ -3244,7 +3245,7 @@ class Overseer:
                 self._asked_to_try, self._waiting, self._try_now = self._try_now, False, False
 
     def _run_locked_loop(
-        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool], first: bool = True
+        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool]
     ) -> List[TurnOutcome]:
         outcomes: List[TurnOutcome] = []
         consecutive_errors = 0
@@ -3259,9 +3260,6 @@ class Overseer:
         pf = self.preflight() if with_header or cross_review else None
         if pf is not None and with_header and pf.ok:
             self._draw_header(pf)
-
-        if first:  # between two rounds the loop runs too, and what is typed there is about it
-            self._clear_stop_and_pause()
 
         self._ensure_state_dir_ignored()
         verify_on = self.config.run_verify and bool(self.config.verify_command.strip())

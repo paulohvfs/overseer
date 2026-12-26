@@ -118,7 +118,6 @@ class StoryLoop:
     def run(self, *, draw_header: bool, auto_cross_review: Optional[bool]) -> List["TurnOutcome"]:
         """Builds one story, or with a nonstop run one after the other, phase after phase."""
         o = self.o
-        o._clear_stop_and_pause()
         self._options = {"max_steps": None, "auto_cross_review": auto_cross_review}
         problem = self._problem()
         if problem:
@@ -287,7 +286,7 @@ class StoryLoop:
                     self.book.update(story["id"], built="", stage="")
                     o._story = turns
                     try:
-                        self._outcomes = o._run_rounds(turns.goal(), draw_header=False, fresh=False, **self._options)
+                        self._outcomes = o._run_rounds(turns.goal(), draw_header=False, **self._options)
                     finally:
                         o._story = None
                     if turns.result in ("asks", "failed") and self._may_leave():
