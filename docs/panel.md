@@ -39,6 +39,8 @@ While the project's checks run no agent works: the page says so, with the time t
 
 **One page per agent.** What it is doing in plain words, each command with its time and result, the assets it made (with the version from before), its answer, and the skills and instructions that it reads. The summary comes from the log of the turn: no model is asked, so it uses no quota.
 
+**Pages of the project.** A gallery that the agents build, a coverage report, the docs: "Add a page" puts any `.html` file of the project at the top of its overview, for all your devices. It opens in a new tab, always as the file is at that moment, and its address stays the same, so you can keep it as a bookmark. The page may load what is in its folder and below. It cannot load anything from the internet, keep data in the browser, or send forms. The list is yours alone: it is not in the repository.
+
 **What changed.** The last commits, with what each did to every file and, for an image, the one from before next to the new one.
 
 When you come back after 20 minutes or more, a card tells what was done since your last look, in the words of the agents, and stays until you close it.

@@ -471,13 +471,34 @@ function whyOf(o, agent, reason, job) {
   return WHY.find(([form]) => form.test(reason))?.[1]() || '';
 }
 
+// Pages of the project itself, such as a gallery that the agents build. Each opens in a tab of its own.
+const pagesOf = (o) => h('nav', { class: 'pages', 'aria-label': 'Pages of the project' }, o.pages.map((p) => (p.at
+  ? h('a', { class: 'btn', href: p.url, target: '_blank', rel: 'noopener', title: `${p.path}, from ${clock(p.at)}`, 'data-k': `page-${p.path}` }, icon('i-web'), p.name)
+  : h('button', { class: 'btn', title: `${p.path} is not there now`, 'data-k': `page-${p.path}`, onclick: () => choosePages(o.id) }, icon('i-web'), p.name, h('span', { class: 'soft small' }, 'not there now')))),
+h('button', { class: 'btn bare', 'data-k': 'pages', title: o.pages.length ? 'Add or remove a page' : '', 'aria-label': o.pages.length ? 'Add or remove a page' : false, onclick: () => choosePages(o.id) }, o.pages.length ? icon('i-edit') : [icon('i-web'), 'Add a page']));
+async function choosePages(id) {
+  const change = async (action, path, done) => { if (await act(() => call('/api/pages', { project: id, action, path }), done)) await show(); };
+  const show = async () => {
+    const got = await act(() => call(query('/api/pages', { project: id })));
+    if (!got || data.overview?.id !== id) return;
+    const input = h('input', { type: 'text', placeholder: 'docs/index.html', 'aria-label': 'Path of the page in the project' });
+    const row = (p, button) => h('li', {}, h('div', {}, h('b', {}, p.name), h('p', { class: 'soft small' }, p.path, p.at ? ` · from ${clock(p.at)}` : ' · not there now')), button);
+    const mine = data.overview.pages;
+    openSheet('Pages of the project', h('div', { class: 'stack' }, h('p', { class: 'soft' }, 'A gallery, a report, the docs: any .html file of this project. It opens from here on every device of yours, always as the file is at that moment.'),
+      mine.length ? h('ul', { class: 'page-list' }, mine.map((p) => row(p, h('button', { class: 'btn', 'aria-label': `Remove ${p.name}`, onclick: () => change('remove', p.path, `${p.name} is off the list. Its file wasn’t touched.`) }, 'Remove')))) : '',
+      got.found.length ? [h('h3', {}, 'Found in this project'), h('ul', { class: 'page-list' }, got.found.map((p) => row(p, h('button', { class: 'btn', 'aria-label': `Add ${p.name}`, onclick: () => change('add', p.path, `${p.name} added`) }, icon('i-plus'), 'Add'))))] : '',
+      h('form', { class: 'stack say plain', onsubmit: (event) => { event.preventDefault(); change('add', input.value, 'Added'); } }, h('label', { class: 'small soft' }, got.found.length ? 'Another one, by its path' : 'Its path in the project', input), h('div', { class: 'acts' }, h('button', { class: `btn${got.found.length ? '' : ' main'}` }, 'Add page')))));
+  };
+  await show();
+}
+
 function drawOverview(o) {
   const live = o.live;
   const was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
   paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
-  paint(parts.top, [o.name, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
-    h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'clip', title: live.goal || '' }, o.stories.base ? [icon('i-branch'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : '')),
+  paint(parts.top, [o.name, o.pages, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
+    h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'clip', title: live.goal || '' }, o.stories.base ? [icon('i-branch'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
   drawStage(o);

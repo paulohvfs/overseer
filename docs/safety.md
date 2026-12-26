@@ -158,6 +158,8 @@ In `.overseer/` the panel itself writes only the last reading of the Antigravity
 
 **The panel** listens on `127.0.0.1` only, and shows and does nothing without the key in the URL that `overseer panel` prints. The browser keeps the key, and the disk only its digest. A video clip is played from an address of its own, because the browser cannot send the key there: the panel gives it only to who has the key, nobody can guess it, and it stops working when the panel closes.
 
+A page of the project that you put on the list opens without the key too, at an address that nobody can guess. Who has that address can read the page and the web files (such as styles, scripts, images and `.json`) in its folder and below, until you remove it from the list. Hidden files and other kinds are never sent. Its scripts run in a sandbox: they reach neither the panel nor its key, and load nothing from the internet. A page at the top of the repository has the whole repository as its folder, so give it one of its own.
+
 Who has the key can give orders to your agents, so do not put it on the internet.
 
 **The Pending Decisions page** listens on `127.0.0.1` only. Answering requires the token in the URL that Overseer prints, which the browser tab keeps when you reload; other processes on your machine can read the page. A decision without options is answered in writing. An answer belongs to the question it was given to: when an agent changes the question, it is open again, and a page that still shows the old one asks you to reload.

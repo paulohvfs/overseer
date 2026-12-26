@@ -39,6 +39,7 @@ from .media import Gallery, Source, has_media, packed_file
 from .orchestrator import Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
+from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
 from .preflight import build_provider_env
 from .router import held_until, select_provider
 from .signed_in import signed_in_as
@@ -70,6 +71,8 @@ COMMAND_SECONDS = 1800.0
 REJECTIONS = 3
 # Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
 _PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+_NO_PAGE = b"""<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not here any more</title>
+<p>This page is not here any more. Its file may be gone, or it was taken off the list. <a href="/">Open the panel</a> to see the pages that it has.</p></html>"""
 
 
 class Refused(Exception):
@@ -588,8 +591,16 @@ class Project:
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": sum(len(r.get("commits") or []) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict)), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
-            "stories": self.stories(changes.get("branch") or ""),
+            "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root),
         }
+
+    def change_pages(self, action: str, path: str) -> None:
+        if action not in ("add", "remove"):
+            raise Refused("`action` is add or remove")
+        try:
+            (add_page if action == "add" else drop_page)(self.root, path)
+        except PageRefused as exc:
+            raise Refused(str(exc)) from exc
 
     def epic(self, number: int) -> Dict[str, Any]:
         """What came of an epic, with all of its stories, or with 0 the stories that are in none."""
@@ -1041,6 +1052,8 @@ class Panel:
             if not re.fullmatch(r"\d{1,9}", query.get("id", "")):
                 raise Refused("`id` is the number of an epic")
             return project.epic(int(query["id"]))
+        if path == "/api/pages":
+            return {"found": found_pages(project.root)}
         if path == "/api/turn":
             return project.turn_detail(query.get("agent", ""), query.get("log", ""))
         if path == "/api/about":
@@ -1077,6 +1090,8 @@ class Panel:
             return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
         if path == "/api/stories":
             return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"))
+        if path == "/api/pages":
+            return project.change_pages(told("action"), told("path"))
         if path == "/api/guide":
             return {"agent": project.write_guide(told("about"))}
         if path == "/api/control":
@@ -1114,23 +1129,23 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-        def _from_the_page(self) -> bool:
+        def _from_the_page(self, *, or_sandboxed: bool = False) -> bool:
             """The Host check stops DNS rebinding (a foreign name that resolves to 127.0.0.1), the Origin check the scripts
-            and forms of other sites."""
+            and forms of other sites. A page of a project is in a sandbox, and its requests come from "null"."""
             port = self.server.server_address[1]
             names = [f"127.0.0.1:{port}", f"localhost:{port}", *([also_at.lower()] if also_at else [])]
             origin = self.headers.get("Origin", "").strip().lower()
-            return self.headers.get("Host", "").strip().lower() in names and (not origin or origin.partition("://")[2] in names)
+            return self.headers.get("Host", "").strip().lower() in names and (not origin or origin.partition("://")[2] in names or (or_sandboxed and origin == "null"))
 
         def _has_token(self) -> bool:
             """Another user of this machine, or a sandboxed process, can reach the port too."""
             return keys.opens(self.headers.get("X-Overseer-Token", ""))
 
-        def _send(self, code: int, body: bytes, kind: str, policy: str = "default-src 'none'; sandbox", *, headers: Iterable[Tuple[str, str]] = (), length: int = -1) -> None:
+        def _send(self, code: int, body: bytes, kind: str, policy: str = "default-src 'none'; sandbox", *, headers: Iterable[Tuple[str, str]] = (), length: int = -1, keep: str = "no-store") -> None:
             """With `length`, whoever calls writes the body."""
             self.send_response(code)
             for name, value in (
-                *headers, ("Content-Type", kind), ("Content-Length", str(len(body) if length < 0 else length)), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                *headers, ("Content-Type", kind), ("Content-Length", str(len(body) if length < 0 else length)), ("Cache-Control", keep), ("X-Content-Type-Options", "nosniff"),
                 ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", policy),
             ):
                 self.send_header(name, value)
@@ -1138,18 +1153,23 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _clip(self, path: pathlib.Path) -> None:
-            """The part of a clip that the browser asks for. It has no key to show: the address is the secret."""
+        def _file(self, path: pathlib.Path, kind: str, **sent: Any) -> None:
+            """The part of it that the browser asks for, or all of it. It has no key to show: the address is the secret."""
             try:
                 with path.open("rb") as file:
-                    size, asked = os.fstat(file.fileno()).st_size, self.headers.get("Range", "")
+                    about, asked = os.fstat(file.fileno()), self.headers.get("Range", "")
+                    size, mark = about.st_size, f'"{about.st_mtime_ns:x}-{about.st_size:x}"'
+                    headers = [("ETag", mark), *sent.pop("headers", ())]
+                    if self.headers.get("If-None-Match", "") == mark:
+                        self._send(304, b"", kind, headers=headers, **sent)
+                        return
                     part = part_of(asked, size)
                     if part is None:
                         self._send(416, b"", "text/plain", headers=[("Content-Range", f"bytes */{size}")])
                         return
                     start, end = part
                     where = [("Content-Range", f"bytes {start}-{end - 1}/{size}")] if asked.startswith("bytes=") else []
-                    self._send(206 if where else 200, b"", ASSET_SUFFIXES[path.suffix.lower()], headers=[("Accept-Ranges", "bytes"), *where], length=end - start)
+                    self._send(206 if where else 200, b"", kind, headers=[("Accept-Ranges", "bytes"), *where, *headers], length=end - start, **sent)
                     file.seek(start)
                     while start < end:
                         piece = file.read(min(256 * 1024, end - start))
@@ -1161,7 +1181,15 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
             except (BrokenPipeError, ConnectionResetError, TimeoutError):  # the user closed it, or paused it for long
                 self.close_connection = True
             except OSError:
-                self._json(404, {"error": "the clip is gone"})
+                self._json(404, {"error": "the file is gone"})
+
+        def _page(self, address: str) -> None:
+            """A page of a project, or what it loads. The browser keeps it and asks each time whether it is still the same."""
+            found = file_at((p.root for p in panel.projects()), address)
+            if found is None:
+                self._send(404, _NO_PAGE, KINDS[".html"])
+                return
+            self._file(*found, policy=POLICY, keep="no-cache", headers=[("Access-Control-Allow-Origin", "*")])
 
         def _json(self, code: int, value: Any) -> None:
             self._send(code, json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"), "application/json; charset=utf-8")
@@ -1182,8 +1210,11 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
-            if not self._from_the_page():
+            if not self._from_the_page(or_sandboxed=parsed.path.startswith(PREFIX)):
                 self._json(403, {"error": "forbidden"})
+                return
+            if parsed.path.startswith(PREFIX):
+                self._page(parsed.path)
                 return
             page = files.get("/index.html" if parsed.path == "/" else parsed.path)
             if page is not None:  # the same for everybody, and with nothing of the user in it
@@ -1197,7 +1228,7 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
                 return
             clip = panel.clips.file(parsed.path)
             if clip is not None:
-                self._clip(clip)
+                self._file(clip, ASSET_SUFFIXES[clip.suffix.lower()])
                 return
             if not self._has_token():
                 self._json(403, {"error": "missing_token"})
