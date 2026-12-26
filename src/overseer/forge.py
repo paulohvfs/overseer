@@ -84,7 +84,7 @@ def link_in(said: str) -> str:
 
 
 def has_workflows(repo_root: pathlib.Path) -> bool:
-    """Whether GitHub Actions has something to run for a pull request."""
+    """Whether the checkout has something that GitHub Actions runs for a pull request."""
     with contextlib.suppress(OSError):
         for path in (repo_root / ".github" / "workflows").iterdir():
             if path.suffix in (".yml", ".yaml") and re.search(r"\bpull_request(?:_target)?\b", path.read_text(encoding="utf-8", errors="replace")):

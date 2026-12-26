@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
 from overseer import live, story_loop
@@ -216,7 +216,7 @@ class TestStoryRun(StoryCase):
         self.plans = [a_plan("Light the pier", asks={"Light the pier": "White or amber?"})]
         self.in_background()
         self.assertTrue(wait_for(lambda: self.phase() == "waiting"), self.h.notices())
-        self.book.edit(1, title="Light the pier", done_when="it is lit")
+        self.book.edit(1, title="Light the pier", about="Like the ferry", done_when="it is lit")
         before = self.h.notices().count("and nothing else can go on")
         self.assertTrue(wait_for(lambda: self.h.notices().count("and nothing else can go on") > before), self.h.notices())
         self.assertEqual([role for _p, role in self.h.calls], ["plan", "plan"])
@@ -454,6 +454,36 @@ class TestPullRequests(StoryCase):
         self.book.approve()
         self.go()
         self.assertIn("CI did not start on pull request 1", self.book.read()["stories"][0]["why"])
+
+    def test_ci_that_came_to_the_base_after_the_story_began_counts_too(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.go()
+        self.book.approve()
+        looked: List[int] = []
+
+        def checks(number: int, _sha: str) -> Tuple[Check, ...]:
+            looked.append(number)
+            return ()
+
+        self.github.checks = checks
+        with tempfile.TemporaryDirectory() as folder:
+            other = pathlib.Path(folder) / "other"
+            git(self.h.repo, "clone", "-q", str(self.h.origin), str(other))
+            (other / ".github" / "workflows").mkdir(parents=True)
+            (other / ".github" / "workflows" / "ci.yml").write_text("on:\n  pull_request:\n", encoding="utf-8")
+            git(other, "add", ".github")
+            git(other, "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-qm", "ci")
+            opened = self.github.open
+
+            def open_later(**what: str) -> Pull:
+                git(other, "push", "-q", "origin", "HEAD:main")
+                return opened(**what)
+
+            with mock.patch.object(self.github, "open", open_later):
+                self.go()
+        self.assertFalse((self.h.repo / ".github").exists())
+        self.assertTrue(looked)
+        self.assertIn("CI did not start on pull request 1", self.book.read()["stories"][0]["why"], self.h.notices())
 
     def test_without_ci_the_checks_here_count(self) -> None:
         self.plans = [a_plan("Light the pier")]

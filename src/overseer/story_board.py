@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
@@ -13,6 +14,7 @@ TITLE_COLUMNS = 46
 # What each command takes after it, and what it does. `start` and `nonstop` begin a run, so they are not for the shell.
 FORMS: Tuple[Tuple[str, str], ...] = (
     ("", "show them: what needs you, what is being built, and what comes next"),
+    ("<number>", "read one: what it is about, when it is done, and what came of it"),
     ("start", "build the next story, or plan the phase when it has none"),
     ("nonstop", "build one after the other, phase after phase"),
     ("add <story>", "put a story of yours before those that the agents planned"),
@@ -80,7 +82,9 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
             if story["status"] == "waiting":
                 decided = opened and not set(opened).isdisjoint(story["decisions"])
                 rows += line(bold("!", FG_YELLOW), bold(title, FG_YELLOW), plain_line(story["why"]), wide)
-                rows += fold(f"    {soft((f'{APP_SLUG} decisions' if shell else '/decisions') if decided else f'{command} reply {story_id(story)} <answer>')}", cols - 1)
+                rows += option_rows(story, "    ", cols=cols, color=color)
+                answer = f"<{', '.join(option['id'] for option in story['options'])}, or in words>" if story["options"] else "<answer>"
+                rows += fold(f"    {soft((f'{APP_SLUG} decisions' if shell else '/decisions') if decided else f'{command} reply {story_id(story)} {answer}')}", cols - 1)
             elif story["status"] == "ready":
                 why = f"{plain_line(story['why'])}. " if story["why"] else ""
                 rows += line(bold("!", FG_YELLOW), bold(title, FG_YELLOW), f"{why}{number.capitalize() or 'Its branch'} waits for you to merge it", wide)
@@ -120,6 +124,16 @@ def _path(doing: Doing, *, color: bool) -> str:
     return style(" ─ ", FG_GRAY, enabled=color).join(shown)
 
 
+def option_rows(story: Mapping[str, Any], under: str, *, cols: int, color: bool) -> List[str]:
+    """The answers that the question of a story offers."""
+    rows: List[str] = []
+    for option in story["options"]:
+        best = option["id"] == story["recommended"]
+        text = plain_line(option["text"]) + (" (recommended)" if best and not color else "")
+        rows += fold(f"{under}{style(option['id'], BOLD, enabled=color)}  {style(text, FG_GREEN if best else FG_WHITE, enabled=color)}", cols - 1, hang=len(under) + 3)
+    return rows
+
+
 def plan_rows(told: Mapping[str, Any], *, cols: int, command: str, color: bool) -> List[str]:
     """A plan that waits until the user has read it."""
     proposed = told["proposed"]
@@ -129,14 +143,54 @@ def plan_rows(told: Mapping[str, Any], *, cols: int, command: str, color: bool) 
     under = " " * (wide + 4)
     for story in proposed:
         rows += ["", *fold(f"  {style(story_id(story).rjust(wide), FG_GRAY, enabled=color)}  {style(plain_line(story['title']), BOLD, FG_WHITE, enabled=color)}", cols - 1, hang=wide + 2)]
-        rows += fold(f"{under}{style('Done when ' + plain_line(story['done_when']), FG_GRAY, enabled=color)}", cols - 1)
+        lines = story["done_when"].splitlines()
+        rows += fold(f"{under}{style(f'Done when {plain_line(lines[0])}' if len(lines) == 1 else plural(len(lines), 'thing') + ' to be true when it is done', FG_GRAY, enabled=color)}", cols - 1)
         if story["after"]:
             rows += [f"{under}{style('After ' + listed([story_id(proposed[n - 1]) for n in story['after']], limit=12), FG_GRAY, enabled=color)}"]
         if story["asks"]:
             rows += fold(f"{under}{style('! Needs you: ' + plain_line(story['asks']), FG_YELLOW, enabled=color)}", cols - 1)
     if told["changes"]:
         return [*rows, "", *fold(f"  {style('Your changes go to the planner: ' + plain_line(told['changes']), FG_GRAY, enabled=color)}", cols - 1)]
-    return [*rows, "", *fold(f"  {style(f'{command} approve accepts them, {command} change <what> has them planned again', FG_GRAY, enabled=color)}", cols - 1)]
+    return [*rows, "", *fold(f"  {style(f'{command} approve accepts them, {command} change <what> has them planned again, {command} <number> shows all of one', FG_GRAY, enabled=color)}", cols - 1)]
+
+
+def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, color: bool) -> List[str]:
+    """All that there is about one story, or nothing when it is not among those that are shown."""
+    proposed = {s["id"]: n for n, s in enumerate(told["proposed"], 1)}
+    story = next((s for s in (*told["stories"], *told["proposed"]) if s["id"] == number), None)
+    if story is None:
+        return []
+
+    def soft(text: str) -> str:
+        return style(text, FG_GRAY, enabled=color)
+
+    status = "proposed" if number in proposed else story["status"]
+    after = [story_id(told["proposed"][n - 1]) for n in story["after"]] if number in proposed else [plain_line(name) for name in story["after"]]
+    says = {"proposed": "waits for your approval", "waiting": "needs you", "ready": "waits for you to merge it", "doing": "is being built", "todo": "next" if story.get("next") else "in the list", "done": f"done {clock(story.get('ended') or 0, time.time())}"}
+    rows = fold(f"  {style(plain_line(story['title']), BOLD, FG_WHITE, enabled=color)}   {soft(says[status])}", cols - 1, hang=2)
+    question = story["asks"] if number in proposed else story["why"] if status == "waiting" else ""
+    if question:
+        rows += ["", *fold(f"  {style('! ' + plain_line(question), FG_YELLOW, enabled=color)}", cols - 1, hang=4), *option_rows(story, "    ", cols=cols, color=color)]
+    if story["about"]:
+        rows += ["", *(row for line in story["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))]
+    if story["done_when"]:
+        sign = style("✓", FG_GREEN, enabled=color) if status == "done" else soft("○")
+        rows += ["", f"  {style('Done when', BOLD, enabled=color)}", *(row for line in story["done_when"].splitlines() for row in fold(f"  {sign} {plain_line(line)}", cols - 1, hang=4))]
+    if story.get("said"):
+        rows += ["", f"  {style('What you said', BOLD, enabled=color)}", *(row for line in story["said"].splitlines() for row in fold(f"  {plain_line(line)}", cols - 1))]
+    pull = story.get("pr")
+    facts = [
+        f"after {listed(after)}" if after else "",
+        f"built by {listed([name_of(n) for n in story['built_by']])}" if story.get("built_by") else "",
+        f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story.get("reviewed_by") else "",
+        plain_line(pull["url"]) if pull and pull["url"] else "",
+    ]
+    return [*rows, *(["", *fold(f"  {soft(' · '.join(filter(None, facts)))}", cols - 1)] if any(facts) else [])]
+
+
+def _markdown(line: str, *, color: bool) -> str:
+    heading = re.match(r"#{1,6}\s+(.+)", line)
+    return style(plain_line(heading[1]), BOLD, enabled=color) if heading else plain_line(line)
 
 
 def idea_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -> List[str]:
@@ -226,6 +280,8 @@ def show(book: StoryBook, argument: str, *, opened: Collection[str], doing: Opti
     told = view(book.read())
     if word == "":
         return story_rows(told, opened=opened, now=time.time(), cols=cols, doing=doing, shell=shell, color=color)
+    if word.isdigit():
+        return one_story(told, int(word), cols=cols, shell=shell, color=color) or [format_notice(f"There is no story {int(word)}", kind="warn", color=color)]
     if word == "ideas":
         return idea_rows(told, cols=cols, shell=shell, color=color) or [format_notice("The agents left no idea so far", color=color)]
     return None

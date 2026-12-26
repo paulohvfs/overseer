@@ -26,17 +26,25 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 | There is a plan | Builds the next story, and ends | Builds all of them, plans the next phase, and goes on |
 | Everything is done | Proposes a new plan for you to approve | Proposes a new plan, and waits until you approve it |
 
+## What a story says
+
+Open one to read it: why it is worth doing and what is there today, what there will be, what is not part of it, and a list of what has to be true when it is done. Later it also has who built and reviewed it, and its pull request.
+
+You can edit all of it until an agent begins with it. The agent that builds a story and the one that reviews it both get your version.
+
 ## The plan
 
 You read the plan before anything of it is built: approve it, change a story, take one out, or say what you want different and it is planned again.
 
 A nonstop run begins without asking when the phase comes from your guide, because you wrote that. It waits for your approval when the plan is an idea of the agents: when the guide has nothing left, or when the project has no guide.
 
-A question that only you can answer is part of the plan. That story waits for you, and the others go on.
+A question that only you can answer is part of the plan, with the answers to choose from. The one that the planner recommends is green. That story waits for you, and the others go on.
+
+If you do not answer, nothing is lost: the story stays in the list. A nonstop run builds the others, then plans and builds the next phase. It goes no further than that while a story of an earlier phase waits for you.
 
 ## Your own stories
 
-Add one at any time, also while a run goes on: "Add a story" in the panel, or `/stories add The bell rings at each full hour`. It is built before the ones that the agents planned.
+Add one at any time, also while a run goes on: "Add a story" in the panel, or `/stories add The bell rings at each full hour`. It is built before the ones that the agents planned. A title is enough, and a description helps.
 
 If you do not say when it is done, the agent that builds it decides that first, and the review holds it to that.
 
@@ -53,7 +61,7 @@ You choose it at the start, and it is remembered for the project.
 - CI passes: the pull request is merged by you or by Overseer, whichever you chose. After that the local branch goes away, and the next story begins from what was merged.
 - CI fails: the end of its log goes to an agent, which fixes the cause. The fix is checked and reviewed again. After 3 fixes the story waits for you.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
-- The repository has no CI for pull requests: the checks and the review on your computer are what counts. If it has workflows for them and none starts, Overseer does not merge.
+- The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
 
 Overseer merges only the commit that was approved here and passed there, with the rules of your repository: it does not get around a protected branch. If GitHub asks for something else, such as the approval of a person, the pull request waits for you.
 
@@ -70,7 +78,7 @@ overseer stories deliver main
 
 A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch.
 
-Answer it in the panel, or with `/stories reply 4 The bell of the ship`, and it goes on before the others. An answer without text has it tried again.
+Answer it in the panel, or with `/stories reply 4 The bell of the ship` (`/stories reply 4 A` when it offers answers), and it goes on before the others. An answer without text has it tried again.
 
 After 3 stories in a row that need you, a nonstop run rests for 30 minutes or until you answer, because then something else is probably wrong.
 
@@ -83,6 +91,7 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | In a session | What it does |
 | --- | --- |
 | `/stories` | Shows them: what needs you, what is being built, and what comes next |
+| `/stories <number>` | Shows all of one |
 | `/stories start` / `/stories nonstop` | Builds the next one, or one after the other |
 | `/stories add <story>` | Puts one of yours before those that the agents planned |
 | `/stories approve` / `/stories change <what>` | Accepts the plan, or has it made again |

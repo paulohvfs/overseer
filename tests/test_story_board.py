@@ -55,6 +55,26 @@ class TestRows(BoardCase):
         self.book.update(6, status="ready", branch="overseer/a-gull", after=[])
         self.book.add_ideas(["Let the gulls sleep"], "claude", "Claude noticed it")
 
+    def test_all_of_one_story(self) -> None:
+        def read(number: int, **what: Any) -> str:
+            self.book.update(number, **what)
+            return "\n".join(show(self.book, str(number), opened=[], doing=None, cols=60, shell=False, color=False) or [])
+
+        self.plan("A lamp", "A bell", approved=True)
+        about = "## Context\n\nThe pier is dark at night, and whoever comes home late falls into the water.\n\n- A step"
+        said = read(1, about=about, done_when="It is lit at dusk\nIt goes out", status="waiting", why="White or amber?", options=[{"text": "White"}, {"text": "Amber"}], recommended=2)
+        self.assertEqual(said, "\n".join([
+            "  A lamp   needs you", "", "  ! White or amber?", "    A  White", "    B  Amber (recommended)", "", "  Context", "",
+            "  The pier is dark at night, and whoever comes home late", "  falls into the water.", "", "  - A step", "", "  Done when", "  ○ It is lit at dusk", "  ○ It goes out",
+        ]))
+        self.assertIn("after A lamp", read(2))
+        done = read(1, status="done", ended=NOW, options=[], built_by=["codex"], reviewed_by=["claude"], pr=PR, said="Which?\nAnswer: Amber")
+        for part in ("  ✓ It goes out", "  What you said\n  Which?\n  Answer: Amber", "built by Codex · reviewed by Claude", "https://github.com/ada/bay/pull/14"):
+            self.assertIn(part, done)
+        self.assertIn("There is no story 9", "\n".join(show(self.book, "9", opened=[], doing=None, cols=60, shell=False, color=False) or []))
+        self.plan("A gull", approved=False, asks="Big?")
+        self.assertIn("  A gull   waits for your approval\n\n  ! Big?", read(3))
+
     def test_what_is_shown_of_each(self) -> None:
         self.fill()
         doing = Doing(2, ["Write", "Check", "Review", "CI", "Merge"], "Review", "codex")
@@ -72,7 +92,9 @@ class TestRows(BoardCase):
             self.assertIn(said, text)
         self.assertIn("overseer stories reply 4 <answer>", "\n".join(self.rows(shell=True)))
         self.assertIn("It is not finished. The next run goes on with it", "\n".join(self.rows()))
-        self.book.update(4, decisions=["bell"])
+        self.book.update(4, options=[{"text": "The bell of the ship", "media": ""}, {"text": "The bell of the church", "media": ""}], recommended=1)
+        self.assertIn("Which bell should ring?\n    A  The bell of the ship (recommended)\n    B  The bell of the church\n    /stories reply 4 <A, B, or in words>", "\n".join(self.rows()))
+        self.book.update(4, decisions=["bell"], options=[])
         self.assertIn("Which bell should ring?\n    /decisions", "\n".join(self.rows(opened=["bell"])))
 
     def test_it_fits_in_every_terminal(self) -> None:
@@ -140,7 +162,7 @@ class TestCommands(BoardCase):
         self.assertEqual(self.do("remove 2"), "  ✓ “B” is out of the list")
         self.book.update(1, status="waiting", why="Which?")
         self.assertEqual(self.do("reply 1 The left one"), "  ✓ “A” goes on with your answer  /stories start does it")
-        self.assertEqual(self.book.read()["stories"][1]["said"], "The left one")
+        self.assertEqual(self.book.read()["stories"][1]["said"], "Which?\nAnswer: The left one")
         self.book.update(1, status="waiting", why="Which?")
         self.assertEqual(self.do("reply 1", running=True), "  ✓ “A” goes on")
         self.book.add_ideas(["Paint it"], "claude", "x")

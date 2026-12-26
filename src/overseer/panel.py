@@ -43,7 +43,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, asks_of, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, view
 from .team import JOBS, Team, load_team, save_team
 
 DEFAULT_PANEL_PORT = 4820
@@ -626,12 +626,13 @@ class Project:
         opened, answered = store.open_and_answered()
         return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered]
 
-    def media(self, item_id: str) -> Dict[str, Any]:
-        """The pictures and sounds of a decision."""
+    def media(self, item_id: str, story: str = "") -> Dict[str, Any]:
+        """The pictures and sounds of a decision, or of the question of a story."""
         store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
-        item = next((i for i in store.load_items() if str(i.get("id", "")) == item_id), None)
+        items = map(as_decision, StoryBook(self.root).read()["stories"]) if story else store.load_items()
+        item = next((i for i in items if str(i.get("id", "")) == (story or item_id)), None)
         if item is None:
-            raise Refused("that decision is gone", 404)
+            raise Refused("that story is gone" if story else "that decision is gone", 404)
         gallery = Gallery(item, store.root, self.root)
         for ref, source in gallery.sources.items():
             if source[1]:
@@ -850,11 +851,11 @@ class Project:
     def change_stories(self, action: str, number: Any, told: Callable[[str], str]) -> Dict[str, Any]:
         """What the user does with the stories. A run that waits for it sees it by itself."""
         book, n = StoryBook(self.root), number if type(number) is int else 0
-        if max(len(told(name)) for name in ("text", "title", "done_when")) > MAX_PROMPT_CHARS:
+        if max(len(told(name)) for name in ("text", "title", "about", "done_when")) > MAX_PROMPT_CHARS:
             raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
         does: Dict[str, Callable[[], Any]] = {
-            "add": lambda: book.add(told("text"), told("done_when")), "edit": lambda: book.edit(n, title=told("title"), done_when=told("done_when")), "remove": lambda: book.remove(n),
-            "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
+            "add": lambda: book.add(told("text"), told("done_when"), told("about")), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when")), "remove": lambda: book.remove(n),
+            "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text"), told("option")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
@@ -1013,7 +1014,7 @@ class Panel:
         if path == "/api/about":
             return project.about(query.get("agent", ""))
         if path == "/api/media":
-            return project.media(query.get("id", ""))
+            return project.media(query.get("id", ""), query.get("story", ""))
         if path == "/api/commit":
             return project.commit(query.get("sha", ""))
         if path == "/api/since":

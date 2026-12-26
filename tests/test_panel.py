@@ -478,7 +478,8 @@ class TestStories(PanelCase):
         self.plan("A", "B")
         self.assertEqual(([s["title"] for s in self.told()["proposed"]], self.told()["needs"], self.told()["base"]), (["A", "B"], 1, "main"))
         self.assertEqual([p["waiting"] for p in self.get("projects")["projects"]], [1])
-        self.assertEqual(self.do("edit", 1, title="A bell", done_when="it rings"), (200, {}))
+        self.assertEqual(self.do("edit", 1, title="A bell", about="## Context\n\nIt is quiet.", done_when="it rings"), (200, {}))
+        self.assertEqual(self.told()["proposed"][0]["about"], "## Context\n\nIt is quiet.")
         self.assertEqual(self.do("change", text="Less"), (200, {}))
         self.assertEqual(self.told()["changes"], "Less")
         self.assertEqual(self.do("approve"), (200, {"count": 2}))
@@ -492,6 +493,19 @@ class TestStories(PanelCase):
         self.book.update(3, status="ready")
         self.assertEqual(self.do("merged", 3), (200, {}))
         self.assertEqual([(s["title"], s["status"]) for s in self.told()["stories"]], [("A bell", "todo"), ("Paint it", "todo"), ("Mine", "done")])
+
+    def test_a_story_offers_answers_with_what_they_look_like(self) -> None:
+        self.plan("A", approved=True)
+        (self.h.repo / "white.png").write_bytes(b"\x89PNG")
+        self.book.update(1, status="waiting", why="Which lamp?", options=[{"text": "White", "media": "white.png"}, {"text": "Amber", "media": "../amber.png"}], recommended=1)
+        [story] = self.told()["stories"]
+        self.assertEqual((story["options"], story["recommended"], story["media"]), ([{"id": "A", "text": "White"}, {"id": "B", "text": "Amber"}], "A", True))
+        media = self.get("media", story="1")
+        self.assertEqual((list(media["options"]), len(media["gone"])), (["A", "B"], 1), media)
+        self.assertEqual(self.ask(f"/api/media?project={self.id}&story=9")[0], 404)
+        self.assertEqual(self.do("reply", 1, option="C")[0], 409)
+        self.assertEqual(self.do("reply", 1, option="B", text="Dimmed")[0], 200)
+        self.assertEqual(self.told()["stories"][0]["said"], "Which lamp?\nAnswer: Amber\nDimmed")
 
     def test_what_it_refuses(self) -> None:
         for code, action, number, said in ((400, "explode", 1, "unknown action"), (409, "remove", 7, "no story 7"), (409, "remove", "1", "no story 0"), (409, "approve", None, "no story waits"), (409, "add", None, "say what the story is")):

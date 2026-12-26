@@ -18,6 +18,7 @@ from .stories import (
     StoryBook,
     ci_problem,
     done_when_in,
+    when_done,
     goal_of,
     ideas_in,
     phase_of,
@@ -487,18 +488,28 @@ class StoryLoop:
         who = [f"Built by {listed([name_of(n) for n in story['built_by']])}" if story["built_by"] else "", f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story["reviewed_by"] else ""]
         checks = self.o.config.verify_command.strip() if self.o.config.run_verify else ""
         lines = [
-            f"Done when {story['done_when']}" if story["done_when"] else story["title"],
+            "\n\n".join(filter(None, (story["about"], when_done(story, "Done when")))) or story["title"],
             "",
             f"- {', '.join(filter(None, who))}" if any(who) else "",
             f"- `{checks}` passed before this was opened" if checks else "",
         ]
         return "\n".join(line for n, line in enumerate(lines) if line or n == 1).strip() + "\n"
 
+    def _has_ci(self) -> bool:
+        """GitHub runs the workflows of the pull request merged into its base, and the base may have got them after the
+        story began."""
+        if has_workflows(self.o.repo_root):
+            return True
+        there = f"refs/remotes/{self._remote}/{self._base}"
+        folder = ":(glob).github/workflows/*"
+        return self._fetch() and self.o._git("grep", "-qwE", "pull_request(_target)?", there, "--", f"{folder}.yml", f"{folder}.yaml")[0] == 0
+
     def _watch_ci(self, pull: Pull, sha: str) -> Tuple[str, Any, Optional[Check]]:
         """Waits until CI has judged that commit: passed, failed with the check, aside with the reason, or stopped."""
         assert self._github is not None
         o, github, began = self.o, self._github, time.monotonic()
-        starts = CI_STARTS_SECONDS if has_workflows(o.repo_root) else NO_CI_SECONDS
+        has_ci = self._has_ci()
+        starts = CI_STARTS_SECONDS if has_ci else NO_CI_SECONDS
         state: Dict[str, Any] = {"seen": None, "at": None, "errors": 0, "done": ""}
 
         def judged() -> bool:
@@ -537,7 +548,7 @@ class StoryLoop:
         if done == "gone":
             return "passed", seen, None
         if done == "none":
-            if has_workflows(o.repo_root) and self._merges:
+            if has_ci and self._merges:
                 return "aside", f"CI did not start on pull request {pull.number}, and nothing is merged without it", None
             self._tell("This repository has no CI for pull requests, so the checks and the review here are what counts")
             return "passed", seen, None

@@ -13,7 +13,7 @@ from unittest import mock
 from overseer import stories
 from overseer.activity import TurnLog
 from overseer.history import opening_of
-from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, asks_of, done_when_in, goal_of, ideas_in, plan_request, read_plan, slug, view
+from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, goal_of, ideas_in, plan_request, read_plan, slug, view
 
 
 def planned(*titles: str, asks: str = "", after: Any = None, new: bool = False, later: Any = None) -> Plan:
@@ -53,6 +53,24 @@ class TestThePlanOfAnAgent(unittest.TestCase):
         self.assertEqual([(s["title"], s["done_when"], s["after"]) for s in plan.stories], [("A", "a", []), ("B", "b", [0])])
         self.assertEqual(read_plan('{"stories": [], "nothing": "All done"}').nothing, "All done")
         self.assertEqual(read_plan("```json\n{\"a\": 1}\n```\n" + self.answer()).phase, "Night")
+
+    def test_a_story_has_a_description_and_a_list_of_what_to_check(self) -> None:
+        given = self.answer(stories=[{"title": "A", "about": "## Context\n\nIt is dark.", "done_when": ["Done when it is lit", 3, "it goes out"]}])
+        for text in (given, given.replace("\\n", "\n")):  # some write the lines of a text as they are
+            [story] = read_plan(text).stories
+            self.assertEqual((story["about"], story["done_when"]), ("## Context\n\nIt is dark.", "it is lit\nit goes out"))
+        self.assertEqual(read_plan(self.answer()).stories[0]["about"], "")
+
+    def test_the_answers_that_a_question_offers(self) -> None:
+        def asked(**what: Any) -> Any:
+            [story] = read_plan(self.answer(stories=[{"title": "A", "done_when": "a", "asks": "Which?", **what}])).stories
+            return [o["text"] for o in story["options"]], story["recommended"]
+
+        self.assertEqual(asked(options=["White", {"text": "Amber", "media": 3}], recommended=2), (["White", "Amber"], 2))
+        self.assertEqual(asked(options=["White", "Amber"], recommended=3), (["White", "Amber"], 0))
+        self.assertEqual(asked(options=["White", "Amber"], recommended=1, asks=""), ([], 0))
+        for useless in (["White"], ["White", ""], ["White", None], "White", [str(n) for n in range(9)]):  # the question can be answered in words
+            self.assertEqual(len(asked(options=useless)[0]), 6 if len(useless) == 9 else 0)
 
     def test_what_is_wrong_with_it(self) -> None:
         for text, said in (
@@ -102,10 +120,14 @@ class TestTheBook(BookCase):
         self.book.add("Mine too", "It is done when it rings")
         self.assertEqual(self.titles(), ["Mine", "Mine too", "A", "B"])
         first, second = self.book.read()["stories"][:2]
-        self.assertEqual((first["said"], second["done_when"], first["by"]), ("with a detail", "it rings", "user"))
+        self.assertEqual((first["about"], second["done_when"], first["by"]), ("with a detail", "it rings", "user"))
         long = self.book.add("word " * 60)
         self.assertTrue(long["title"].endswith("…"))
-        self.assertEqual(long["said"], ("word " * 60).strip())
+        self.assertEqual(long["about"], ("word " * 60).strip())
+        full = self.book.add("Mine at last", "- [ ] it rings\n\n2. Done when it stops\n-5 degrees are enough", "## Context\n\nIt is quiet.")
+        self.assertEqual((full["about"], full["done_when"]), ("## Context\n\nIt is quiet.", "it rings\nit stops\n-5 degrees are enough"))
+        self.book.edit(full["id"], title="Mine now", about="", done_when="it rings")
+        self.assertEqual([(s["title"], s["about"], s["done_when"]) for s in self.book.read()["stories"] if s["id"] == full["id"]], [("Mine now", "", "it rings")])
         self.assertRaises(StoryRefused, self.book.add, " \n ")
 
     def test_the_order_in_which_they_are_built(self) -> None:
@@ -115,7 +137,7 @@ class TestTheBook(BookCase):
         self.assertEqual(self.book.next()["title"], "C")  # type: ignore[index]
         self.assertEqual([s["after"] for s in self.seen()["stories"] if s["title"] == "B"], [["A"]])
         self.book.update(c["id"], status="doing")
-        self.assertEqual(self.book.reply(a["id"], "That one")["said"], "That one")
+        self.assertEqual(self.book.reply(a["id"], "That one")["said"], "Which?\nAnswer: That one")
         self.assertEqual(self.book.next()["title"], "C")  # type: ignore[index]
         self.book.update(c["id"], status="done")
         self.book.update(b["id"], branch="overseer/b")
@@ -130,6 +152,22 @@ class TestTheBook(BookCase):
         self.book.update(story["id"], status="waiting", why="CI does not pass")
         after = self.book.reply(story["id"], "Use the other key")
         self.assertEqual((after["built"], after["status"], after["why"], after["decisions"]), ("", "todo", "", []))
+
+    def test_a_question_offers_answers(self) -> None:
+        plan = planned("A", "B", asks="Which lamp?")
+        plan.stories[0].update(options=[{"text": "The white one", "media": "art/white.png"}, {"text": "The amber one", "media": ""}], recommended=2)
+        a, b = self.plan(plan)
+        [seen] = [s for s in self.seen()["stories"] if s["status"] == "waiting"]
+        self.assertEqual((seen["options"], seen["recommended"], seen["media"]), ([{"id": "A", "text": "The white one"}, {"id": "B", "text": "The amber one"}], "B", True))
+        self.assertEqual(as_decision(a)["options"][0], {"id": "A", "text": "The white one", "media": "art/white.png"})
+        self.assertRaisesRegex(StoryRefused, "asks something else now", self.book.reply, a["id"], "", "C")
+        after = self.book.reply(a["id"], "But dimmed", "B")
+        self.assertEqual((after["said"], after["options"], after["recommended"]), ("Which lamp?\nAnswer: The amber one\nBut dimmed", [], 0))
+        self.book.update(a["id"], status="waiting", why="How high?", options=[{"text": "Low", "media": ""}, {"text": "High", "media": ""}])
+        self.assertEqual(self.book.reply(a["id"], " a ")["said"].split("\n\n"), ["Which lamp?\nAnswer: The amber one\nBut dimmed", "How high?\nAnswer: Low"])
+        self.book.update(a["id"], status="waiting", why="CI does not pass")
+        self.assertRaisesRegex(StoryRefused, "asks something else now", self.book.reply, a["id"], "", "A")  # from a page that was open since before
+        self.assertTrue(self.book.reply(a["id"], "A")["said"].endswith("CI does not pass\nAnswer: A"))
 
     def test_decisions_bring_a_story_back(self) -> None:
         a, b = self.plan(planned("A", "B"))
@@ -225,6 +263,8 @@ class TestTheBook(BookCase):
 
     def test_a_story_as_a_goal(self) -> None:
         [story] = self.plan(planned("A"))
+        whole = goal_of({**story, "about": "## Context\n\nIt is dark.", "done_when": "it is lit\nit goes out"}, "")
+        self.assertTrue(whole.endswith("**A**\n\n## Context\n\nIt is dark.\n\nIt is done when all of this is true:\n\n- it is lit\n- it goes out"), whole)
         self.assertEqual(goal_of({**story, "said": "Blue"}, "Night", "And CI").split("\n\n"), [
             "Build this story, and nothing beyond it: **A**", "It is done when A is there", "It is part of the phase “Night” of the guide.", "What the user says about it:", "Blue", "And CI",
         ])

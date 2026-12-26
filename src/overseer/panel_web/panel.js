@@ -95,6 +95,21 @@ function h(tag, props, ...children) {
 }
 // `code` and **strong** as agents write them in a line; the rest stays as it is
 const inline = (text) => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part) => (/^`.+`$/.test(part) ? h('code', {}, part.slice(1, -1)) : /^\*\*.+\*\*$/.test(part) ? h('b', {}, part.slice(2, -2)) : part));
+// Markdown as the agents write it in a story: headings, lists and paragraphs
+function prose(text) {
+  const made = [];
+  let last = null;
+  for (const line of text.split('\n')) {
+    const heading = line.match(/^#{1,6}\s+(.+)/);
+    const item = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]?\]\s+)?(.+)/);
+    if (!line.trim()) { last = null; continue; }
+    if (heading) { made.push(h('h3', {}, inline(heading[1]))); last = null; }
+    else if (item) { if (last?.tagName !== 'UL') made.push(last = h('ul', {})); last.append(h('li', {}, inline(item[1]))); }
+    else if (last) (last.tagName === 'UL' ? last.lastChild : last).append(' ', ...inline(line.trim()));
+    else made.push(last = h('p', {}, inline(line.trim())));
+  }
+  return made;
+}
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'icon');
@@ -722,21 +737,28 @@ function drawStories(o) {
     const count = (...states) => rows.filter((s) => states.includes(s.status)).length;
     const sums = [[count('waiting', 'ready'), (n) => (n === 1 ? 'needs you' : 'need you')], [count('doing'), () => 'in progress'], [count('todo'), () => 'to do'], [count('done'), () => 'done']].filter(([n]) => n);
     if (!rows.length) return [h('header', {}, h('h2', {}, 'No stories yet')), h('p', { class: 'soft' }, `A run that goes story by story ${o.guide.there ? `plans the next phase of ${o.guide.path} first` : 'plans what to build first'}. You can also add your own.`), o.running ? '' : h('a', { class: 'btn', href: link(o.id), 'data-k': 'to-start', onclick: () => drafts.set(`${o.id}/way`, STORIES) }, icon('i-play'), 'Start a run')];
-    return [h('header', {}, h('h2', {}, t.phases[at]?.title || 'Your stories'), h('p', { class: 'sums' }, sums.map(([n, words]) => h('span', {}, h('b', {}, String(n)), ` ${words(n)}`)))), h('ul', {}, rows.map((s) => storyRow(o, s)))];
+    return [h('header', {}, h('h2', {}, t.phases[at]?.title || 'Your stories'), h('p', { class: 'sums' }, sums.map(([n, words]) => h('span', {}, h('b', {}, String(n)), ` ${words(n)}`)))), h('ul', {}, rows.map((s) => opens(o, s, storyRow(o, s))))];
   });
   parts.ideas.hidden = !t.ideas.length;
   paint(parts.ideas, t.ideas, () => [h('header', {}, h('h2', {}, 'Ideas from the agents')), h('ul', {}, t.ideas.map((s) => h('li', {}, icon('i-plus'), h('b', {}, s.title), h('span', { class: 'end' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add: ${s.title}`, onclick: () => change(o, 'take', { id: s.id }, 'Added to the end of the list') }, 'Add'), h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss')), h('p', {}, sentence(s.about)))))]);
 }
-const nameOfStory = (o, s) => h('button', { class: 'name', title: 'Change it', 'data-k': `story-${s.id}`, onclick: () => writeStory(o, s) }, s.title);
+const nameOfStory = (o, s) => h('button', { class: 'name', title: 'Read it', 'data-k': `story-${s.id}`, onclick: () => readStory(o, s) }, s.title);
+// The whole row opens the story, around what else can be pressed in it
+function opens(o, s, row) {
+  row.classList.add('opens');
+  row.addEventListener('click', (event) => { if (!event.target.closest('a, button')) readStory(o, s); });
+  return row;
+}
+const doneWhen = (s) => s.done_when.split('\n').filter(Boolean);
 function storyRow(o, s) {
   const live = o.live;
   if (s.status === 'waiting') {
     const d = askedIn(o, s);
-    return h('li', { class: 'needs' }, icon('i-warn'), nameOfStory(o, s), h('span', { class: 'end' }, d ? h('button', { class: 'btn', 'data-k': `choose-${s.id}`, onclick: () => openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true))) }, 'Choose') : h('button', { class: 'btn', 'data-k': `reply-${s.id}`, onclick: () => replyTo(o, s) }, 'Answer')), h('p', {}, d ? d.title : s.why));
+    return h('li', { class: 'needs' }, icon('i-warn'), nameOfStory(o, s), h('span', { class: 'end' }, d ? h('button', { class: 'btn', 'data-k': `choose-${s.id}`, onclick: () => openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true))) }, 'Choose') : h('button', { class: 'btn', 'data-k': `reply-${s.id}`, onclick: () => replyTo(o, s) }, s.options.length ? 'Choose' : 'Answer')), h('p', {}, d ? d.title : s.why));
   }
   if (s.status === 'ready') {
     const url = /^https?:/.test(s.pr?.url || '') && s.pr.url;
-    return h('li', { class: 'needs' }, icon('i-branch'), h('b', {}, s.title), h('span', { class: 'end' }, url ? h('a', { class: 'btn', href: url, target: '_blank', rel: 'noreferrer', 'data-k': `pull-${s.id}` }, s.pr.number ? `Open pull request ${s.pr.number}` : 'Open a pull request') : '', s.pr?.number ? '' : h('button', { class: 'btn', 'data-k': `merged-${s.id}`, onclick: () => change(o, 'merged', { id: s.id }, 'Done') }, 'It’s merged')),
+    return h('li', { class: 'needs' }, icon('i-branch'), nameOfStory(o, s), h('span', { class: 'end' }, url ? h('a', { class: 'btn', href: url, target: '_blank', rel: 'noreferrer', 'data-k': `pull-${s.id}` }, s.pr.number ? `Open pull request ${s.pr.number}` : 'Open a pull request') : '', s.pr?.number ? '' : h('button', { class: 'btn', 'data-k': `merged-${s.id}`, onclick: () => change(o, 'merged', { id: s.id }, 'Done') }, 'It’s merged')),
       h('p', {}, `${s.why ? `${sentence(s.why)} ` : ''}${s.pr?.number ? 'It passed, and waits for you to merge it.' : `It passed, and is on the branch ${s.branch}.`}`));
   }
   if (s.status === 'todo') {
@@ -744,7 +766,7 @@ function storyRow(o, s) {
     return h('li', {}, icon('i-clock'), nameOfStory(o, s), h('span', { class: 'end clip', title: after }, s.next ? 'Next' : after));
   }
   const by = [s.built_by.length && `Built by ${names(s.built_by)}`, s.reviewed_by.length && `reviewed by ${names(s.reviewed_by)}`].filter(Boolean).join(', ');
-  if (s.status === 'done') return h('li', { class: 'did-it' }, icon('i-ok'), h('b', {}, s.title), h('span', { class: 'end num' }, s.pr?.number ? [pullOf(s), ` · merged ${clock(s.ended)}`] : `${s.sha ? `${s.sha.slice(0, 7)} · ` : ''}done ${clock(s.ended)}`), h('p', {}, by));
+  if (s.status === 'done') return h('li', { class: 'did-it' }, icon('i-ok'), nameOfStory(o, s), h('span', { class: 'end num' }, s.pr?.number ? [pullOf(s), ` · merged ${clock(s.ended)}`] : `${s.sha ? `${s.sha.slice(0, 7)} · ` : ''}done ${clock(s.ended)}`), h('p', {}, by));
   // It is being built, or was when the run ended
   const mine = o.running && live.story === s.id;
   const step = mine ? stepOf(o) : '';
@@ -753,8 +775,8 @@ function storyRow(o, s) {
     : live.phase === 'waiting' ? (live.cause === 'quota' ? `Everyone is out of quota. It goes on at ${clock(live.until)}.` : `It tries again at ${clock(live.until)}.`) : by ? `${by}.` : 'It begins now.';
   const steps = [['write', 'Write'], o.gates.verify && ['verify', 'Check'], o.gates.review && ['review', 'Review'], ...(o.stories.deliver === 'pr' ? [['ci', 'CI'], ['merge', 'Merge']] : [o.gates.push && ['push', 'Push']])].filter(Boolean);
   const now = steps.findIndex(([key]) => key === step);
-  return h('li', { class: `now ${step === 'write' || step === 'review' ? ownOf(live.provider) : 'of-overseer'}` }, icon(step === 'write' || step === 'review' ? JOBS[live.role] || 'i-edit' : { verify: 'i-test', ci: 'i-run', merge: 'i-branch' }[step] || 'i-edit'), h('b', {}, s.title), h('span', { class: 'end num' }, s.pr?.number ? pullOf(s) : mine ? timer(s.began) : ''),
-    h('p', {}, `${says}${s.done_when ? ` Done when ${sentence(s.done_when)}` : ''}`), mine ? h('ol', { class: 'flow' }, steps.map(([key, label], i) => h('li', { class: i < now ? 'past' : i === now ? 'at' : '', 'aria-current': i === now && 'step' }, label))) : '');
+  return h('li', { class: `now ${step === 'write' || step === 'review' ? ownOf(live.provider) : 'of-overseer'}` }, icon(step === 'write' || step === 'review' ? JOBS[live.role] || 'i-edit' : { verify: 'i-test', ci: 'i-run', merge: 'i-branch' }[step] || 'i-edit'), nameOfStory(o, s), h('span', { class: 'end num' }, s.pr?.number ? pullOf(s) : mine ? timer(s.began) : ''),
+    h('p', {}, `${says}${doneWhen(s).length === 1 ? ` Done when ${sentence(s.done_when)}` : ''}`), mine ? h('ol', { class: 'flow' }, steps.map(([key, label], i) => h('li', { class: i < now ? 'past' : i === now ? 'at' : '', 'aria-current': i === now && 'step' }, label))) : '');
 }
 // A plan that the user reads before anything of it is built
 function toApprove(o) {
@@ -774,35 +796,58 @@ function toApprove(o) {
   const show = () => { send.disabled = deaf || !text.value.trim(); };
   show();
   return [h('header', {}, h('h2', {}, `${plural(t.proposed.length, 'story', 'stories')} to approve`), h('span', { class: 'soft small' }, t.is_new ? `Proposed by ${nameOf(t.planned_by)}: the guide has nothing left` : `Planned by ${nameOf(t.planned_by)}${t.source ? ` from ${t.source}` : ''}`)),
-    h('ol', {}, t.proposed.map((s, i) => h('li', {}, h('span', { class: 'n' }, String(i + 1)), h('b', {}, s.title), h('span', { class: 'end' }, h('button', { class: 'btn', title: 'Change it', 'aria-label': `Change ${s.title}`, 'data-k': `edit-${s.id}`, onclick: () => writeStory(o, s) }, icon('i-edit')), h('button', { class: 'btn', title: 'Remove it', 'aria-label': `Remove ${s.title}`, 'data-k': `remove-${s.id}`, onclick: () => change(o, 'remove', { id: s.id }) }, icon('i-close'))),
-      h('p', {}, `Done when ${sentence(s.done_when)}`), s.after.length ? h('p', {}, `After ${s.after.length === 1 ? 'story' : 'stories'} ${listed(s.after.map(String))}`) : '', s.asks ? h('p', { class: 'tag' }, icon('i-warn'), ` Needs you: ${s.asks}`) : ''))),
+    h('ol', {}, t.proposed.map((s, i) => opens(o, s, h('li', {}, h('span', { class: 'n' }, String(i + 1)), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', title: 'Change it', 'aria-label': `Change ${s.title}`, 'data-k': `edit-${s.id}`, onclick: () => writeStory(o, s) }, icon('i-edit')), h('button', { class: 'btn', title: 'Remove it', 'aria-label': `Remove ${s.title}`, 'data-k': `remove-${s.id}`, onclick: () => change(o, 'remove', { id: s.id }) }, icon('i-close'))),
+      doneWhen(s).length > 1 ? h('p', {}, `${plural(doneWhen(s).length, 'thing')} to be true when it is done`) : h('p', {}, `Done when ${sentence(s.done_when)}`), s.after.length ? h('p', {}, `After ${s.after.length === 1 ? 'story' : 'stories'} ${listed(s.after.map(String))}`) : '', s.asks ? h('p', { class: 'tag' }, icon('i-warn'), ` Needs you: ${s.asks}`) : '')))),
     t.changes ? h('p', { class: 'note calm' }, `Your changes go to the planner${o.running ? '' : ' when a run starts'}: ${t.changes}`) : '', h('div', { class: 'say plain' }, text, h('div', { class: 'acts' }, t.changes ? '' : approve, send))];
+}
+// All of a story: what it is about, when it is done, and what came of it
+function readStory(o, s) {
+  const proposed = o.stories.proposed.includes(s);
+  const status = proposed ? 'proposed' : s.status;
+  const asks = proposed ? s.asks : s.status === 'waiting' ? s.why : '';
+  const after = proposed ? s.after.map((n) => o.stories.proposed[n - 1]?.title).filter(Boolean) : s.after;
+  const d = status === 'waiting' && askedIn(o, s);
+  const says = { proposed: 'Waits for your approval', waiting: 'Needs you', ready: 'Waits for you to merge it', doing: o.running && o.live.story === s.id ? 'Being built' : 'Not finished', todo: s.next ? 'Next' : 'In the list', done: `Done ${clock(s.ended)}` }[status];
+  const by = s.by === 'user' ? 'Written by you' : s.by ? `Written by ${nameOf(s.by)}` : '';
+  const facts = [after.length && ['After', listed(after.map((title) => `“${title}”`))], s.built_by?.length && ['Built by', names(s.built_by)], s.reviewed_by?.length && ['Reviewed by', names(s.reviewed_by)], s.pr?.number && ['Pull request', pullOf(s)], s.sha && ['Commit', h('code', {}, s.sha.slice(0, 7))]].filter(Boolean);
+  const answer = () => (d ? openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true))) : replyTo(o, s));
+  const mayChange = ['proposed', 'waiting', 'todo'].includes(status);
+  openSheet(s.title, h('div', { class: 'read' },
+    h('p', { class: 'soft small' }, [says, by].filter(Boolean).join(' · ')),
+    asks ? h('div', { class: 'note' }, h('p', {}, d ? d.title : asks), proposed ? (s.options.length ? h('ul', {}, s.options.map((option) => h('li', option.id === s.recommended ? { class: 'best', title: 'Recommended' } : {}, option.text))) : '') : h('button', { class: 'btn main of-overseer', onclick: answer }, d || s.options.length ? 'Choose' : 'Answer')) : '',
+    s.about ? h('div', { class: 'prose' }, prose(s.about)) : h('p', { class: 'soft' }, 'It has no description.'),
+    h('h3', {}, 'Done when'), doneWhen(s).length ? h('ul', { class: 'checks' }, doneWhen(s).map((line) => h('li', { class: status === 'done' ? 'yes' : '' }, status === 'done' ? icon('i-ok') : h('i'), h('span', {}, inline(line))))) : h('p', { class: 'soft' }, 'The agent that builds it decides that first.'),
+    s.said ? [h('h3', {}, 'What you said'), h('div', { class: 'prose' }, prose(s.said))] : '',
+    facts.length ? h('dl', {}, facts.map(([name, what]) => [h('dt', {}, name), h('dd', {}, what)])) : '',
+    mayChange ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => writeStory(o, s) }, icon('i-edit'), 'Edit'), h('button', { class: 'btn stop', onclick: async () => { if (await change(o, 'remove', { id: s.id }, 'Removed')) sheet.close(); } }, 'Remove')) : ''));
 }
 function writeStory(o, s) {
   const key = `${o.id}/story-${s ? s.id : 'new'}`;
   const kept = drafts.get(key);
-  const [what, when] = kept ? JSON.parse(kept) : [s?.title || '', s?.done_when || ''];
-  const keep = () => drafts.set(key, JSON.stringify([title.value, done.value]));
-  const title = h('textarea', { placeholder: 'Search the catalog by name', 'aria-label': 'The story', maxLength: s ? 140 : 4000, oninput: keep });
-  const done = h('textarea', { placeholder: 'typing part of a name shows the games that have it', 'aria-label': 'Done when', maxLength: 280, oninput: keep });
-  title.value = what;
-  done.value = when;
+  const was = kept ? JSON.parse(kept) : [s?.title || '', s?.about || '', s?.done_when || ''];
+  const keep = () => drafts.set(key, JSON.stringify([title.value, about.value, done.value]));
+  const title = h('input', { type: 'text', placeholder: 'Search the catalog by name', maxLength: 140, required: true, oninput: keep });
+  const about = h('textarea', { class: 'long', placeholder: 'Why it is worth doing, what there will be, and what is not part of it', maxLength: 4000, oninput: keep });
+  const done = h('textarea', { placeholder: 'Typing part of a name shows the games that have it', maxLength: 2800, oninput: keep });
+  [title.value, about.value, done.value] = was;
   const close = () => { drafts.delete(key); sheet.close(); };
   const save = async (event) => {
     event.preventDefault();
-    if (await (s ? change(o, 'edit', { id: s.id, title: title.value, done_when: done.value }, 'Saved') : change(o, 'add', { text: title.value, done_when: done.value }, 'Added'))) close();
+    if (await (s ? change(o, 'edit', { id: s.id, title: title.value, about: about.value, done_when: done.value }, 'Saved') : change(o, 'add', { text: title.value, about: about.value, done_when: done.value }, 'Added'))) close();
   };
   const drop = async () => { if (await change(o, 'remove', { id: s.id }, 'Removed')) close(); };
-  openSheet(s ? 'Change the story' : 'Add a story', h('form', { class: 'stack say plain write', onsubmit: save }, h('label', { class: 'small soft' }, s ? 'What will be there' : 'What will be there? The first line is its name, and more can follow.', title), h('label', { class: 'small soft' }, 'Done when (optional)', done),
+  openSheet(s ? 'Change the story' : 'Add a story', h('form', { class: 'stack say plain write', onsubmit: save }, h('label', { class: 'small soft' }, 'Title', title), h('label', { class: 'small soft' }, 'Description', s ? '' : ' (optional)', about), h('label', { class: 'small soft' }, 'Done when, one thing in each line', s ? '' : ' (optional)', done),
     s ? '' : h('p', { class: 'soft small' }, 'It goes before the stories that the agents planned.'), h('div', { class: 'acts' }, s ? h('button', { class: 'btn stop', type: 'button', onclick: drop }, 'Remove') : '', h('button', { class: 'btn main of-overseer' }, s ? 'Save' : 'Add story'))));
   title.focus();
 }
+const reply = (o, id, text, option = '') => change(o, 'reply', { id, text, option }, o.running ? 'It goes on' : 'The next run goes on with it');
 // What a story waits for is a question of the plan, or something that did not work
 function replyTo(o, s) {
+  if (s.options.length) { openSheet(s.title, h('div', { class: 'whole' }, question(o, { ...s, id: `story-${s.id}`, story: s.id, context: s.why, why: '', question: s.why }, true))); return; }
   const key = `${o.id}/reply-${s.id}`;
   const text = h('textarea', { placeholder: 'Your answer', 'aria-label': 'Your answer', maxLength: 4000, oninput: () => { drafts.set(key, text.value); send.disabled = !text.value.trim(); } });
   text.value = drafts.get(key) || '';
-  const go = async (said) => { if (await change(o, 'reply', { id: s.id, text: said }, o.running ? 'It goes on' : 'The next run goes on with it')) { drafts.delete(key); sheet.close(); } };
+  const go = async (said) => { if (await reply(o, s.id, said)) { drafts.delete(key); sheet.close(); } };
   const send = h('button', { class: 'btn main of-overseer', disabled: !text.value.trim() }, icon('i-send'), 'Send');
   openSheet(s.title, h('form', { class: 'stack say plain write', onsubmit: (event) => { event.preventDefault(); go(text.value); } }, h('p', {}, s.why), text, h('div', { class: 'acts' }, s.began ? h('button', { class: 'btn', type: 'button', onclick: () => go('') }, icon('i-again'), 'Try again as it is') : '', send)));
   text.focus();
@@ -1192,20 +1237,24 @@ function decisions(o) {
     done.length ? h('details', { class: 'ask', open: opened.has(`${o.id}/done`), ontoggle: (e) => { if (e.target.open) opened.add(`${o.id}/done`); else opened.delete(`${o.id}/done`); } }, h('summary', {}, `${plural(done.length, 'answer')} not read by the agents yet`), done.map((d) => h('div', { class: 'row small' }, h('p', {}, `${d.title}: `, h('span', { class: 'told' }, d.answer)),
       h('button', { class: 'btn bare', 'data-k': `undo-${d.id}`, onclick: () => act(() => call('/api/take-back', { project: o.id, id: d.id }), 'Answer taken back') }, 'Undo')))) : ''];
 }
-// A decision with what it is about in view. `whole` is in a window of its own, with every picture.
+// A decision, or the question of a story, with what it is about in view. `whole` is in a window of its own, with every picture.
 function question(o, d, whole) {
   const key = `ask/${o.id}/${d.id}`;
-  const note = h('textarea', { placeholder: d.options.length ? 'Add a note (optional)' : 'Your answer', 'aria-label': `Note for ${d.title}`, 'data-k': `${key}-note`, maxLength: 10000, oninput: () => drafts.set(key, note.value) });
+  const own = d.options.length && !d.story ? '' : h('button', { class: 'btn', vars: { 'margin-top': '8px' }, onclick: () => send('') }, d.options.length ? 'Send only what I wrote' : 'Save answer');
+  const wrote = () => { if (d.story) own.disabled = !note.value.trim(); };
+  const note = h('textarea', { placeholder: d.story ? 'Add a note, or answer in your own words' : d.options.length ? 'Add a note (optional)' : 'Your answer', 'aria-label': `Note for ${d.title}`, 'data-k': `${key}-note`, maxLength: d.story ? 4000 : 10000, oninput: () => { drafts.set(key, note.value); wrote(); } });
   note.value = drafts.get(key) || '';
+  wrote();
   const chosen = drafts.get(`${key}/pieces`) || new Map();
   const send = async (option) => {
     const both = (name, id) => (name === id || !name ? id : `${name} (${id})`);
     const pieces = [...chosen].map(([id, [name, version, label]]) => `${both(name, id)}: ${both(label, version)}`);
     const said = [note.value.trim(), pieces.length ? `Chosen: ${pieces.join('; ')}.` : ''].filter(Boolean).join('\n');
-    if (await act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.')) { drafts.delete(key); drafts.delete(`${key}/pieces`); hush(); if (sheet.open) sheet.close(); }
+    if (await (d.story ? reply(o, d.story, said, option) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.'))) { drafts.delete(key); drafts.delete(`${key}/pieces`); hush(); if (sheet.open) sheet.close(); }
   };
   const pictures = h('div', { class: 'media' });
-  const picks = d.options.map((option) => h('button', { class: 'pick', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, h('b', {}, option.text ? `${option.id}. ` : option.id), option.text, d.recommended === option.id ? h('em', {}, 'Recommended') : ''));
+  const picks = d.options.map((option) => h('button', { class: d.recommended === option.id ? 'pick best' : 'pick', title: d.recommended === option.id && 'Recommended', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, h('b', {}, option.text ? `${option.id}. ` : option.id), option.text));
+  const choices = h('div', { class: 'choices' }, picks.map((button) => h('div', {}, button)));
   if (d.media) {
     pictures.append(h('p', { class: 'empty' }, 'Loading the pictures and sounds'));
     mediaOf(o, d).then((got) => {
@@ -1221,16 +1270,16 @@ function question(o, d, whole) {
         pictures.replaceChildren(some.length ? h('div', { class: 'strip', 'data-scroll': key }, some.map((p) => h('button', { class: 'asset', onclick: look }, still(o, p.versions.findLast((v) => v.image).image, p.name), h('b', { class: 'clip' }, p.name)))) : group(o, { ...g, pieces: g.pieces.slice(0, 1) }, gone, chosen, pick),
           h('button', { class: 'btn', 'data-k': `${key}-look`, onclick: look }, icon(some.length ? 'i-search' : 'i-sound'), some.length ? `Look at all ${count}, side by side` : `Hear all ${count}`));
       }
-      picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone)); });
+      picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) { choices.classList.add('pictured'); button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone)); } });
     }).catch((error) => pictures.replaceChildren(h('p', { class: 'bad small' }, error.message === 'gone' ? 'The panel is closed.' : error.message)));
   }
-  return [d.context ? h('p', { class: 'small' }, d.context) : '', pictures, h('div', { class: whole ? 'verdict' : '' }, d.why ? h('p', { class: 'small' }, `Why the recommendation: ${d.why}`) : '', h('div', { class: 'say plain' }, note), picks, d.options.length ? '' : h('button', { class: 'btn', vars: { 'margin-top': '8px' }, onclick: () => send('') }, 'Save answer'))].filter(Boolean);
+  return [d.context ? h('p', { class: 'small' }, d.context) : '', pictures, h('div', { class: whole ? 'verdict' : '' }, d.why ? h('p', { class: 'small' }, `Why the recommendation: ${d.why}`) : '', h('div', { class: 'say plain' }, note), choices, own)].filter(Boolean);
 }
 const galleries = new Map();
 function mediaOf(o, d) {
   const key = `${o.id}/${d.id}/${d.question}`;
   if (!galleries.has(key)) {
-    galleries.set(key, call(query('/api/media', { project: o.id, id: d.id })));
+    galleries.set(key, call(query('/api/media', d.story ? { project: o.id, story: d.story } : { project: o.id, id: d.id })));
     galleries.get(key).catch(() => galleries.delete(key));
     setTimeout(() => galleries.delete(key), 120000); // the files may change while the question is open
   }

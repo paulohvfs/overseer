@@ -32,6 +32,8 @@ MAX_IDEAS = 20
 MAX_PLANNED = 12
 MAX_TITLE = 140
 MAX_TEXT = 4000
+MAX_OPTIONS = 6
+MAX_CRITERIA = 10
 BRANCH_FOLDER = "overseer/"
 _FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(.*?)```", re.DOTALL)
 _LINE_RE = r"(?im)^[ \t]*(?:[-*>][ \t]*)?`?{name}:[ \t]*(.+?)`?[ \t]*$"
@@ -53,7 +55,7 @@ class Plan(NamedTuple):
     phase: str
     before: List[str]
     later: List[str]
-    stories: List[Dict[str, Any]]  # title, done_when, after (positions in this list, from 0), asks
+    stories: List[Dict[str, Any]]  # title, about, done_when, after (positions in this list, from 0), asks, options, recommended
     is_new: bool  # the guide had nothing left, so this is the planner's own proposal
     nothing: str  # why there is nothing to plan, or ""
 
@@ -80,12 +82,43 @@ def ideas_in(text: str) -> List[str]:
 
 def done_when_in(text: str) -> str:
     found = [said for said in _DONE_WHEN_RE.findall(text) if not said.startswith("<")]
-    return _without_when(one_line(found[-1], MAX_TITLE * 2)) if found else ""
+    return criteria(found[-1]) if found else ""
+
+
+def criteria(value: Any) -> str:
+    """How one can tell that a story is done: one sentence in each line, whatever list it was."""
+    lines = value if isinstance(value, list) else str(value or "").splitlines()
+    found = [_without_when(one_line(re.sub(r"^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:\[[ xX]?\]\s+)?", "", line), MAX_TITLE * 2)) for line in lines if isinstance(line, str)]
+    return "\n".join([line for line in found if line][:MAX_CRITERIA])
 
 
 def _without_when(text: str) -> str:
     """The screens put "Done when" before it."""
     return re.sub(r"(?i)^(?:it is |it's )?done when:?\s+", "", text).strip()
+
+
+def _options(raw: Any) -> List[Dict[str, str]]:
+    """The answers that a question offers, each with a picture or a sound of the project when it has one."""
+    found = []
+    for option in raw if isinstance(raw, list) else []:
+        given = option if isinstance(option, dict) else {"text": option}
+        text, media = (one_line(given.get(name), MAX_TITLE * 2) if isinstance(given.get(name), str) else "" for name in ("text", "media"))
+        found.append({"text": text, "media": media})
+    return found[:MAX_OPTIONS] if len(found) > 1 and all(option["text"] for option in found) else []
+
+
+def _place(raw: Any, options: List[Dict[str, str]]) -> int:
+    """Which option is recommended, from 1, or 0 for none."""
+    return raw if type(raw) is int and 1 <= raw <= len(options) else 0
+
+
+def in_letters(story: Story) -> List[Dict[str, str]]:
+    return [{"id": chr(ord("A") + n), "text": option["text"]} for n, option in enumerate(story["options"])]
+
+
+def as_decision(story: Story) -> Dict[str, Any]:
+    """The question of a story in the form of the decisions, for what shows the pictures and sounds of those."""
+    return {"id": story["id"], "options": [{**letter, "media": option["media"]} for letter, option in zip(in_letters(story), story["options"])]}
 
 
 # --- The file -------------------------------------------------------------------------------------------------------
@@ -94,12 +127,14 @@ def _without_when(text: str) -> str:
 def _story(raw: Any) -> Optional[Story]:
     if not isinstance(raw, dict) or type(raw.get("id")) is not int or raw.get("status") not in STATUSES or not isinstance(raw.get("title"), str):
         return None
-    story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage")}
+    story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage")}
     story["id"] = raw["id"]
     story["phase"] = raw["phase"] if type(raw.get("phase")) is int else None
     story["after"] = [n for n in raw.get("after") or [] if type(n) is int] if isinstance(raw.get("after"), list) else []
     for name in ("built_by", "reviewed_by", "decisions"):
         story[name] = [str(n) for n in raw[name] if isinstance(n, str)] if isinstance(raw.get(name), list) else []
+    story["options"] = _options(raw.get("options"))
+    story["recommended"] = _place(raw.get("recommended"), story["options"])
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
     for name in ("added", "began", "ended"):
@@ -161,27 +196,27 @@ class StoryBook:
         with self._change() as data:
             data.update({name: value for name, value in (("way", way), ("deliver", deliver), ("merge", merge)) if value})
 
-    def add(self, text: str, done_when: str = "") -> Story:
+    def add(self, text: str, done_when: str = "", about: str = "") -> Story:
         """A story of the user goes before what the agents planned, and after what the user added before."""
         text = _long(text)
         if not text:
             raise StoryRefused("say what the story is first")
         first, _, rest = text.partition("\n")
         title = one_line(first, MAX_TITLE)
-        said = "\n".join(filter(None, (first.strip() if title.endswith("…") else "", rest.strip())))
+        about = _long("\n".join(filter(None, (first.strip() if title.endswith("…") else "", rest.strip(), about.strip()))))
         with self._change() as data:
-            story = _new(data, title, by="user", status="todo", said=said, done_when=_without_when(one_line(done_when, MAX_TITLE * 2)))
+            story = _new(data, title, by="user", status="todo", about=about, done_when=criteria(done_when))
             stories = data["stories"]
             at = next((n for n, s in enumerate(stories) if s["status"] in ("todo", "proposed") and s["by"] != "user"), len(stories))
             stories.insert(at, story)
         return story
 
-    def edit(self, number: int, *, title: str, done_when: str) -> None:
+    def edit(self, number: int, *, title: str, about: str, done_when: str) -> None:
         with self._change() as data:
             story = _find(data, number, ("proposed", "todo", "waiting", "idea"))
             if not title.strip():
                 raise StoryRefused("a story needs a title")
-            story.update(title=one_line(title, MAX_TITLE), done_when=_without_when(one_line(done_when, MAX_TITLE * 2)))
+            story.update(title=one_line(title, MAX_TITLE), about=_long(about), done_when=criteria(done_when))
 
     def remove(self, number: int) -> None:
         with self._change() as data:
@@ -196,13 +231,20 @@ class StoryBook:
             data["stories"].append(story)
         return story
 
-    def reply(self, number: int, text: str) -> Story:
-        """What the user says about a story that waits. It goes on with that, before the others."""
+    def reply(self, number: int, text: str, option: str = "") -> Story:
+        """What the user says about a story that waits, in words or as one of the options. It goes on with that, before the others."""
         with self._change() as data:
             story = _find(data, number, ("waiting",))
-            story.update(status="todo", why="", decisions=[], said="\n".join(filter(None, (story["said"], _long(text))))[-MAX_TEXT:])
-            if text.strip():
+            offered = {letter["id"]: letter["text"] for letter in in_letters(story)}
+            if not option and text.strip().upper() in offered:
+                option, text = text.strip().upper(), ""
+            if option and option not in offered:
+                raise StoryRefused(f"“{story['title']}” asks something else now")
+            answer = "\n".join(filter(None, (offered.get(option, ""), _long(text))))
+            if answer:
                 story["built"] = ""  # an agent has to read it, also when only CI was left
+                answer = f"{story['why']}\nAnswer: {answer}" if story["why"] else answer
+            story.update(status="todo", why="", options=[], recommended=0, decisions=[], said="\n\n".join(filter(None, (story["said"], answer)))[-MAX_TEXT:])
         return story
 
     def merged_by_hand(self, number: int) -> None:
@@ -302,7 +344,7 @@ class StoryBook:
             for planned in plan.stories:
                 why = planned["asks"]
                 status = "proposed" if not approved else "waiting" if why else "todo"
-                story = _new(data, planned["title"], by=by, status=status, done_when=planned["done_when"], why=why)
+                story = _new(data, planned["title"], by=by, status=status, about=planned.get("about"), done_when=planned["done_when"], why=why, options=planned.get("options"), recommended=planned.get("recommended"))
                 stories.append(story)
             for story, planned in zip(stories, plan.stories):
                 story["after"] = [stories[n]["id"] for n in planned["after"]]
@@ -348,8 +390,8 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
     order = {"waiting": 0, "ready": 1, "doing": 2, "todo": 3, "done": 4}
     first = next((s for s in sorted((s for s in shown if s["status"] == "todo"), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
     rows = [
-        {**{name: s[name] for name in ("id", "title", "done_when", "status", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch")},
-         "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first}
+        {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "phase", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch")},
+         "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, **_offered(s)}
         for s in sorted(shown, key=lambda s: (order[s["status"]], -s["ended"] if s["status"] == "done" else 0))
     ]
     phases = []
@@ -362,10 +404,15 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "source": book["source"], "phases": phases, "stories": rows, "done": done, "total": len(shown),
         "needs": sum(s["status"] in ("waiting", "ready") for s in shown) + bool(proposed and not book["changes"]),
-        "proposed": [{"id": s["id"], "title": s["title"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places]} for s in proposed],
+        "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],
         "planned_by": book["planned_by"], "is_new": book["is_new"], "changes": book["changes"],
         "ideas": [{"id": s["id"], "title": s["title"], "by": s["by"], "about": s["why"]} for s in stories if s["status"] == "idea"],
     }
+
+
+def _offered(story: Story) -> Dict[str, Any]:
+    letters = in_letters(story)
+    return {"options": letters, "recommended": letters[story["recommended"] - 1]["id"] if story["recommended"] else "", "media": any(option["media"] for option in story["options"])}
 
 
 def asks_of(stories: Mapping[str, Any], opened: Collection[str]) -> Dict[str, str]:
@@ -389,11 +436,18 @@ def _held_by(story: Story, known: Dict[int, Story]) -> List[int]:
 # --- What the agents are asked, and what they answer ------------------------------------------------------------------
 
 
+def when_done(story: Mapping[str, Any], begins: str) -> str:
+    lines = story["done_when"].splitlines()
+    return f"{begins} {lines[0]}" if len(lines) == 1 else "\n".join((f"{begins} all of this is true:", "", *(f"- {line}" for line in lines))) if lines else ""
+
+
 def goal_of(story: Story, phase: str, extra: str = "") -> str:
     """The story as the goal of a turn. The reviewer judges the work against it too."""
     parts = [f"Build this story, and nothing beyond it: **{story['title']}**"]
+    if story["about"]:
+        parts.append(story["about"])
     if story["done_when"]:
-        parts.append(f"It is done when {_without_when(story['done_when'])}")
+        parts.append(when_done(story, "It is done when"))
     if phase:
         parts.append(f"It is part of the phase “{phase}” of the guide.")
     if story["said"]:
@@ -447,16 +501,25 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         *listed("### Phases that were planned before", [f"{title} (planned already: do not plan it again)" for title in earlier]),
         *listed("### Stories that are done", done),
         *listed("### Stories that are not finished, and that nobody should plan again", [f"{s['title']}{f' (waits for the user: ' + s['why'] + ')' if s['status'] == 'waiting' and s['why'] else ''}" for s in unfinished]),
-        *(["", "### The plan that you change", "", "```json", json.dumps([{"title": s["title"], "done_when": s["done_when"], "asks": s["why"]} for s in proposed], ensure_ascii=False, indent=1), "```"] if proposed else []),
+        *(["", "### The plan that you change", "", "```json", json.dumps([{"title": s["title"], "about": s["about"], "done_when": s["done_when"].splitlines(), "asks": s["why"], "options": s["options"], "recommended": s["recommended"]} for s in proposed], ensure_ascii=False, indent=1), "```"] if proposed else []),
         *(["", "What the user wants changed in it. What they do not mention stays as it is:", "", changes] if changes else []),
         *(["", f"Your last answer could not be used: {problem}. Answer again, complete."] if problem else []),
         "",
         "### What a story is",
         "",
         f"- Something that works for whoever uses the project, built and checked by itself in one to three turns of an agent. A phase has between 2 and {MAX_PLANNED} of them.",
-        "- Its title says what is there afterwards, in a few words. `done_when` is one sentence that somebody can check.",
+        "- Its title says what is there afterwards, in a few words, and not how it is made.",
+        "- `about` is the story itself, in Markdown, for the user who reads it and for the agent who builds it without having seen this conversation. It has these parts, with their headings in the language of the guide:",
+        "    - `## Context`: why it is worth doing now and what is there today, with the paths and the documents that matter.",
+        "    - `## What to do`: what there will be and how it behaves for whoever uses it. How to code it is left to whoever builds it, unless the project decided that already.",
+        "    - `## Out of scope`: what somebody could expect here and will not find, as a list. Leave the part out when there is nothing.",
+        "  Short sentences, from 60 to 200 words in all, and only what you have seen in the project: no guesses.",
+        f"- `done_when` has 2 to {MAX_CRITERIA} sentences. Each is one thing that somebody can check by itself, with a yes or a no.",
         "- The order is the order in which to build them. `after` has the numbers of the earlier stories that it needs, and only those: a story that waits holds back the ones after it.",
         "- `asks` is a question that only the user can answer and without which the story cannot be built, such as a matter of taste, of money or of accounts. Most stories have none.",
+        f"- With `asks` come its `options`, from 2 to {MAX_OPTIONS}, each a whole answer in a few words, and the number of the one that you recommend (0 for none). The user picks one or answers in words. "
+        "When a picture or a sound that is in the project already shows what an option is, its path goes into `media`.",
+        "- Do not ask now what the user can only judge later. When an earlier story prepares what there is to choose from, such as drafts, that story asks for the choice at its end, and the ones after it have no `asks` about it.",
         "- They are in the language of the guide.",
         "",
         "### What to answer",
@@ -465,7 +528,7 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         "",
         "```json",
         '{"phase": "name of the phase", "before": ["phases of the guide that are done"], "later": ["phases of the guide that come after it"], "new_plan": false,',
-        ' "stories": [{"title": "…", "done_when": "…", "after": [], "asks": ""}, {"title": "…", "done_when": "…", "after": [1], "asks": ""}]}',
+        ' "stories": [{"title": "…", "about": "## Context\\n\\n…\\n\\n## What to do\\n\\n…", "done_when": ["…", "…"], "after": [], "asks": ""}, {"title": "…", "about": "…", "done_when": ["…", "…"], "after": [1], "asks": "…?", "options": [{"text": "…", "media": ""}, {"text": "…", "media": ""}], "recommended": 1}]}',
         "```",
         "",
         "When everything in the guide is done, propose what the project needs most now, with `\"new_plan\": true`: the user approves it before anything is built. "
@@ -481,7 +544,7 @@ def read_plan(text: str) -> Plan:
     data: Any = None
     for block in reversed(blocks):
         with contextlib.suppress(ValueError, RecursionError):
-            data = json.loads(block)
+            data = json.loads(block, strict=False)  # a text of several lines may have them as they are
         if isinstance(data, dict) and "stories" in data:
             break
     if not isinstance(data, dict) or not isinstance(data.get("stories"), list):
@@ -500,13 +563,15 @@ def read_plan(text: str) -> Plan:
     stories: List[Dict[str, Any]] = []
     for number, raw in enumerate(data["stories"], 1):
         title = one_line(raw.get("title"), MAX_TITLE) if isinstance(raw, dict) else ""
-        done_when = _without_when(one_line(raw.get("done_when"), MAX_TITLE * 2)) if title else ""
+        done_when = criteria(raw.get("done_when")) if title else ""
         if not title or not done_when:
             raise PlanProblem(f"story {number} needs a `title` and a `done_when`")
         after = raw.get("after") if isinstance(raw.get("after"), list) else []
         if not all(type(n) is int and 1 <= n < number for n in after):
             raise PlanProblem(f"`after` of story {number} may only have the numbers of stories before it")
-        stories.append({"title": title, "done_when": done_when, "after": sorted({n - 1 for n in after}), "asks": one_line(raw.get("asks"), 300)})
+        asks = one_line(raw.get("asks"), 300)
+        options = _options(raw.get("options")) if asks else []
+        stories.append({"title": title, "about": _long(raw["about"]) if isinstance(raw.get("about"), str) else "", "done_when": done_when, "after": sorted({n - 1 for n in after}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
     return Plan(phase, titles("before"), titles("later"), stories, data.get("new_plan") is True, "")
 
 
