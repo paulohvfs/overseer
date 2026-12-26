@@ -251,7 +251,7 @@ function readRoute() {
 }
 const link = (project, agent = '', tab = '', log = '') => `#/${[project, agent, tab, log].map(encodeURIComponent).join('/').replace(/\/+$/, '')}`;
 
-const data = { projects: [], found: null, version: '', overview: null, turn: null, about: null, epic: null };
+const data = { projects: [], found: null, version: '', update: null, overview: null, turn: null, about: null, epic: null };
 const drafts = new Map();
 // A page that stays open while Overseer is updated takes the new one by itself. What was typed goes along, and it waits
 // while a window is open, something plays, or somebody types. The panel writes its version in here, so that a page which
@@ -265,11 +265,12 @@ try {
   sessionStorage.removeItem(CARRIED);
   if (carried) { renewedFrom = carried.version; retry = Date.now() + 60000; for (const [key, value] of carried.drafts) drafts.set(key, value); }
 } catch { /* The browser blocks storage. */ }
+let updating = 0; // when somebody pressed Update here: the panel is away for a moment
 function renew() {
   if (renewedFrom && renewedFrom !== VERSION) toast(`Overseer was updated to ${VERSION}`);
   renewedFrom = '';
-  if (VERSION === data.version || Date.now() < retry || sheet.open || zoom.open || document.activeElement?.matches('textarea, input, select')) return;
-  if ([...document.querySelectorAll('audio, video')].some((a) => !a.paused) || [...drafts.values()].some((value) => value?.size)) return;
+  if (VERSION === data.version || !updating && (Date.now() < retry || sheet.open || zoom.open || document.activeElement?.matches('textarea, input, select'))) return;
+  if (!updating && [...document.querySelectorAll('audio, video')].some((a) => !a.paused) || [...drafts.values()].some((value) => value?.size)) return;
   try { sessionStorage.setItem(CARRIED, JSON.stringify({ version: VERSION, drafts: [...drafts].filter(([, value]) => !(value instanceof Map)) })); } catch { if ([...drafts.values()].some((value) => value)) return; }
   location.reload();
 }
@@ -283,7 +284,7 @@ async function refresh(must) {
   busy = true;
   late = false;
   try {
-    if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await call('/api/projects')); renew(); }
+    if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await call('/api/projects')); renew(); drawUpdate(); }
     ticks += 1;
     if (!data.projects.some((p) => p.id === route.project)) route.project = '';
     const asked = { ...route, agent: route.agent === STORIES ? '' : route.agent };
@@ -328,6 +329,7 @@ async function comeBack(project) {
   if (from && (!away.has(project) || now() - before > AWAY)) away.set(project, await call(query('/api/since', { project, at: String(from) })).catch(() => null));
 }
 function drawTrouble(error) {
+  if (Date.now() - updating < 60000 && error.message === 'gone') return;
   const lost = error.message === 'missing_token' || error.message === 'forbidden';
   const view = document.getElementById('view');
   if (!lost && error.message !== 'gone') { toast(error.message, true); return; }
@@ -335,6 +337,54 @@ function drawTrouble(error) {
   paint(view, [error.message], () => h('section', { class: 'card' }, h('div', { class: 'stack' }, mascot('antigravity', { state: 'resting' }), h('h1', {}, lost ? 'This browser isn’t connected yet' : 'The panel is closed'),
     h('p', { class: 'soft' }, lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working. Run `overseer panel` in a terminal to open it again.'))));
   view.firstChild.querySelector('.mascot').style.width = '190px';
+}
+
+// --- A newer version
+// In the corner, until somebody takes it or puts it off for half a day
+const LATER = 'overseer-later';
+let put = {};
+try { put = JSON.parse(localStorage.getItem(LATER) || '{}') || {}; } catch { /* The browser blocks storage. */ }
+async function takeUpdate() {
+  updating = Date.now();
+  drawUpdate();
+  await call('/api/update', {}).catch((error) => { updating = 0; toast(error.message, true); });
+  while (Date.now() - updating < 60000) {  // the new panel answers in a second or two
+    await new Promise((done) => { setTimeout(done, 700); });
+    try { Object.assign(data, await call('/api/projects')); renew(); drawUpdate(); } catch { /* It is on its way. */ }
+  }
+  drawUpdate();
+}
+async function showNews(u) {
+  const told = await call('/api/news').catch((error) => { toast(error.message, true); return null; });
+  if (!told) return;
+  const text = told.text.replace(/^## .*\n+/, '');
+  openSheet(`What is new in ${told.version}`, h('div', { class: 'news prose' }, text ? prose(text) : h('p', {}, 'This version says nothing about itself.'),
+    h('div', { class: 'acts' }, u.kind === 'ready' || u.alone ? h('button', { class: 'btn main of-overseer', onclick: () => { sheet.close(); takeUpdate(); } }, icon('i-install'), 'Update') : '', told.page ? h('a', { class: 'btn', href: told.page, target: '_blank', rel: 'noreferrer' }, 'See it on GitHub', outside()) : '')));
+}
+function drawUpdate() {
+  const box = document.getElementById('update');
+  const u = data.update;
+  if (u && !u.busy && (u.trouble || (u.kind !== 'ready' && u.kind !== 'release'))) updating = 0;
+  const busy = Boolean(u?.busy) || Date.now() - updating < 60000;
+  const name = u && `${u.kind} ${u.to} ${u.runs} ${u.trouble}`;
+  box.hidden = !busy && (!u || (put.name === name && Date.now() < put.until));
+  if (!box.hidden) {
+    const later = () => { put = { name, until: Date.now() + 12 * 3600000 }; try { localStorage.setItem(LATER, JSON.stringify(put)); } catch { /* It comes back with the page. */ } drawUpdate(); };
+    const runs = u?.runs.length ? listed(u.runs) : '';
+    const goesOn = runs && `${runs} ${u.runs.length === 1 ? 'finishes its step and goes' : 'finish their step and go'} on with it.`;
+    const news = h('button', { class: 'btn bare', onclick: () => showNews(u) }, 'What’s new');
+    const take = (words) => h('button', { class: 'btn main of-overseer', onclick: takeUpdate }, words);
+    const [title, text, ...acts] = busy ? ['Updating…', `The page comes back by itself. ${goesOn}`]
+      : u.trouble ? ['The update did not work', u.trouble, u.kind === 'runs' && !runs ? '' : take('Try again')]
+      : u.kind === 'ready' ? [`Overseer ${u.to} is ready`, goesOn || 'It takes a few seconds, and what you typed stays.', take('Update'), news]
+      : u.kind === 'release' ? [`Overseer ${u.to} is out`, u.alone ? goesOn || 'It takes about a minute, and what you typed stays.' : ['Bring it here with ', h('code', {}, u.command)], u.alone ? take('Update') : '', news]
+      : u.kind === 'renewing' ? ['Almost up to date', `${runs} ${u.runs.length === 1 ? 'goes' : 'go'} on with ${u.to} after this step.`]
+      : [`${runs} still ${u.runs.length === 1 ? 'uses' : 'use'} the version from before`, `Finish this step, and go on with ${u.to}?`, take('Update the run')];
+    paint(box, [name, busy], () => [icon(busy || u.kind === 'renewing' ? 'i-hourglass' : u.trouble ? 'i-warn' : 'i-install'), h('b', { role: 'status' }, title), h('p', {}, text), acts.some(Boolean) ? h('div', { class: 'acts' }, acts) : '',
+      busy ? '' : h('button', { class: 'btn bare close', 'aria-label': u.kind === 'renewing' ? 'Close' : 'Later', title: u.kind === 'renewing' ? 'Close' : 'Later', onclick: later }, icon('i-close'))]);
+    box.classList.toggle('bad', Boolean(!busy && u.trouble));
+  }
+  document.documentElement.style.setProperty('--corner', box.hidden ? '0px' : `${box.offsetHeight + 10}px`);
 }
 
 // --- The rail

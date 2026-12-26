@@ -9,7 +9,7 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 ![The panel on a phone: what was done while you were away, the stories of an epic, and a question with two drawings to choose from](overseer-phone.png)
 
-[Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [Look](#look) · [On your phone](#on-your-phone) · [Alerts](#alerts)
+[Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [Look](#look) · [On your phone](#on-your-phone) · [Alerts](#alerts) · [Updates](#updates)
 
 ## Start a run
 
@@ -147,6 +147,24 @@ You get a notification on your phone or computer when a decision or a story wait
 They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.
 
 What goes through the push service, and what does not: [what leaves your computer](safety.md#what-leaves-your-computer).
+
+## Updates
+
+A newer version shows up in the corner of the page, on the computer and on the phone. **What's new** says what changed, and **Update** takes it: the panel starts again by itself, and the page comes back with what you typed. The cross puts it off for half a day.
+
+It shows up when there is a new release on GitHub, and when the files of Overseer changed since the panel was started, such as after a `git pull`.
+
+| How you installed it | What Update does |
+| --- | --- |
+| `pipx install .` | `git pull --ff-only` in the checkout, and `pipx upgrade` |
+| `pip install -e .` or `pipx install -e .` | `git pull --ff-only` in the checkout |
+| Another way | The page shows what to run. After that, Update starts the panel again |
+
+It changes nothing when the checkout has changes that are not committed, and the panel stays as it is when the new version does not start.
+
+**A run that goes on nonstop comes along:** it finishes its step, ends, and starts again with the new version. Cancel the pause, and it stays with the old one. Other runs, and those in a terminal, end with the version they began with.
+
+Overseer asks GitHub for the last release at most every 6 hours, and only while the panel runs. `OVERSEER_NO_UPDATE_CHECK=1` turns that off.
 
 ## Older versions
 

@@ -47,6 +47,7 @@ from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
 from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_heard, questions_of, view
 from .team import JOBS, Team, load_team, save_team
+from .updates import UPDATED_FROM, Updates, restart
 
 DEFAULT_PANEL_PORT = 4820
 WEB_DIR = pathlib.Path(__file__).resolve().parent / "panel_web"
@@ -966,6 +967,7 @@ class Panel:
     def __init__(self, roots: List[pathlib.Path], alerts: Optional[Alerts] = None) -> None:
         self.alerts = alerts or Alerts()
         self.clips = Clips()
+        self.updates = Updates()
         self._projects: Dict[str, Project] = {}
         self._lock = threading.Lock()
         self._extra = [root.resolve() for root in roots]  # also when there is no home to keep the list in
@@ -1050,7 +1052,10 @@ class Panel:
 
     def get(self, path: str, query: Dict[str, str]) -> Any:
         if path == "/api/projects":
-            return {"version": __version__, "projects": [p.brief() for p in self.projects()]}
+            projects = self.projects()
+            return {"version": __version__, "projects": [p.brief() for p in projects], "update": self.updates.told(projects)}
+        if path == "/api/news":
+            return self.updates.news()
         if path == "/api/found":
             return {"found": self.found()}
         if path == "/api/alerts":
@@ -1094,6 +1099,8 @@ class Panel:
             return {"id": self.add(told("path"))}
         if path == "/api/alerts":
             return self._alert(told("action"), told("endpoint"), told("secret"))
+        if path == "/api/update":
+            return self.updates.take(self.projects())
         project = self.project(told("project"))
         if path == "/api/projects/forget":
             return self.forget(project.id)
@@ -1133,7 +1140,9 @@ def _web_files() -> Dict[str, pathlib.Path]:
 
 
 def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
-    files = _web_files()
+    # As they are now: after an update the files are of another version than this program, until it is started again
+    files = {name: (path, path.read_bytes()) for name, path in _web_files().items()}
+    files["/panel.js"] = (files["/panel.js"][0], files["/panel.js"][1].replace(b"@VERSION@", __version__.encode()))
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1229,11 +1238,11 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
             if parsed.path.startswith(PREFIX):
                 self._page(parsed.path)
                 return
-            page = files.get("/index.html" if parsed.path == "/" else parsed.path)
-            if page is not None:  # the same for everybody, and with nothing of the user in it
+            found = files.get("/index.html" if parsed.path == "/" else parsed.path)
+            if found is not None:  # the same for everybody, and with nothing of the user in it
+                page, content = found
                 kind = "application/manifest+json" if page.suffix == ".webmanifest" else ASSET_SUFFIXES.get(page.suffix) or mimetypes.guess_type(page.name)[0] or "application/octet-stream"
-                body = page.read_bytes().replace(b"@VERSION@", __version__.encode()) if parsed.path == "/panel.js" else page.read_bytes()
-                self._send(200, body, f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
+                self._send(200, content, f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
                 return
             if parsed.path == "/api/alert":  # asked by the worker of the page, which has no key: only the secret of its alerts
                 said = panel.alerts.ask(self.headers.get("X-Overseer-Alert", ""))
@@ -1298,11 +1307,14 @@ def open_server(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, ke
 def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page: bool = True, also_at: str = "") -> int:
     """Opens the first of `roots`, or the list of projects when there is none."""
     keys, project = _Keys(), project_id(roots[0]) if roots else ""
+    before = os.environ.pop(UPDATED_FROM, "")
+    if before:
+        print(f"\nOverseer was updated from {before} to {__version__}.", flush=True)
 
     def show(at: int) -> None:
         url = _address(at, keys.new(), project)
         print(f"Overseer panel: {url}\nThis browser remembers it: from now on {_address(at)} is enough, while the panel is open.", flush=True)
-        if open_page:
+        if open_page and not before:  # it is open already
             threading.Thread(target=webbrowser.open, args=(url,), daemon=not already).start()
 
     already = keys.open_port()
@@ -1322,6 +1334,9 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
     closed = threading.Event()
     threading.Thread(target=watch, args=(server.panel.seen, server.panel.alerts, closed), name="overseer-alerts", daemon=True).start()
     threading.Thread(target=resets.keep_looking, args=(server.panel.places, closed), name="overseer-resets", daemon=True).start()
+    updates = server.panel.updates
+    updates.leave = lambda: threading.Timer(0.5, server.shutdown).start()  # after the page has its answer
+    threading.Thread(target=updates.keep_looking, args=(server.panel.projects, closed), name="overseer-updates", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1330,4 +1345,6 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
     finally:
         closed.set()
         server.server_close()
+    if updates.again:
+        restart()
     return 0

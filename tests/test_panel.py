@@ -170,6 +170,7 @@ class TestWhoMayUseIt(PanelCase):
 
     def test_the_page_knows_which_version_it_is(self) -> None:
         with mock.patch.object(panel, "__version__", "9.8.7"):
+            self.open_panel(self.repo)
             script = self.ask("/panel.js", X_Overseer_Token="")[1].decode()
         self.assertIn("const VERSION = '9.8.7';", script)
         self.assertNotIn("@VERSION@", script)

@@ -166,7 +166,7 @@ Who has the key can give orders to your agents, so do not put it on the internet
 
 ## What leaves your computer
 
-The agents talk to their own services, as they do without Overseer. Overseer has no telemetry. Apart from your Git remote, it writes to the push service of your browser if you turn alerts on, and to GitHub if you have the stories delivered as pull requests: the title of the story, when it is done, which agents built and reviewed it, and your verify command.
+The agents talk to their own services, as they do without Overseer. Overseer has no telemetry. While the panel runs it asks GitHub, at most every 6 hours, which release is the last one, and tells nothing about you or your projects; [this can be turned off](panel.md#updates). Apart from your Git remote, it writes to the push service of your browser if you turn alerts on, and to GitHub if you have the stories delivered as pull requests: the title of the story, when it is done, which agents built and reviewed it, and your verify command.
 
 **Alerts go through the push service of your browser** (Google's for Chrome, or that of Mozilla, Apple, Microsoft or the maker of the phone), and only after you turn them on, for each device. The browser names the service, and Overseer writes to it only when it is on the internet, never to an address in your own network.
 
