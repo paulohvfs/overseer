@@ -680,7 +680,7 @@ const askedIn = (o, s) => o.decisions.find((d) => !d.answer && s.decisions.inclu
 // A decision that holds a story back is told with the story
 const loose = (o) => o.decisions.filter((d) => !d.answer && !o.stories.stories.some((s) => s.status === 'waiting' && s.decisions.includes(String(d.id))));
 // What only the user can settle, besides the decisions
-const heldFor = (o) => [...(o.stories.proposed.length && !o.stories.changes ? [`${plural(o.stories.proposed.length, 'story', 'stories')} to approve`] : []), ...o.stories.stories.filter((s) => s.status === 'ready' || (s.status === 'waiting' && !askedIn(o, s))).map((s) => s.title)];
+const heldFor = (o) => [...(o.stories.proposed.length && !o.stories.changes ? [{ title: `${plural(o.stories.proposed.length, 'story', 'stories')} to approve`, why: 'Nothing of the plan is built before' }] : []), ...o.stories.stories.filter((s) => s.status === 'ready' || (s.status === 'waiting' && !askedIn(o, s))).map((s) => ({ title: s.title, why: s.status === 'ready' ? 'It waits for you to merge it' : s.why }))];
 const pullOf = (s) => (/^https?:/.test(s.pr?.url || '') ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer' }, s.pr.number ? `Pull request ${s.pr.number}` : 'Its branch') : '');
 const change = (o, action, body, done) => act(() => call('/api/stories', { project: o.id, action, ...body }), done);
 const sentence = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
@@ -751,7 +751,7 @@ function storyRow(o, s) {
   const who = nameOf(live.provider);
   const says = !mine ? 'It is not finished. The next run goes on with it.' : step === 'write' ? `${who} is building it.` : step === 'review' ? `${s.built_by.length ? `Built by ${names(s.built_by)}, ` : ''}${who} is reviewing it.` : step === 'verify' ? `${by || 'It is built'}. The project’s checks are running.` : step === 'ci' ? `${by}. CI is running.` : step === 'merge' ? `${by}. It is being merged.`
     : live.phase === 'waiting' ? (live.cause === 'quota' ? `Everyone is out of quota. It goes on at ${clock(live.until)}.` : `It tries again at ${clock(live.until)}.`) : by ? `${by}.` : 'It begins now.';
-  const steps = [['write', 'Write'], o.gates.verify && ['verify', 'Checks'], o.gates.review && ['review', 'Review'], ...(o.stories.deliver === 'pr' ? [['ci', 'CI'], ['merge', 'Merge']] : [o.gates.push && ['push', 'Push']])].filter(Boolean);
+  const steps = [['write', 'Write'], o.gates.verify && ['verify', 'Check'], o.gates.review && ['review', 'Review'], ...(o.stories.deliver === 'pr' ? [['ci', 'CI'], ['merge', 'Merge']] : [o.gates.push && ['push', 'Push']])].filter(Boolean);
   const now = steps.findIndex(([key]) => key === step);
   return h('li', { class: `now ${step === 'write' || step === 'review' ? ownOf(live.provider) : 'of-overseer'}` }, icon(step === 'write' || step === 'review' ? JOBS[live.role] || 'i-edit' : { verify: 'i-test', ci: 'i-run', merge: 'i-branch' }[step] || 'i-edit'), h('b', {}, s.title), h('span', { class: 'end num' }, s.pr?.number ? pullOf(s) : mine ? timer(s.began) : ''),
     h('p', {}, `${says}${s.done_when ? ` Done when ${sentence(s.done_when)}` : ''}`), mine ? h('ol', { class: 'flow' }, steps.map(([key, label], i) => h('li', { class: i < now ? 'past' : i === now ? 'at' : '', 'aria-current': i === now && 'step' }, label))) : '');
@@ -1179,7 +1179,7 @@ function decisions(o) {
   const held = heldFor(o);
   const all = open.length + held.length;
   return [h('header', {}, h('h2', {}, 'Waiting for you'), all ? h('span', { class: 'badge' }, String(all)) : ''),
-    held.length ? h('a', { class: 'to-stories', href: link(o.id, STORIES), 'data-k': 'to-stories' }, icon('i-checks'), h('b', {}, held.length === 1 ? held[0] : `${held.length} stories need you`), held.length > 1 ? h('span', { class: 'soft small' }, held.join(' · ')) : '') : '',
+    held.length ? h('a', { class: 'to-stories', href: link(o.id, STORIES), 'data-k': 'to-stories' }, icon('i-checks'), h('b', {}, held.length === 1 ? held[0].title : `${held.length} stories need you`), h('span', { class: 'soft small' }, held.length === 1 ? held[0].why : held.map((s) => s.title).join(' · '))) : '',
     open.length && goesOn ? h('p', { class: 'soft small ease' }, 'Take your time: the agents go on with what doesn’t depend on these.') : '',
     open.length ? open.map((d, i) => {
       const key = `ask/${o.id}/${d.id}`;
