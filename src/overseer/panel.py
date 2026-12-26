@@ -45,7 +45,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_heard, questions_of, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_heard, pass_on, questions_of, view
 from .team import JOBS, Team, load_team, save_team
 from .updates import UPDATED_FROM, Updates, restart
 
@@ -928,9 +928,11 @@ class Project:
     def answer(self, item_id: str, option: str, note: str, question: str) -> str:
         store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
         try:
-            return str(store.answer(item_id, option, note, shown=question).get("warning") or "")
+            warning = str(store.answer(item_id, option, note, shown=question).get("warning") or "")
         except AnswerRefused as exc:
             raise Refused(str(exc), 409) from exc
+        pass_on(store, item_id)
+        return warning
 
     def take_back(self, item_id: str) -> None:
         live = self.live()

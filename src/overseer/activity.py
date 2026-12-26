@@ -15,7 +15,7 @@ import re
 import shlex
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .providers import SAID_MARK, STEP_MARK, STORY_LINE_RE, TOOL_MARK, EventStream
+from .providers import SAID_MARK, STEP_MARK, STORY_LINE_RE, TOOL_MARK, EventStream, parse_control_signal
 from .ui import _LogTail, _unquote_arg, strip_control, summarize_exec_command
 from .words import listed, plural
 
@@ -146,11 +146,16 @@ def _told(command: str) -> Tuple[str, str]:
     if len(words) > 1 and re.fullmatch(r"(?:ba|z)?sh|python3?|node", words[0]) and not words[1].startswith("-"):
         words = words[1:]
     label = summarize_exec_command(of_kind[0], known_only=True) if kind in ("test", "build") else ""
-    return kind, label or f"Running {' '.join([pathlib.PurePath(words[0]).name, *words[1:]])[:110]}" if words else "Running a command"
+    return kind, label or f"Running {_whole_words(' '.join([pathlib.PurePath(words[0]).name, *words[1:]]))}" if words else "Running a command"
 
 
 def kind_of(tool: str, command: str) -> str:
     return _told(command)[0] if command else _TOOL_KINDS.get(tool, "run")
+
+
+def _whole_words(text: str, limit: int = 110) -> str:
+    """As much of it as fits, with no word in halves. The panel shows the command next to it."""
+    return text if len(text) <= limit else text[: limit + 1].rsplit(" ", 1)[0][:limit]
 
 
 def label_of(command: str) -> str:
@@ -176,6 +181,7 @@ def _epoch(raw: Any) -> Optional[float]:
         return None
 
 
+_PARTS_RE = re.compile(r"\n[ \t]*\n|^[ \t]*(?:[-*•]|\d+[.)])[ \t]", re.MULTILINE)  # paragraphs or a list
 _SIGNAL_RE = re.compile(r"\s*\bOVERSEER_(?:STATUS|REVIEW): [A-Z_]+(?=\s|$)")  # for Overseer. The page shows the verdict in its own way.
 
 
@@ -245,9 +251,12 @@ class TurnLog:
         return entry
 
     def _say(self, text: str, at: Optional[float] = None) -> None:
-        text = _SIGNAL_RE.sub("", " ".join(STORY_LINE_RE.sub("", text).split()))
+        """The label is all of it in one line. `text` has the lines too, for what was written as paragraphs or a list."""
+        lines = [line.rstrip() for line in STORY_LINE_RE.sub("", text).splitlines() if not parse_control_signal(line)[0]]
+        text = _SIGNAL_RE.sub("", " ".join(" ".join(lines).split()))
         if text and not (self.entries and self.entries[-1]["kind"] == "say" and self.entries[-1]["label"] == text):
-            self._add("say", text[:3000], at=at)
+            whole = _SIGNAL_RE.sub("", "\n".join(lines)).strip()
+            self._add("say", text[:3000], at=at, text=strip_control(whole)[:3000] if _PARTS_RE.search(whole) else "")
 
     def _step(self, label: str, *, tool: str = "", command: str = "", path: str = "", at: Optional[float] = None) -> Dict[str, Any]:
         return self._add(kind_of(tool, command), label, tool=tool, command=strip_control(command)[:6000], path=path, at=at)
@@ -478,7 +487,7 @@ def summarize(entries: List[Dict[str, Any]], *, running: bool, answer: str = "")
         sentences.append(f"{plural(len(failed), 'step')} did not work{', the last one' if len(failed) > 1 else ''}: {last['label'][:90]}.")
     current = next((e for e in reversed(steps) if e.get("running")), None) if running else None
     whole = " ".join(answer.split())
-    said = [e["label"] for e in entries if e["kind"] == "say" and not (whole and e["label"][:200] in whole)]
+    said = [e.get("text") or e["label"] for e in entries if e["kind"] == "say" and not (whole and e["label"][:200] in whole)]
     return {
         "sentences": sentences,
         "now": {"label": current["label"], "command": current.get("command", ""), "kind": current["kind"], "at": current.get("at")} if current else None,

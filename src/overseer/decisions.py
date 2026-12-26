@@ -736,6 +736,9 @@ def _make_handler(store: DecisionStore, token: Optional[str] = None):
                 code = {"unknown_decision": 404, "changed_question": 409, "busy": 503, "unreadable_answers": 500}.get(exc.reason, 400)
                 self._send_json(code, {"ok": False, "error": exc.reason, "message": str(exc)})
                 return
+            from .stories import pass_on  # which needs this module
+
+            pass_on(store, item_id)
             warning = {"warning": entry["warning"]} if "warning" in entry else {}
             self._send_json(200, {"ok": True, "item_id": item_id, **warning})
 

@@ -16,7 +16,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - You approve a plan, change it, or ask for another one before it is built. A nonstop run begins without asking only when the epic is yours or comes from your guide.
 - You add stories of your own, to any epic or to none, also while a run goes on, and make stories of the ideas that the agents leave. An idea says what is there today, what to do and why, and stays until you add or dismiss it.
 - A story goes straight to the branch, or gets a pull request of its own through the GitHub CLI. Overseer waits for CI, has an agent fix what fails, and merges it if you choose that. It merges only the approved commit, after CI passed.
-- A story that needs you is set aside with the reason, or with a question and the answers to choose from, and the run goes on with the others. The page, the terminal and the alerts tell you. What it made on its branch and asks about is shown with the question.
+- A story that needs you is set aside with the reason, or with a question and the answers to choose from, and the run goes on with the others. The page, the terminal and the alerts tell you. The window of the story has the whole question: what it made on its branch and asks about, the answers, and a field for your own words.
 - An answer that no story waits for becomes a story of its own.
 - A story that waited gets what was merged meanwhile, and an agent resolves the conflicts before the pull request is opened.
 - A newer version shows up in the corner of the page, on the computer and on the phone, with what is new in it. One press updates Overseer and brings the page back, and a run that goes on nonstop comes along after its step.
@@ -31,6 +31,9 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - The link to everything that an agent did in its turn says "See all it did".
 - On a phone, the overview is shorter: one row of buttons, one row of steps, and what needs you comes first.
 - Links have the color of the text around them, and those that leave the panel say so.
+- What has the focus is outlined without covering what is around it. A field lights its own border.
+- An agent that builds has the sign of code, not a pencil, and on the overview it stands next to the name of its job. What the agent runs has room of its own under the character.
+- Commands, folders, the descriptions of skills and what an agent says are whole. Before, dots took the place of the end.
 - The names of new files, and what a story comes after, are shown whole.
 
 ### Fixed

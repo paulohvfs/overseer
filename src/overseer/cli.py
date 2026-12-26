@@ -24,7 +24,7 @@ from .orchestrator import Overseer, TurnOutcome, command_meant, interrupted_noti
 from .panel import DEFAULT_PANEL_PORT, run as run_panel
 from .preflight import find_executable, path_outside_repo
 from .state import LockHeldError, StateDirError, git_dir, owner_is_running
-from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, view as view_stories
+from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, pass_on, view as view_stories
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
 KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "init"}
@@ -374,6 +374,7 @@ def _run(raw_argv: List[str]) -> int:
             # str() of a KeyError is the repr of its message, quotes included.
             print(f"[overseer] {plain_line(exc.args[0] if exc.args else exc)}", file=sys.stderr)
             return 2
+        pass_on(overseer.decisions, args.item_id)
         if entry.get("warning"):
             print(f"[overseer] {plain_line(entry['warning'])}", file=sys.stderr)
         saved = plain_line(f"Saved: {entry['item_id']} -> {entry['option'] or entry['note']}")

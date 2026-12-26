@@ -7,7 +7,7 @@ A story that needs the user is set aside, so that the others go on. What was mad
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .decisions import _question_digest
 from .forge import Check, ForgeError, GitHub, Pull, has_workflows, link_in, place_of
@@ -25,6 +25,8 @@ from .stories import (
     epic_of,
     goal_of,
     ideas_in,
+    is_heard,
+    named_in,
     names_epic,
     plan_request,
     read_plan,
@@ -299,7 +301,7 @@ class StoryLoop:
             o._goes_into = f"refs/remotes/{self._remote}/{self._base}" if self.by_pull else ""
             result, both = "", []
             for fixes in range(MAX_CI_FIXES + 1):
-                opened = set(map(_question_digest, self._open()))
+                opened = set(map(_question_digest, o.decisions.load_items()))
                 story = self._read(story["id"])
                 if self.by_pull and (result == "conflicts" or not story["built"]):
                     both = self._bring_in(story)
@@ -309,11 +311,12 @@ class StoryLoop:
                     o._story = turns
                     try:
                         self._outcomes = o._run_rounds(turns.goal(), draw_header=False, **self._options)
+                        while turns.result in ("asks", "failed") and self._answered_meanwhile(story, turns, opened):
+                            self._outcomes = o._run_rounds(turns.goal(), draw_header=False, **self._options)
                     finally:
                         o._story = None
                     if turns.result in ("asks", "failed") and self._may_leave():
-                        asked = self._open() if turns.result == "asks" else []
-                        asked = [item for item in asked if _question_digest(item) not in opened] or [item for item in asked if asked_before(story, item)]
+                        asked = self._asked(story, turns, opened)
                         return "aside" if self._set_aside(story, turns.why, asked) else "stopped"
                     if turns.result != "built":
                         return "stopped"
@@ -377,6 +380,33 @@ class StoryLoop:
 
     def _open(self) -> List[Dict[str, Any]]:
         return self.o.decisions.open_and_answered()[0]
+
+    def _asked(self, story: Story, turns: StoryTurns, opened: Set[str]) -> List[Dict[str, Any]]:
+        """The open decisions that a story waits for: those that it asked, or asks again, or names. `opened` are those from
+        before it. One that failed waits for a decision only when it names it."""
+        found = self._open()
+        new = [item for item in found if _question_digest(item) not in opened] or [item for item in found if asked_before(story, item)] if turns.result == "asks" else []
+        return new or [item for item in found if named_in(turns.why, item)]
+
+    def _answered_meanwhile(self, story: Story, turns: StoryTurns, opened: Set[str]) -> bool:
+        """The user may answer while the agent still works: then it stops for an answer that is there. Returns whether the
+        story can go on with that."""
+        book, now = self.book.read(), self._read(story["id"])
+
+        def is_new(pair: Dict[str, Any]) -> bool:
+            item = pair["item"]
+            again = asked_before(now, item)
+            if not again and _question_digest(item) not in opened:
+                return True  # it asked this just now
+            return (again or named_in(turns.why, item)) and not is_heard(book, pair)
+
+        came = [pair for pair in self.o.decisions.open_and_answered()[1] if is_new(pair)]
+        if came:
+            self.book.hear(story["id"], came)
+        if not came or self._asked(self._read(story["id"]), turns, opened):
+            return False
+        self._tell(f"“{story['title']}” goes on with your answer", "ok")
+        return True
 
     def _set_aside(self, story: Story, why: str, asked: List[Dict[str, Any]]) -> bool:
         """`asked` are the decisions that it opened. Those that are only on its branch stay with the story."""

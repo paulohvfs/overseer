@@ -110,9 +110,9 @@ overseer stories deliver main
 
 ## When one needs you
 
-A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer.
+A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once.
 
-Answer it in the panel, or with `/stories reply 4 The bell of the ship` (`/stories reply 4 A` when it offers answers), and it goes on before the others. An answer without text has it tried again.
+Answer it in the panel, where the window of the story has the question as it is among what waits for you: the pictures, the answers, and a field for your own words. In the terminal, answer with `/stories reply 4 The bell of the ship` (`/stories reply 4 A` when it offers answers), and it goes on before the others. An answer without text has it tried again.
 
 A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story.
 

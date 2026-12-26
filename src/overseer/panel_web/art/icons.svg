@@ -3,6 +3,7 @@
     <symbol id="i-read" viewBox="0 0 20 20"><path d="M10 5C8 3.500 5 3.500 2.500 4V15.500C5 15 8 15 10 16.500C12 15 15 15 17.500 15.500V4C15 3.500 12 3.500 10 5ZM10 5V16.500"/></symbol>
     <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.500" cy="8.500" r="5.500"/><path d="M12.700 12.700L17.500 17.500"/></symbol>
     <symbol id="i-edit" viewBox="0 0 20 20"><path d="M3 17L4 13L13.500 3.500L16.500 6.500L7 16ZM11.500 5.500L14.500 8.500"/></symbol>
+    <symbol id="i-code" viewBox="0 0 20 20"><path d="M6.500 5.500L2.500 10L6.500 14.500M13.500 5.500L17.500 10L13.500 14.500M11.700 3.500L8.300 16.500"/></symbol>
     <symbol id="i-test" viewBox="0 0 20 20"><path d="M7.500 2.500H12.500M8.500 2.500V8L3.500 16Q3 17.500 4.500 17.500H15.500Q17 17.500 16.500 16L11.500 8V2.500M6 12.500H14"/></symbol>
     <symbol id="i-build" viewBox="0 0 20 20"><path d="M3 17L10 10M8 5L12 2.500L17.500 8L15 12L12.500 9.500L10.500 11.500L8.500 9.500L10.500 7.500Z"/></symbol>
     <symbol id="i-run" viewBox="0 0 20 20"><path d="M3 5L8 10L3 15M10 15.500H17"/></symbol>

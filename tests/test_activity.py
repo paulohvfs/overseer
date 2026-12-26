@@ -137,6 +137,12 @@ class TestInWords(LogCase):
         self.assertEqual((story["now"]["kind"], story["said"], story["files"]), ("search", "I will read the plan first.", ["src/main.py"]))
         self.assertEqual(summarize([], running=False)["sentences"], [])
 
+    def test_what_an_agent_says_keeps_its_paragraphs_and_loses_what_is_for_overseer(self) -> None:
+        log = TurnLog(pathlib.Path("none.log"), "claude")
+        log._say("The flame is in.\n\n- Nine drawings\n- `docs/art.md`\nOVERSEER_NEXT: DONE")
+        log._say("One line\nthat goes on.")
+        self.assertEqual([(e["label"], e.get("text")) for e in log.entries], [("The flame is in. - Nine drawings - `docs/art.md`", "The flame is in.\n\n- Nine drawings\n- `docs/art.md`"), ("One line that goes on.", None)])
+
     def test_chapters_put_steps_under_what_was_said(self) -> None:
         chapters = chapters_of(self.read(CODEX, "codex").entries)
         self.assertEqual([(c["said"], len(c["steps"])) for c in chapters], [("I will read the plan first.", 4)])

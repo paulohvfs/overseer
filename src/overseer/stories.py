@@ -20,7 +20,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
-from .decisions import _question_digest, answer_of, in_words
+from .decisions import DecisionStore, _question_digest, answer_of, in_words
 from .live import project_dir, read_json
 from .media import has_media
 from .state import atomic_write_json, encodable, guard_for, private_dir
@@ -137,6 +137,18 @@ def _answer_id(pair: Mapping[str, Any]) -> str:
 def _heard(story: Story, question: Mapping[str, Any], answer: str) -> None:
     story["said"] = "\n\n".join(filter(None, (story["said"], f"{question['title']}{_named(question)}\nAnswer: {answer}")))[-MAX_TEXT:]
     story["answered"] = time.time()
+
+
+def _take(data: Dict[str, Any], story: Story, answers: Iterable[Mapping[str, Any]]) -> None:
+    """A story gets the answers to decisions, and no other story is made of them."""
+    for pair in answers:
+        _heard(story, in_words(pair["item"]), _picked(in_words(pair["item"]), *answer_of(pair["answer"])))
+        data["heard"].append(_answer_id(pair))
+
+
+def named_in(why: str, item: Mapping[str, Any]) -> bool:
+    """Whether the reason of an agent to stop says this decision by its id."""
+    return bool(re.search(rf"(?<![\w-]){re.escape(str(item.get('id') or '-'))}(?![\w-])", why))
 
 
 def asked_before(story: Story, item: Mapping[str, Any]) -> bool:
@@ -530,16 +542,40 @@ class StoryBook:
         with self._change() as data:
             for story in data["stories"]:
                 if story["status"] == "waiting" and story["decisions"] and waits.isdisjoint(story["decisions"]):
-                    for pair in answers:
-                        if str(pair["item"].get("id")) in story["decisions"]:
-                            _heard(story, in_words(pair["item"]), _picked(in_words(pair["item"]), *answer_of(pair["answer"])))
-                            data["heard"].append(_answer_id(pair))
+                    _take(data, story, [pair for pair in answers if str(pair["item"].get("id")) in story["decisions"]])
                     story["decisions"] = []
-                    if not story["questions"]:
-                        self._forget(story["id"])
-                        story.update(status="todo", why="")
+                    if self._goes_on(story):
                         back.append(story)
         return back
+
+    def answer_came(self, pair: Mapping[str, Any]) -> List[Story]:
+        """An answer goes to the stories that wait for it as soon as it is given: until a run reads it, they would ask for it
+        again. Returns those that can go on now."""
+        number = str(pair["item"].get("id"))
+        if not any(s["status"] == "waiting" and number in s["decisions"] for s in self.read()["stories"]):
+            return []
+        back = []
+        with self._change() as data:
+            for story in data["stories"]:
+                if story["status"] == "waiting" and number in story["decisions"]:
+                    _take(data, story, [pair])
+                    story["decisions"].remove(number)
+                    if self._goes_on(story):
+                        back.append(story)
+        return back
+
+    def _goes_on(self, story: Story) -> bool:
+        """Back in the list, once nothing that it asks is open."""
+        if story["decisions"] or story["questions"]:
+            return False
+        self._forget(story["id"])
+        story.update(status="todo", why="")
+        return True
+
+    def hear(self, number: int, answers: Iterable[Mapping[str, Any]]) -> None:
+        """Answers to what a story asks that came while an agent worked on it."""
+        with self._change() as data:
+            _take(data, _find(data, number, STATUSES), answers)
 
     def add_ideas(self, ideas: Iterable[Tuple[str, str]], provider: str, why: str) -> List[Story]:
         """Each idea is a title and what it says about it. The reason is where the agent noticed it."""
@@ -589,6 +625,14 @@ class StoryBook:
             data["stories"].extend(stories)
             data.update(planned_by=by, source=source, changes="")
         return stories
+
+
+def pass_on(store: DecisionStore, item_id: str) -> List[Story]:
+    """For whoever recorded an answer: the stories that go on with it. A run finds it too, so nothing is lost without this."""
+    pair = next((pair for pair in store.open_and_answered()[1] if str(pair["item"].get("id")) == item_id), None)
+    with contextlib.suppress(StoryRefused, OSError):
+        return StoryBook(store.repo_root).answer_came(pair) if pair else []
+    return []
 
 
 def _same(title: str) -> str:
@@ -806,7 +850,7 @@ def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
     first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
     return [
         {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "epic", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch")},
-         "column": _column(s, known, later), "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), **_offered(s)}
+         "column": _column(s, known, later), "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), "answers": _answers(s), **_offered(s)}
         for s in sorted(shown, key=lambda s: (ORDER.index(s["status"]), -s["ended"] if s["status"] == "done" else 0))
     ]
 

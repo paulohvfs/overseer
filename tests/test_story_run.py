@@ -16,7 +16,7 @@ from overseer import live, story_loop
 from overseer.decisions import DecisionStore
 from overseer.forge import Check, ForgeError, Place, Pull
 from overseer.media import Gallery
-from overseer.stories import StoryBook, questions_of
+from overseer.stories import StoryBook, pass_on, questions_of
 
 from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
 
@@ -484,6 +484,54 @@ class TestPullRequests(StoryCase):
         prompt = [text for _p, role, text in self.h.prompts if role.startswith("implement") and title_in(text) == "Light the pier"][-1]
         self.assertIn("Which beam? (decision `beam`)\nAnswer: Brighter, please\n\nWhich beam? (decision `beam`)\nAnswer: Amber (`amber`)", prompt)
         self.assertIn("take it out of the open ones", prompt)
+
+    def test_an_answer_that_comes_during_the_turn_goes_to_the_story_that_asked(self) -> None:
+        turn = self.turn
+        for number, (folder, ids) in enumerate((("asks", ["beam"]), ("", ["beam"]), ("asks", ["beam", "rope"]))):
+            with self.subTest(folder=folder, ids=ids):
+                store, title, left = DecisionStore(self.h.repo, decisions_dir=folder), f"Light pier {number}", [True]
+
+                def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+                    if role.startswith("implement") and title_in(prompt) == title:
+                        asked = [{"id": name, "title": f"Which {name}?", "options": [{"id": "white", "text": "White"}]} for name in ids]
+                        store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                        store.items_path.write_text(json.dumps(asked if left[0] else []), encoding="utf-8")
+                        if left[0]:
+                            left[0] = False
+                            store.answer("beam", "white", "")  # the user, while the agent still works
+                            return reply(provider, role, out, "OVERSEER_NEXT: PAUSE_FOR_USER: Waits for approval in `beam`")
+                    return turn(h, provider, role, prompt, out)
+
+                self.plans = []
+                self.book.add(title)
+                self.h.prompts.clear()
+                self.h.new_overseer(asks, decisions_dir=folder)
+                self.go()
+                story = next(s for s in self.book.read()["stories"] if s["title"] == title)
+                self.assertIn("Which beam? (decision `beam`)\nAnswer: White (`white`)", story["said"], self.h.notices())
+                if len(ids) > 1:  # it waits for the other one alone
+                    self.assertEqual((story["status"], [q["title"] for q in questions_of(story)]), ("waiting", ["Which rope?"]), self.h.notices())
+                    continue
+                self.assertEqual(story["status"], "done", self.h.notices())
+                self.assertNotIn("needs you", self.h.notices())
+                self.assertIn("- `beam` — Which beam?: user chose `white`", self.h.prompts[1][2])
+                self.assertEqual([s["title"] for s in self.book.read()["stories"] if s["title"].startswith("Which")], [])  # no story is made of it
+
+    def test_a_story_waits_for_the_decision_that_its_reason_names(self) -> None:
+        store = DecisionStore(self.h.repo)
+        store.items_path.parent.mkdir(parents=True, exist_ok=True)
+        store.items_path.write_text(json.dumps([{"id": n, "title": f"Which {n}?", "options": [{"id": "white", "text": "White"}]} for n in ("beam", "beam-low")]), encoding="utf-8")
+        self.book.add("Light the pier")
+        self.answers["Light the pier"] = ["only:OVERSEER_NEXT: PAUSE_FOR_USER: It builds on `beam-low`, which is open"]
+        self.go()
+        [story] = self.book.read()["stories"]
+        self.assertEqual((story["status"], story["decisions"]), ("waiting", ["beam-low"]), self.h.notices())
+        store.answer("beam-low", "white", "")
+        self.assertEqual([s["title"] for s in pass_on(store, "beam-low")], ["Light the pier"])
+        [story] = self.book.read()["stories"]
+        self.assertEqual((story["status"], story["said"]), ("todo", "Which beam-low? (decision `beam-low`)\nAnswer: White (`white`)"))
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
 
     def test_a_question_outside_of_git_keeps_the_picture_that_is_on_the_branch(self) -> None:
         store = self.asks_with_a_picture("")

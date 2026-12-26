@@ -614,6 +614,19 @@ class TestStories(PanelCase):
         [made] = self.book.decided(store.open_and_answered()[1])
         self.assertEqual((made["title"], self.get("overview")["decisions"]), ("Which rope? The old one", []))
 
+    def test_an_answer_goes_at_once_to_the_story_that_waits_for_it(self) -> None:
+        store = DecisionStore(self.h.repo)
+        store.items_path.parent.mkdir(exist_ok=True)
+        store.items_path.write_text(json.dumps([{"id": "rope", "title": "Which rope?", "options": [{"id": "old", "text": "The old one"}]}]), encoding="utf-8")
+        number = self.book.add("Moor the boat")["id"]
+        self.book.update(number, status="waiting", why="Which rope?", decisions=["rope"])
+        told = self.get("overview")
+        self.assertEqual([s["column"] for s in told["stories"]["stories"]], ["hold"])
+        self.assertEqual(self.post("answer", id="rope", option="old", note="", question=told["decisions"][0]["question"])[0], 200)
+        told = self.get("overview")
+        self.assertEqual([(s["status"], s["answers"]) for s in told["stories"]["stories"]], [("todo", [{"asked": "Which rope?", "answer": "The old one"}])])
+        self.assertEqual(told["decisions"], [])  # no other story is made of it
+
     def test_what_it_refuses(self) -> None:
         for code, action, number, said in ((400, "explode", 1, "unknown action"), (409, "remove", 7, "no story 7"), (409, "remove", "1", "no story 0"), (409, "approve", None, "no story waits"), (409, "add", None, "say what the story is")):
             with self.subTest(action=action):

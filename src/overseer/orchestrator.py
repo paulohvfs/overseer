@@ -73,7 +73,7 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
-from .stories import REVIEWER_RULE, StoryBook, view as view_stories
+from .stories import REVIEWER_RULE, StoryBook, pass_on, view as view_stories
 from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
@@ -2243,6 +2243,7 @@ class Overseer:
             return
         try:
             entry = self.decisions.answer_typed(*parts)
+            pass_on(self.decisions, parts[0])
             if entry.get("warning"):
                 self._emit(format_notice(plain_line(entry["warning"]), kind="warn", color=color))
             self._emit(format_notice(f"Answered {entry['item_id']}: {plain_line(entry['option'] or entry['note'])}", kind="ok", color=color))
