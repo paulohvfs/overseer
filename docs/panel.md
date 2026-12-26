@@ -7,7 +7,7 @@ overseer panel ~/a ~/b    # adds these two to the list
 
 It opens in the browser and follows the Overseer that runs in each repository. Closing it stops nothing. The browser remembers its key, so after the first time `http://127.0.0.1:4820/` is enough while the panel is open.
 
-![The panel on a phone: what was done while you were away, the stories of an epic, and a question with two drawings to choose from](overseer-phone.png)
+![The panel on a phone: what was done while you were away, the board of the stories, and a question with two drawings to choose from](overseer-phone.png)
 
 [Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [Look](#look) · [On your phone](#on-your-phone) · [Alerts](#alerts) · [Updates](#updates)
 

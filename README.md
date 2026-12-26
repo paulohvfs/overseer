@@ -61,11 +61,11 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
 **In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, write epics and stories, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
 
 <p align="center">
-  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories of an epic: one that needs an answer, one that is being reviewed, one that comes later, and those that are merged" width="100%" />
+  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories on a board: one that waits for another, one that is being built, one that needs an answer, and those that are merged" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/overseer-phone.png" alt="The panel on a phone: what was done while you were away, the stories of an epic, and a question with two drawings to choose from" width="100%" />
+  <img src="docs/overseer-phone.png" alt="The panel on a phone: what was done while you were away, the board of the stories, and a question with two drawings to choose from" width="100%" />
 </p>
 
 <details>
