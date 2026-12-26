@@ -427,6 +427,14 @@ class TestWithoutALoop(PanelCase):
                 code, reply = self.post(name, **body)
                 self.assertEqual(code, 409)
                 self.assertIn("older version", reply["error"])
+            # It would write the list of stories without the comments, which it does not know
+            StoryBook(h.repo).add("A bell")
+            code, reply = self.post("stories", action="comment", id=1, text="Twice")
+            self.assertEqual((code, self.get("overview")["live"]["comments"]), (409, False))
+            self.assertIn("older than the comments", reply["error"])
+            told = {"pid": os.getpid(), "phase": "between", "comments": True}
+            (h.repo / ".overseer" / live.LIVE_NAME).write_text(json.dumps(told), encoding="utf-8")
+            self.assertEqual(self.post("stories", action="comment", id=1, text="Twice")[0], 200)
         self.assertEqual(live.take_requests(h.repo), [])
 
     def test_an_answer_can_be_an_alert(self) -> None:
@@ -618,6 +626,32 @@ class TestStories(PanelCase):
             with self.subTest(action=action):
                 self.assertEqual(self.do(action, number, **said)[0], code)
         self.assertEqual(self.ask(f"/api/epic?project={self.id}&id=x")[0], 400)
+
+    def test_the_user_comments_on_a_story(self) -> None:
+        self.plan("A", "B", approved=True)
+        self.assertEqual(self.do("comment", 1, text="Keep it small")[0], 200)
+        self.assertEqual([s["comments"] for s in self.told()["stories"]], [1, 0])
+        [one] = self.get("comments", id="1")["comments"]
+        self.assertEqual((one["by"], one["text"], one["state"], one["from"]), ("user", "Keep it small", "waits", None))
+        self.assertEqual(self.do("edit comment", 1, comment=one["id"], text="Keep it tiny")[0], 200)
+        self.assertEqual(self.do("edit comment", 1, comment=one["id"], text=" ")[0], 409)
+        self.assertEqual([c["text"] for c in self.get("comments", id="1")["comments"]], ["Keep it tiny"])
+        with self.book.on(1) as story:
+            story["comments"][0].update(state="read", reader="claude", reply="It is tiny now.")
+        project = panel.Project(self.h.repo)
+        self.addCleanup(project.close)
+        self.assertEqual(project.seen()["replies"], {one["id"]: ("Claude", "It is tiny now.")})
+        self.assertEqual((self.do("edit comment", 1, comment=one["id"], text="Huge")[0], self.do("remove comment", 1, comment=one["id"])[0]), (409, 409))
+        with self.book.on(1) as story:
+            story["comments"][0].update(state="waits", reader="", reply="")
+        self.assertEqual(self.do("remove comment", 1, comment=one["id"])[0], 200)
+        self.assertEqual(self.do("remove comment", 1, comment=one["id"])[0], 409)
+        self.assertEqual(self.get("comments", id="1")["comments"], [])
+        for code, number, text in ((409, 1, " "), (409, 1, "x" * 4001), (409, 9, "Hello")):
+            with self.subTest(number=number, text=text[:9]):
+                self.assertEqual(self.do("comment", number, text=text)[0], code)
+        self.assertEqual(self.get("comments", id="9")["comments"], [])
+        self.assertEqual(self.ask(f"/api/comments?project={self.id}&id=x")[0], 400)
 
     def test_a_story_offers_answers_with_what_they_look_like(self) -> None:
         self.plan("A", approved=True)

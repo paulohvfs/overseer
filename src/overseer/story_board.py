@@ -6,7 +6,8 @@ import re
 import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, epic_page, stories_of, view
+from .comments import HANDED, REVIEW, WAITS, Comment, how_many
+from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
 
@@ -30,6 +31,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("approve", "accept the plan that waits for you"),
     ("change <what>", "have the plan made again, with what you want changed"),
     ("reply <number> [answer]", "answer a story that waits for you, or have it tried again"),
+    ("comment <number> <text>", "say something about a story. An agent reads it before the story is delivered"),
     ("remove <number>", "take a story or an idea out"),
     ("merged <number>", "say that you merged a branch that Overseer cannot look at"),
     ("ideas", "show what the agents noticed on the way"),
@@ -90,7 +92,8 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
         return _line(f"{sign} {soft(story_id(story).rjust(digits))}", title, tail, wide, len(under), cols)
 
     def elsewhere(story: Mapping[str, Any]) -> str:
-        return "" if story["epic"] == told["epic"] or not epics else f"epic {epics[story['epic']]['number']}" if story["epic"] else "no epic"
+        epic = "" if story["epic"] == told["epic"] or not epics else f"epic {epics[story['epic']]['number']}" if story["epic"] else "no epic"
+        return ", ".join(filter(None, (epic, plural(story["comments"], "comment") if story.get("comments") else "")))
 
     for column, name, means in COLUMNS:
         group = sorted(groups.get(column) or [], key=lambda story: not story["next"])
@@ -254,7 +257,41 @@ def plan_rows(told: Mapping[str, Any], *, cols: int, command: str, color: bool) 
     return [*rows, "", *fold(f"  {style(f'{command} approve accepts them, {command} change <what> has them planned again, {command} <number> shows all of one', FG_GRAY, enabled=color)}", cols - 1)]
 
 
-def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, color: bool) -> List[str]:
+def comment_rows(story: Mapping[str, Any], comments: Sequence[Comment], *, cols: int, color: bool) -> List[str]:
+    """What was said about a story, the first thing first."""
+    if not comments:
+        return []
+    now = time.time()
+
+    def soft(text: str) -> str:
+        return style(text, FG_GRAY, enabled=color)
+
+    def said(text: str, indent: str = "    ") -> List[str]:
+        return [row for line in text.splitlines() for row in (fold(indent + _markdown(line, color=color), cols - 1) if line.strip() else [""])]
+
+    rows = ["", f"  {style('Comments', BOLD, enabled=color)} {soft(str(how_many({'comments': comments})))}"]
+    for one in comments:
+        mine = one["by"] == USER
+        what = "reviewed it and sent it back" if one["kind"] == REVIEW else f"left this while it built “{plain_line(one['from']['title'])}”" if one["from"] else ""
+        who = style("You" if mine else name_of(one["by"]), BOLD, FG_WHITE if mine else provider_color(one["by"]), enabled=color)
+        rows += ["", *fold(f"  {who} {soft(' · '.join(filter(None, (what, clock(one['at'], now)))))}", cols - 1, hang=2), *said(one["text"])]
+        for n, found in enumerate(one["found"], 1):
+            rows += fold(f"    {n}. {plain_line(found['text'])}", cols - 1, hang=3)
+            if found["did"]:
+                fixed = found["did"] == "fixed"
+                rows += fold(f"       {style('✓' if fixed else '–', FG_GREEN if fixed else FG_GRAY, enabled=color)} {'Fixed' if fixed else 'Not changed'}. {soft(plain_line(found['said']))}", cols - 1, hang=2)
+        if one["reply"]:
+            answered = " · ".join(("answered", clock(one["replied"], now)))
+            rows += ["", *fold(f"    {style(name_of(one['reader']), BOLD, provider_color(one['reader']), enabled=color)} {soft(answered)}", cols - 1, hang=2), *said(one["reply"], "      ")]
+        elif mine and story["status"] != "done":
+            state = "an agent has it" if one["state"] == HANDED else "not read yet" if one["state"] == WAITS else f"{name_of(one['reader'])} read it"
+            rows += [f"    {soft(state)}"]
+        elif mine and one["state"] in (WAITS, HANDED):
+            rows += fold(f"    {soft('nobody read it before the story was done')}", cols - 1)
+    return rows
+
+
+def one_story(told: Mapping[str, Any], number: int, *, comments: Sequence[Comment] = (), cols: int, shell: bool, color: bool) -> List[str]:
     """All that there is about one story, or nothing when it is not among those that are shown."""
     proposed = {s["id"]: n for n, s in enumerate(told["proposed"], 1)}
     story = next((s for s in (*told["stories"], *told["proposed"], *told["ideas"]) if s["id"] == number), None)
@@ -290,6 +327,8 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
         f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story.get("reviewed_by") else "",
         plain_line(pull["url"]) if pull and pull["url"] else "",
     ]
+    if status not in ("proposed", "idea"):
+        rows += comment_rows(story, comments, cols=cols, color=color)
     return [*rows, *(["", *fold(f"  {soft(' · '.join(filter(None, facts)))}", cols - 1)] if any(facts) else [])]
 
 
@@ -345,8 +384,8 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
         return True, format_notice(text, kind="ok", more=more, color=color)
 
     form = next((f"{command} {form}" for form, _ in FORMS if form.split(" ")[0] == word and word), "")
-    needs_number = word in ("reply", "remove", "merged", "take", "move")
-    if not form or (needs_number and not first.isdigit()) or (word in ("add", "change", "deliver", "merge") and not rest):
+    needs_number = word in ("reply", "comment", "remove", "merged", "take", "move")
+    if not form or (needs_number and not first.isdigit()) or (word in ("add", "change", "deliver", "merge") and not rest) or (word == "comment" and not said.strip()):
         return False, format_notice(f"Usage: {form}" if form else f"There is no `{plain_line(f'{command} {word}')}`", kind="warn", more="" if form else f"{command} help tells what there is", color=color)
     try:
         if word == "epic":
@@ -387,6 +426,10 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
             if story["questions"]:
                 return well("Your answer is kept", f"“{story['title']}” asks something else too: {command} {number}")
             return well(f"“{story['title']}” goes on{' with your answer' if said else ''}", "" if running else f"{begins} does it")
+        if word == "comment":
+            story = book.comment(number, said)
+            done = story["status"] == "done"
+            return well(f"Your comment is on “{story['title']}”", f"It is done, so this only stays there. {command} add <story> has something changed" if done else "" if running else f"{begins} has an agent read it")
         title = next((s["title"] for s in book.read()["stories"] if s["id"] == number), "")
         if word == "remove":
             book.remove(number)
@@ -445,7 +488,7 @@ def show(book: StoryBook, argument: str, *, opened: Collection[str], doing: Opti
         return story_rows(told, opened=opened, now=time.time(), cols=cols, doing=doing, shell=shell, color=color)
     if word.isdigit():
         every = [story for number in (0, *(epic["id"] for epic in told["epics"])) for story in stories_of(data, number)]
-        return one_story({**told, "stories": every}, int(word), cols=cols, shell=shell, color=color) or [format_notice(f"There is no story {int(word)}", kind="warn", color=color)]
+        return one_story({**told, "stories": every}, int(word), comments=comments_of(data, int(word)), cols=cols, shell=shell, color=color) or [format_notice(f"There is no story {int(word)}", kind="warn", color=color)]
     if word == "ideas":
         return idea_rows(told, cols=cols, shell=shell, color=color) or [format_notice("The agents left no idea so far", color=color)]
     return None

@@ -6,7 +6,7 @@ Story by story, the work has two sizes. An **epic** is a larger result that you 
 
 Epics are built one at a time, in their order. An agent first writes out all that there will be. When the turn of the epic comes, another turn divides it into stories by that text, and the agents build those one after the other. Only they read the code. Each story is written, checked and reviewed like every other work of a run, and delivered before the next one begins.
 
-[Start](#start) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
+[Start](#start) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [Comments](#comments) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
 
 ## Start
 
@@ -102,6 +102,25 @@ While they work, the agents also notice things that do not belong to the story. 
 
 Some ideas are a detail of a story that is still to come, such as a test for it. The agent says which one, and "Add to #9" makes the idea a task of that story: whoever builds the story does it too, and the review looks for it. "Own story" puts it into the list instead, and in its window you can choose any other story. A story that was begun meanwhile takes no more tasks, so the idea becomes a story of its own. A task can be taken out again until then.
 
+## Comments
+
+Under each story is what was said about it, by you and by the agents. A card on the board shows how many comments its story has.
+
+**Yours.** Write one in the window of the story, or with `/stories comment 7 Keep the stars small`. What you ask for there is part of the story:
+
+- A story that nobody has begun: the agent that builds it reads your comment first.
+- One that an agent works on: Claude and Codex read it while they work, as soon as the command that they are in ends. Antigravity gets it in the next step.
+- One that waits for CI or for the merge: an agent reads it before anything is merged, and what it changes is checked and reviewed again.
+- One that is done: the comment only stays there. To have something changed, add a story.
+
+The agent answers in a few sentences what it did about it, or why not, and you get an alert if you are not at the panel. Until an agent has read a comment you can edit it or take it back.
+
+**From the review.** When a reviewer sends a story back, each problem that it found is in the list, in plain words. Below it is what the author did: "Fixed", with what is different now, or "Not changed", with the reason.
+
+The next reviewer gets the reasons for what was not changed, so that it can accept them or insist. What the author says to have fixed is not told to it: it looks at the code itself.
+
+**From one story to another.** An agent that finds out something that another story needs, such as that a part of it is there already, leaves a note on that one. Whoever builds it reads the note first. The agents write nothing else here: that one has begun or ended is on the board.
+
 ## How they are delivered
 
 You choose it at the start, and it is remembered for the project.
@@ -152,6 +171,7 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories add <story>` | Puts one of yours before those that the agents planned |
 | `/stories approve` / `/stories change <what>` | Accepts the plan, or has it made again |
 | `/stories reply <number> [answer]` | Answers a story that waits for you, or has it tried again |
+| `/stories comment <number> <text>` | Says something about a story, for the agents that build and review it |
 | `/stories remove <number>` | Takes a story or an idea out |
 | `/stories epics` / `/stories epic <number>` | Shows the epics, or all of one |
 | `/stories epic add <title>` | Adds one of yours. What comes after a `\|` is its description |

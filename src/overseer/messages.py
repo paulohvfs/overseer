@@ -197,10 +197,10 @@ def as_instruction(prompts: Sequence[str]) -> str:
     return f"{numbered}\n\nWhen you are done, answer each of them in a line of its own: `OVERSEER_REPLY: <its number> | <answer>`. {_ANSWER}"
 
 
-def meanwhile(prompt: str, number: int, *, reads_only: bool) -> str:
+def meanwhile(prompt: str, number: int, *, reads_only: bool, comment: bool = False) -> str:
     """A message for an agent in the middle of its turn."""
     parts = [
-        "The user says this to you while you work:",
+        "The user comments on the story while you work on it. What they ask for there is part of it:" if comment else "The user says this to you while you work:",
         prompt,
         f"First answer in a line of its own, before you go on: `OVERSEER_REPLY: {number} | <answer>`. {_ANSWER.replace('say what you did about it', 'say what you do about it')}",
         "Then go on with what you were doing. Where the message changes that, the message counts.",

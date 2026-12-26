@@ -47,7 +47,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
 from .ui import plain_line
 from .updates import UPDATED_FROM, Updates, restart
@@ -374,7 +374,10 @@ class Project:
             "answered": [key(pair["item"]) for pair in answered], "stories": asks_of(view(book), {str(item.get("id")) for item in asked.values()}),
             "logins": self._lost_logins(), "reset": self._reset_lately(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
-            "replies": {m["id"]: (name_of(m["turns"][-1]["provider"]) if m["turns"] else "The agent", plain_line(m["reply"])) for m in Messages(self.root).all() if m["state"] == ANSWERED and m["reply"]},
+            "replies": {
+                **{m["id"]: (name_of(m["turns"][-1]["provider"]) if m["turns"] else "The agent", plain_line(m["reply"])) for m in Messages(self.root).all() if m["state"] == ANSWERED and m["reply"]},
+                **{c["id"]: (name_of(c["reader"]), plain_line(c["reply"])) for s in book["stories"] for c in s["comments"] if c["reply"]},
+            },
         }
 
     def _reset_lately(self) -> Optional[float]:
@@ -437,15 +440,17 @@ class Project:
         told = told if isinstance(told, dict) else {}
         if not self.running():
             return {"phase": "idle", "talks": False, "goal": told.get("goal") if told.get("loop") else "", "events": told.get("events") or [], "ended": told.get("ended"), "since": told.get("since"), "always": told.get("always")}
-        if isinstance(lock, dict) and told.get("pid") == lock.get("pid") and told.get("phase") != "idle":
+        its_own = isinstance(lock, dict) and told.get("pid") == lock.get("pid")
+        if its_own and told.get("phase") != "idle":
             return {**told, "talks": True}
+        comments = its_own and bool(told.get("comments"))
         turn = self.state().get("open_turn")
         latest = next(iter(self.turns()), None)
         since = lock.get("acquired_at") if isinstance(lock, dict) else None
         if not isinstance(turn, dict) or not isinstance(turn.get("agent"), dict) or latest is None:
-            return {"phase": "between", "talks": False, "since": since, "began": since, "events": []}
+            return {"phase": "between", "talks": False, "comments": comments, "since": since, "began": since, "events": []}
         return {
-            "phase": "turn", "talks": False, "since": turn.get("at"), "began": since, "events": [], "provider": latest["provider"],
+            "phase": "turn", "talks": False, "comments": comments, "since": turn.get("at"), "began": since, "events": [], "provider": latest["provider"],
             "role": latest["role"], "detail": latest["detail"], "turn": latest["turn"], "log": latest["log"], "authors": latest["authors"], "goal": self._last_prompt(),
         }
 
@@ -640,6 +645,10 @@ class Project:
     def epic(self, number: int) -> Dict[str, Any]:
         """What came of an epic, with all of its stories, or with 0 the stories that are in none."""
         return epic_page(StoryBook(self.root).read(), number)
+
+    def comments(self, number: int) -> Dict[str, Any]:
+        """What was said about a story, the first thing first."""
+        return {"id": number, "comments": comments_of(StoryBook(self.root).read(), number)}
 
     def stories(self, branch: str) -> Dict[str, Any]:
         book = StoryBook(self.root).read()
@@ -1007,11 +1016,14 @@ class Project:
         does: Dict[str, Callable[[], Any]] = {
             "add": lambda: book.add(told("text"), told("done_when"), told("about"), epic), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when"), epic=epic), "remove": lambda: book.remove(n),
             "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
+            "comment": lambda: book.comment(n, told("text")), "edit comment": lambda: book.change_comment(n, told("comment"), told("text") or " ", running=self.running()), "remove comment": lambda: book.change_comment(n, told("comment"), "", running=self.running()),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
             "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "write epic": lambda: len(book.ask_to_write(n)),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
+        if action.endswith("comment") and self.running() and not self.live().get("comments"):
+            raise Refused("The Overseer that runs here is older than the comments, and would lose them. Write it when a run begins with the new one.", 409)
         with _in_words_of_the_book():
             made = does[action]()
         remember_project(self.root)
@@ -1178,10 +1190,10 @@ class Panel:
         project = self.project(query.get("project", ""))
         if path == "/api/overview":
             return project.overview()
-        if path == "/api/epic":
+        if path in ("/api/epic", "/api/comments"):
             if not re.fullmatch(r"\d{1,9}", query.get("id", "")):
-                raise Refused("`id` is the number of an epic")
-            return project.epic(int(query["id"]))
+                raise Refused(f"`id` is the number of {'an epic' if path == '/api/epic' else 'a story'}")
+            return (project.epic if path == "/api/epic" else project.comments)(int(query["id"]))
         if path == "/api/pages":
             return {"found": found_pages(project.root)}
         if path == "/api/turn":

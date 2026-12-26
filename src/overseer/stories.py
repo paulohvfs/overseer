@@ -20,6 +20,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
+from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_user, told_to_builder, unread
 from .decisions import DecisionStore, _question_digest, answer_of, in_words
 from .live import project_dir, read_json
 from .media import has_media
@@ -36,10 +37,11 @@ MERGERS = ("you", "overseer")
 STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dropped")
 CLOSED = ("done", "dropped")
 TAKES_TASKS = ("todo", "waiting")  # nobody works on it now, so what is added to it is read by whoever does
+TAKES_COMMENTS = ("todo", "doing", "waiting", "ready", "done")
 # Of an epic. later: no agent has divided it yet. now: its stories are the ones to build. done: another one came after it.
 EPIC_STATES = ("later", "now", "done", "dropped")
 EPIC_TEXTS = ("goal", "about", "done_when")  # what an epic says, besides its title
-USER, GUIDE = "user", "guide"  # who an epic is from, unless an agent proposed it
+GUIDE = "guide"  # who an epic is from, unless the user or an agent proposed it
 MAX_KEPT = 400  # stories; the oldest that are done go first
 MAX_EPICS = 100
 MAX_IDEAS = 100
@@ -231,6 +233,21 @@ def questions_of(story: Story) -> List[Dict[str, Any]]:
     return [{**in_words(item), "media": has_media(item), "question": _question_digest(item)} for item in story["questions"]]
 
 
+def _as_comment(text: str) -> str:
+    if not text.strip():
+        raise StoryRefused("say something first")
+    if len(text.strip()) > MAX_COMMENT:
+        raise StoryRefused(f"a comment has at most {MAX_COMMENT} characters")
+    return text.strip()
+
+
+def comments_of(book: Mapping[str, Any], number: int) -> List[Comment]:
+    """Those of a story as the screens show them. A note says of which story its agent was then."""
+    titles = {s["id"]: s["title"] for s in book["stories"]}
+    story = next((s for s in book["stories"] if s["id"] == number), None)
+    return [{**one, "from": {"id": one["from"], "title": titles[one["from"]]} if one["from"] in titles else None} for one in (story["comments"] if story else [])]
+
+
 def as_decision(story: Story) -> Dict[str, Any]:
     """The question of a story in the form of the decisions, for what shows the pictures and sounds of those."""
     return {"id": story["id"], "options": [{**letter, "media": option["media"]} for letter, option in zip(in_letters(story), story["options"])]}
@@ -252,6 +269,7 @@ def _story(raw: Any) -> Optional[Story]:
     story["options"] = _options(raw.get("options"))
     story["recommended"] = _place(raw.get("recommended"), story["options"])
     story["tasks"] = _tasks(raw.get("tasks"))
+    story["comments"] = comments_in(raw.get("comments"))
     story["part_of"] = raw["part_of"] if type(raw.get("part_of")) is int else 0  # of an idea: the story that it belongs to
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
@@ -319,6 +337,12 @@ class StoryBook:
             old = [s["id"] for s in stories if s["status"] in CLOSED][: max(0, len(stories) - MAX_KEPT)]
             data["stories"] = [s for s in stories if s["id"] not in old]
             atomic_write_json(self._path, data)
+
+    @contextlib.contextmanager
+    def on(self, number: int) -> Iterator[Story]:
+        """One story, to change it."""
+        with self._change() as data:
+            yield _find(data, number, STATUSES)
 
     # --- What the user does
 
@@ -393,6 +417,37 @@ class StoryBook:
             story["tasks"].append({"title": idea["title"], "about": _long("\n\n".join(filter(None, (idea["about"], when_done(idea, "It is done when"))))), "by": idea["by"]})
             story["built"] = ""  # an agent has to read it, also when only CI was left
             idea.update(status="dropped", ended=time.time(), why="")
+        return story
+
+    def comment(self, number: int, text: str) -> Story:
+        """What the user says about a story. An agent has to read it, so one that is built already goes back to one. Of a
+        story that is done it is only kept."""
+        text = _as_comment(text)
+        with self._change() as data:
+            story = _find(data, number, TAKES_COMMENTS)
+            done = story["status"] == "done"
+            story["comments"].append(new_comment(USER, text, **({} if done else {"state": WAITS})))
+            if not done:
+                story["built"] = ""
+            if story["status"] == "ready":
+                story.update(status="todo", why="", stage="")
+        return story
+
+    def change_comment(self, number: int, comment: str, text: str, *, running: bool = True) -> Story:
+        """Until an agent has it, the user can say it in another way, or take it back with an empty text. `running` is whether
+        an agent works on the story: one that died with a comment did not read it."""
+        with self.on(number) as story:
+            one = next((c for c in story["comments"] if c["id"] == comment and c["by"] == USER), None)
+            if one is None:
+                raise StoryRefused("this comment is not there any more")
+            if one["state"] == READ and one["reader"]:
+                raise StoryRefused("an agent has read this comment already")
+            if one["state"] == HANDED and running:
+                raise StoryRefused("an agent has this comment already")
+            if text:
+                one["text"] = _as_comment(text)
+            else:
+                story["comments"].remove(one)
         return story
 
     def take_out(self, number: int, title: str) -> Story:
@@ -663,6 +718,19 @@ class StoryBook:
                 data["stories"].append(idea)
                 new.append(idea)
         return new
+
+    def leave_notes(self, notes: Iterable[Tuple[int, str]], provider: str, found_in: int) -> List[Story]:
+        """What an agent knows and whoever builds another story needs. Returns the stories that got one: nobody has begun them."""
+        notes, got = [(number, text) for number, text in notes if number != found_in], []
+        if not notes:
+            return []
+        with self._change() as data:
+            for number, text in notes:
+                story = _takes_tasks(data, number)
+                if story and all(_same(one["text"]) != _same(text) for one in story["comments"]):
+                    story["comments"].append(new_comment(provider, text, kind=NOTE, **{"from": found_in}))
+                    got.append(story)
+        return got
 
     def writing(self, epics: List[Epic]) -> None:
         with self._change() as data:
@@ -985,7 +1053,7 @@ def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
     first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
     return [
         {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "epic", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch", "tasks")},
-         "column": _column(s, known, later), "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), "answers": _answers(s), **_offered(s)}
+         "column": _column(s, known, later), "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), "answers": _answers(s), "comments": how_many(s), **_offered(s)}
         for s in sorted(shown, key=lambda s: (ORDER.index(s["status"]), -s["ended"] if s["status"] == "done" else 0))
     ]
 
@@ -1068,12 +1136,12 @@ def where_ideas_go(book: Mapping[str, Any], but: int) -> str:
     waiting = [f"#{s['id']} “{s['title']}”" for s in book["stories"] if s["status"] in TAKES_TASKS and s["id"] != but]
     return (
         " When it belongs to what one of the stories below is for, as a test, a fix or a detail of the same result does, begin the title with the number of that story, as in `#12 <title>`: it becomes a task of it. "
-        f"When it is a result of its own, it has no number, even if it touches the same files. The stories that nobody has begun: {', '.join(waiting)}."
+        f"When it is a result of its own, it has no number, even if it touches the same files. The stories that nobody has begun: {', '.join(waiting)}." + NOTE_RULE
     ) if waiting else ""
 
 
-def goal_of(story: Story, epic: Optional[Epic], extra: str = "") -> str:
-    """The story as the goal of a turn. The reviewer judges the work against it too."""
+def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Optional[Mapping[int, str]] = None, review: bool = False) -> str:
+    """The story as the goal of a turn. The reviewer judges the work against it too, and does not get what the agents say."""
     parts = [f"Build this story, and nothing beyond it: **{story['title']}**"]
     if story["about"]:
         parts.append(story["about"])
@@ -1088,6 +1156,7 @@ def goal_of(story: Story, epic: Optional[Epic], extra: str = "") -> str:
     if story["said"]:
         settled = " A decision that has its answer here is settled: act on it, and take it out of the open ones. That may be all there is to do." if _NAMED_RE.search(story["said"]) else ""
         parts.append(f"What the user says about it:{settled}\n\n{story['said']}")
+    parts += said_by_user(story) if review else told_to_builder(story, titles or {})
     if extra:
         parts.append(extra)
     return "\n\n".join(parts)

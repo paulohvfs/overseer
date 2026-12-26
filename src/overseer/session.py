@@ -323,7 +323,7 @@ def _quoted(text: str) -> str:
 
 
 def build_review_request(
-    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", extra_rule: str = "", said: Sequence[str] = ()
+    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", left: Sequence[str] = (), extra_rule: str = "", said: Sequence[str] = ()
 ) -> str:
     """What a cross-review turn is asked: the target, the task to judge it against, and the verdict line.
 
@@ -359,6 +359,14 @@ def build_review_request(
                 _quoted(previous_findings),
             ]
         )
+    if left:
+        parts.extend([
+            "",
+            "### What the author left as it is",
+            "The author did not follow these findings, for the reason given. A reason is a claim and no evidence: judge it by the task and the code. When it holds, the finding is settled.",
+            "",
+            *(_quoted(f"- {one}") for one in left),
+        ])
     parts.extend(
         [
             "",

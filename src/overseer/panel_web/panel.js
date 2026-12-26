@@ -335,6 +335,7 @@ async function refresh(must) {
     if (asked.agent && (!ofTurn && (ticks % 4 === 0 || data.about?.provider !== asked.agent || data.about?.project !== asked.project))) {
       wants.push(call(query('/api/about', { project: asked.project, agent: asked.agent })).then((about) => { data.about = { ...about, project: asked.project }; }));
     }
+    if (reading?.project === asked.project) wants.push(askComments());
     const [overview, turn] = await Promise.all(wants);
     if (JSON.stringify({ ...asked, agent: asked.agent || (ofAgent() ? '' : route.agent) }) !== JSON.stringify(route)) return;
     data.overview = overview;
@@ -515,6 +516,7 @@ function draw() {
   if (route.agent === STORIES) ({ [EPICS]: drawEpics, [EPIC]: drawEpic }[route.tab] || drawStories)(o); else if (route.agent === LINKS) drawLinks(o); else if (route.agent) drawAgent(o); else drawOverview(o);
   const worker = o.agents.find((a) => a.state === 'working');
   const waiting = loose(o).length + o.stories.needs;
+  drawComments(o);
   signTab(o, o.running);
   navigator.setAppBadge?.(waiting).catch(() => {});
   document.title = `${waiting ? `(${waiting}) ` : ''}${worker ? `${nameOf(worker.name)}: ${(DOING[worker.role] || 'working').toLowerCase()}` : o.live.phase === 'verify' ? 'Running the checks' : o.live.phase === 'ci' ? 'Waiting for CI' : o.live.phase === 'waiting' ? `Waiting until ${clock(o.live.until)}` : o.running ? 'Between turns' : 'Not running'} · ${o.name}`;
@@ -1180,7 +1182,7 @@ const doneWhen = (s) => s.done_when.split('\n').filter(Boolean);
 // What stands at the foot of a card: its number, its pull request, and who works or worked on it
 function footOf(o, s, agents, ...more) {
   const pull = /^https?:/.test(s.pr?.url || '') && s.pr.number ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer', title: `Pull request ${s.pr.number}` }, icon('i-pull'), `PR ${s.pr.number}`) : '';
-  return h('div', { class: 'foot' }, h('span', { class: 'num' }, `#${s.id}`), pull, more, s.by === 'user' ? h('span', {}, 'Yours') : '', s.tasks?.length ? h('span', { title: s.tasks.map((task) => task.title).join('\n') }, plural(s.tasks.length, 'task')) : '', agents.length ? h('span', { class: 'by' }, agents.map(([agent, says]) => h('span', { title: says }, face(agent, { tiny: true })))) : '');
+  return h('div', { class: 'foot' }, h('span', { class: 'num' }, `#${s.id}`), pull, more, s.by === 'user' ? h('span', {}, 'Yours') : '', s.tasks?.length ? h('span', { title: s.tasks.map((task) => task.title).join('\n') }, plural(s.tasks.length, 'task')) : '', s.comments ? h('span', { class: 'talked', title: plural(s.comments, 'comment') }, icon('i-note'), h('span', { class: 'num' }, String(s.comments))) : '', agents.length ? h('span', { class: 'by' }, agents.map(([agent, says]) => h('span', { title: says }, face(agent, { tiny: true })))) : '');
 }
 // Of a story in the list that an agent has worked on
 const goesOn = (s) => (s.said ? 'It goes on with your answer' : 'It goes on where it stopped');
@@ -1268,7 +1270,76 @@ function readStory(o, s) {
     status === 'idea' && !doneWhen(s).length ? '' : [h('h3', {}, 'Done when'), doneWhen(s).length ? checks(doneWhen(s).map((line) => [line, status === 'done'])) : h('p', { class: 'soft' }, 'The agent that builds it decides that first.')],
     s.answers?.length ? [h('h3', {}, 'What you said'), h('ul', { class: 'answers' }, s.answers.map((a) => h('li', {}, a.asked === s.title ? '' : h('p', { class: 'soft small' }, inline(a.asked)), h('div', { class: 'prose' }, prose(a.answer)))))] : '',
     status === 'idea' ? h('form', { class: 'say plain into', onsubmit: async (event) => { event.preventDefault(); if (await take(o, s, Number(goes.value))) sheet.close(); } }, h('label', { class: 'small soft' }, 'Where it goes', goes), h('button', { class: 'btn main of-overseer' }, icon('i-plus'), 'Add')) : '',
-    mayChange ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => writeStory(o, s) }, icon('i-edit'), 'Edit'), h('button', { class: 'btn stop', onclick: async () => { if (await change(o, 'remove', { id: s.id }, 'Removed')) sheet.close(); } }, 'Remove')) : ''), known(facts.slice(2))));
+    mayChange ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => writeStory(o, s) }, icon('i-edit'), 'Edit'), h('button', { class: 'btn stop', onclick: async () => { if (await change(o, 'remove', { id: s.id }, 'Removed')) sheet.close(); } }, 'Remove')) : '', status === 'proposed' || status === 'idea' ? '' : commentsOf(o, s)), known(facts.slice(2))));
+  if (status !== 'proposed' && status !== 'idea') askComments().then(() => drawComments(o), () => {});
+}
+// --- What is said about a story, at the end of its window: by the user, by the agents that reviewed it, and by those that
+// built another one. It goes on while the window is open.
+let reading = null; // whose comments the window shows
+const askComments = () => { const it = reading; return call(query('/api/comments', { project: it.project, id: it.id })).then((got) => { it.said = got.comments; }); };
+const storyNow = (o, id) => [...o.stories.stories, ...o.stories.past, ...(data.epic?.stories || [])].find((s) => s.id === id);
+function commentsOf(o, s) {
+  const key = `${o.id}/comment-${s.id}`;
+  const ready = () => { send.disabled = tooOld(data.overview || o) || !box.value.trim(); };
+  const box = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': `Comment on “${s.title}”`, 'aria-describedby': 'comment-help', 'data-k': 'comment', maxLength: 4000, oninput: () => { drafts.set(key, box.value); ready(); } });
+  const say = async () => {
+    const text = box.value;
+    if (!text.trim() || send.disabled) return;
+    send.disabled = true;
+    if (await change(o, 'comment', { id: s.id, text })) { drafts.delete(key); box.value = ''; }
+    ready();
+  };
+  const send = h('button', { class: 'btn', title: touch.matches ? '' : 'Ctrl or ⌘ + Enter', 'data-k': 'comment-send', onclick: say }, icon('i-send'), 'Comment');
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && (e.metaKey || e.ctrlKey)) { e.preventDefault(); say(); } });
+  box.value = drafts.get(key) || '';
+  ready();
+  reading = { project: o.id, id: s.id, story: s, key, said: null, list: h('div', { class: 'comments' }), help: h('span', { class: 'small soft', id: 'comment-help' }), box, ready };
+  return [reading.list, h('div', { class: 'say plain' }, box, h('div', { class: 'row' }, reading.help, send))];
+}
+// Whether the agent that works now is on this story, and takes in what is written while it works
+const listensTo = (o, s) => (o.running && o.live.story === s.id && o.live.phase === 'turn' && o.live.listens ? o.live.provider : '');
+// A run that began before there were comments would lose them
+const tooOld = (o) => o.running && !o.live.comments;
+function whoReads(o, s) {
+  if (tooOld(o)) return 'The run that goes on here began with an older Overseer, which has no comments. Write it when a run begins with this one.';
+  const agent = listensTo(o, s);
+  if (s.status === 'done') return 'It is done, so a comment only stays here. To have something changed, add a story.';
+  if (s.status === 'ready') return 'It is ready to merge. An agent goes back to it when you comment.';
+  if (agent) return `${nameOf(agent)} reads it as soon as its command ends.`;
+  if (o.running && o.live.story === s.id) return 'An agent reads it in the next step, before the story is delivered.';
+  return s.status === 'doing' || s.branch ? 'The agent that goes on with it reads it first.' : 'The agent that builds it reads it before it begins.';
+}
+function drawComments(o) {
+  if (!reading || reading.project !== o.id || !reading.said) return;
+  const s = storyNow(o, reading.id) || reading.story, { said } = reading;
+  const canChange = (c) => c.by === 'user' && !(c.state === 'handed' && o.running) && !(c.state === 'read' && c.reader);
+  for (const c of said) {
+    if (!edits.has(c.id) || canChange(c)) continue;
+    // It was read while it was being changed: what was written goes to the field for a new one
+    const text = edits.get(c.id);
+    edits.delete(c.id);
+    if (!text.trim() || text.trim() === c.text) continue;
+    if (!reading.box.value.trim()) { reading.box.value = text; drafts.set(reading.key, text); reading.ready(); }
+    toast(`${nameOf(c.reader || o.live.provider)} read it before you saved. ${reading.box.value === text ? 'Your new text is in the field for a new comment.' : `This was your new text: ${text}`}`);
+  }
+  reading.help.textContent = whoReads(o, s);
+  reading.ready();
+  const count = said.length + said.filter((c) => c.reply).length;
+  const agent = listensTo(o, s), from = (c) => { const other = storyNow(o, c.from.id); return ['left this while it built ', other ? h('button', { class: 'name', 'data-k': `from-${c.id}`, onclick: () => readStory(o, other) }, inline(c.from.title)) : `“${c.from.title}”`]; };
+  const line = (who, what, at, ...rest) => h('li', { class: 'comment' }, who ? face(who, { tiny: true }) : h('span', { class: 'you', 'aria-hidden': 'true' }, 'You'), h('div', {}, h('p', { class: 'whose' }, h('b', {}, who ? nameOf(who) : 'You'), h('span', { class: 'soft small' }, what, what ? ' · ' : '', h('span', { class: 'num' }, clock(at)))), rest));
+  const finding = (f, i) => h('li', {}, h('span', { class: 'num soft' }, String(i + 1)), h('div', {}, h('p', {}, inline(f.text)), f.did ? h('p', { class: `small outcome is-${f.did}` }, icon(f.did === 'fixed' ? 'i-ok' : 'i-minus'), h('span', {}, h('b', {}, f.did === 'fixed' ? 'Fixed.' : 'Not changed.'), ' ', inline(f.said))) : ''));
+  const stand = (c) => {
+    if (c.reply) return '';
+    if (c.state === 'read') return c.reader ? standing({ state: 'answered' }, ['i-done', `${nameOf(c.reader)} read it ${c.meanwhile ? 'while it worked' : 'before it began'}`]) : '';
+    if (s.status === 'done') return standing({ state: 'dropped' }, ['i-warn', 'The story was done before an agent read it']);
+    return standing(c, ['i-clock', agent && (c.state === 'handed' || now() - c.at < 8) ? `${nameOf(agent)} reads it as soon as its command ends` : 'Not read yet']);
+  };
+  const button = (c, action, sign, label, onclick) => h('button', { class: 'btn bare', 'data-k': `message-${action}-${c.id}`, onclick }, icon(sign), label);
+  const mine = (c) => (edits.has(c.id) ? rewrite(o, c, (text) => change(o, 'edit comment', { id: s.id, comment: c.id, text }, 'Saved')) : [h('p', { class: 'words' }, c.text), stand(c), canChange(c) ? h('div', { class: 'acts' }, button(c, 'edit', 'i-edit', 'Edit', () => { edits.set(c.id, c.text); draw(); document.querySelector(`[data-k="message-text-${c.id}"]`)?.focus(); }), button(c, 'remove', 'i-remove', 'Remove', () => change(o, 'remove comment', { id: s.id, comment: c.id }, 'Removed. No agent gets it.'))) : '']);
+  paint(reading.list, [said, s.status, agent, o.running, said.map((c) => [edits.has(c.id), c.state === 'waits' && now() - c.at < 8, c.from && Boolean(storyNow(o, c.from.id))]), dayOf(now())], () => [h('h3', {}, 'Comments', count ? h('span', { class: 'num soft' }, String(count)) : ''), count ? h('ul', {}, said.map((c) => [
+    c.by === 'user' ? line('', '', c.at, mine(c)) : line(c.by, c.kind === 'review' ? 'reviewed it and sent it back' : c.from ? from(c) : 'left a note', c.at, c.text ? h('div', { class: 'prose' }, prose(c.text)) : '', c.found.length ? h('ol', { class: 'findings' }, c.found.map(finding)) : ''),
+    c.reply ? line(c.reader, 'answered you', c.replied, h('div', { class: 'prose' }, prose(c.reply))) : '',
+  ])) : '']);
 }
 function writeStory(o, s, into) {
   const key = `${o.id}/story-${s ? s.id : 'new'}`;
@@ -1692,11 +1763,11 @@ function lateEdits(o) {
     toast(`${m.turns.length ? `${nameOf(m.turns.at(-1).provider)} got it before you saved` : 'It stopped waiting before you saved'}. ${drafts.get(key) === text ? `Your new text is in the message field${to === route.agent ? '' : ` of ${nameOf(to)}`}.` : `This was your new text: ${text}`}`);
   }
 }
-function rewrite(o, m) {
-  const box = h('textarea', { 'aria-label': 'Your message', 'data-k': `message-text-${m.id}`, maxLength: 20000, oninput: () => edits.set(m.id, box.value) });
+function rewrite(o, m, keep = (text) => changeMessage(o, m, 'edit', 'Saved', text)) {
+  const box = h('textarea', { 'aria-label': m.turns ? 'Your message' : 'Your comment', 'data-k': `message-text-${m.id}`, maxLength: 20000, oninput: () => edits.set(m.id, box.value) });
   box.value = edits.get(m.id);
-  const close = () => { edits.delete(m.id); draw(); view.querySelector(`[data-k="message-edit-${m.id}"]`)?.focus({ preventScroll: true }); };
-  const save = async () => { if (await changeMessage(o, m, 'edit', 'Saved', box.value)) close(); };
+  const close = () => { edits.delete(m.id); draw(); document.querySelector(`[data-k="message-edit-${m.id}"]`)?.focus({ preventScroll: true }); };
+  const save = async () => { if (await keep(box.value)) close(); };
   box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } });
   return [box, h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: save, 'data-k': `message-save-${m.id}` }, 'Save'), h('button', { class: 'btn bare', onclick: close }, 'Cancel'))];
 }
@@ -2274,7 +2345,7 @@ const clearAlerts = async () => { for (const old of await (await navigator.servi
 function showAlerts() {
   const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
   const blocked = alerts.able && Notification.permission === 'denied';
-  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, when a run looks stuck, and when it used a free reset that was about to expire. It works with this page closed, while the panel is open on your computer. While you are at the panel on any device, it stays quiet.'), h('p', { class: 'soft small' }, PRIVACY),
+  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent answers you, when it needs a login, when a run ends, when a run looks stuck, and when it used a free reset that was about to expire. It works with this page closed, while the panel is open on your computer. While you are at the panel on any device, it stays quiet.'), h('p', { class: 'soft small' }, PRIVACY),
     !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
       : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
         : alerts.on ? [alerts.test ? h('p', { class: `note${alerts.test === 'lost' ? '' : ' calm'}`, role: alerts.test === 'lost' ? 'alert' : 'status' }, TEST[alerts.test]) : '', alerts.test === 'sent' ? '' : tookOf(alerts.took),
@@ -2285,12 +2356,13 @@ function showAlerts() {
 }
 const sheet = document.getElementById('sheet');
 function openSheet(title, content) {
+  if (!content.querySelector?.('.comments')) reading = null;
   sheet.replaceChildren(h('header', {}, h('h2', { id: 'sheet-title', tabindex: '-1', autofocus: true }, title), h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('i-close'))), h('div', {}, content));
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
 }
 sheet.addEventListener('click', (event) => { if (event.target === sheet) sheet.close(); });
-sheet.addEventListener('close', hush);
+sheet.addEventListener('close', () => { reading = null; hush(); });
 
 addEventListener('hashchange', () => { readRoute(); refresh(); });
 readRoute();

@@ -27,6 +27,7 @@ from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable,
 from . import __version__, connections, costs, pace, resets
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
+from .comments import to_answer
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
@@ -2008,11 +2009,11 @@ class Overseer:
         talk, self._talk = self._talk, Talk(self.messages)
         talk.ends()
         if outcome is None or self._stop_is_requested():
-            self.messages.drop(talk.unanswered, "it was stopped before an answer")
+            talk.drop("it was stopped before an answer")
         elif outcome.nobody or (in_loop and not outcome.ok):
-            self.messages.wait_again(talk.ids)  # also one with an answer: what it asks for is not there
+            talk.wait_again()
         elif not outcome.ok:
-            self.messages.drop(talk.unanswered, plain_line(outcome.pause_reason) or "the turn failed")
+            talk.drop(plain_line(outcome.pause_reason) or "the turn failed")
         elif talk.unanswered:
             replies = replies_in(outcome.response_text)
             if not replies and not in_loop:  # a chat: all of it is the answer
@@ -2501,7 +2502,7 @@ class Overseer:
         """Runs one turn, for the messages of the user in `given` if there are any. The rest is as in `_ask`."""
         in_loop = autonomous_step is not None or bool(gate_turn)
         self._talk = Talk(
-            self.messages, map(self._id_of, given or [user_message]),
+            self.messages, map(self._id_of, given or [user_message]), comments=self._story.comments if self._story else None,
             tell=lambda text, about: self._emit(format_notice(plain_line(text), kind="ok", about=about, color=supports_color(self.out))),
             remember=lambda text: self.session.append_turn(role="user", content=text, head_sha=self.head_sha()),
         )
@@ -2657,9 +2658,11 @@ class Overseer:
                     decisions_excerpt = self.decisions.summary_for_prompt(self._story.settles() if self._story else () if gate_turn == "plan" else None)
                     if decisions_excerpt:
                         self._warn_unread_answers(color=color)
+                    commented = to_answer(self._talk.comments()) if self._story and profile.write_access else []
+                    in_step = autonomous_step is not None
                     prompt_text = build_prompt(
                         project_name=self.config.project_name,
-                        user_message=active_message,
+                        user_message=active_message if in_step or not commented else "\n".join([active_message, "", *commented]),
                         provider=prov,
                         recent_turns=recent_before,
                         head_sha=self.head_sha(),
@@ -2678,7 +2681,7 @@ class Overseer:
                         decisions_file=os.path.relpath(self.decisions.items_path, self.repo_root.resolve()),
                         nonstop=bool(self._always) and self._story is None,
                         waits_for=self._waits_for if autonomous_step == 1 else "",
-                        story_rules=self._story.rules() if self._story and autonomous_step is not None else (),
+                        story_rules=[*self._story.rules(), *commented] if self._story and in_step else (),
                     )
                 self.session.ensure_turns_dir()
                 prompt_path = self.session.turns_dir / f"turn-{turn_num}-{prov}-prompt.md"
@@ -3567,12 +3570,13 @@ class Overseer:
                                     break
                                 rev_out = self.ask(
                                     build_review_request(
-                                        task=step_goal.replace(goal, self._story.goal()) if self._story else step_goal,
+                                        task=step_goal.replace(goal, self._story.goal(review=True)) if self._story else step_goal,
                                         extra_rule=self._story.review_rule() if self._story else "",
                                         target=self._review_target(judged_sha),
                                         task_done=outcome.control_signal != "CONTINUE",
                                         plan_file=reviewed_plan,
                                         previous_findings=findings,
+                                        left=self._story.left() if self._story else (),
                                         said=said_meanwhile,
                                     ),
                                     role=rev_role,
@@ -3612,9 +3616,11 @@ class Overseer:
 
                                 fix_role = "implement_strong" if review_round >= 2 else "implement"
                                 self._emit(format_notice(f"Sent back by {name_of(rev_out.provider)}", kind="warn", about="back", color=color))
+                                each = self._story.to_resolve() if self._story else ""
                                 fix_out = self.ask(
                                     f"The cross-review did not approve your commit. Its findings:\n\n{rev_out.response_text.strip()}\n\n"
-                                    "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`.",
+                                    "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`."
+                                    + (f"\n\nThe same findings by number:\n\n{each}" if each else ""),
                                     role=fix_role,
                                     record_user_turn=False,
                                     prefer_providers=writers(),

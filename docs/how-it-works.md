@@ -26,6 +26,8 @@ In autonomous loop mode (`overseer continue`), another provider reviews each com
 
 Overseer commits locally, runs your configured `verify_command` (e.g., `pytest`, `npm test`), dispatches a blind review, sends rejections back to be fixed (a limited number of times, then it pauses), and pushes, when `auto_push` is on, only after tests and review pass.
 
+When the author leaves something as it is that a reviewer of a [story](stories.md#comments) sent back, the next reviewer gets the reason.
+
 The loop has no step limit unless you pass `--max-steps`. See also [when no other provider is left](#when-no-other-provider-is-left).
 
 ## When no other provider is left

@@ -12,9 +12,11 @@ from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from overseer.orchestrator import Overseer
-from overseer.stories import Plan, StoryBook, epic_page, view
+from overseer.comments import FIXED, NOTE, READ, REVIEW, new_comment
+from overseer.stories import Plan, StoryBook, comments_of, epic_page, view
 from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, epic_rows, idea_rows, one_epic, one_story, show, story_rows, usage
 from overseer.ui import visible_len
+from overseer.words import clock
 
 from .helpers import CliCase, Harness, implement_then_approve, run_repl
 
@@ -76,6 +78,30 @@ class TestRows(BoardCase):
         self.assertIn("There is no story 9", "\n".join(show(self.book, "9", opened=[], doing=None, cols=60, shell=False, color=False) or []))
         self.plan("A gull", approved=False, asks="Big?")
         self.assertIn("  A gull   waits for your approval\n\n  ! Big?", read(3))
+
+    def test_what_was_said_about_one(self) -> None:
+        self.fill()
+        with self.book.on(2) as story:
+            story["comments"] = [
+                new_comment("claude", "The clock is in `src/clock.js`.", kind=NOTE, **{"from": 1}), new_comment("user", "Keep them small.\n\nAnd slow.", state=READ, reader="claude", reply="They are half as big now.", replied=NOW),
+                new_comment("codex", "", kind=REVIEW, found=[{"text": "They sail through the pier", "did": FIXED, "said": "They go around it", "by": "claude"}, {"text": "No flags", "did": "left", "said": "Nobody asked for them", "by": "claude"}, {"text": "They are late", "did": "", "said": "", "by": ""}]),
+                new_comment("user", "Hello", state="waits")]
+        told, data = view(self.book.read()), self.book.read()
+        self.assertIn("5 comments", "\n".join(self.rows()))
+        rows = one_story(told, 2, comments=comments_of(data, 2), cols=100, shell=False, color=False)
+        at = clock(data["stories"][1]["comments"][0]["at"], time.time())
+        self.assertEqual(rows[rows.index("  Comments 5"):-2], [
+            "  Comments 5", "", f"  Claude left this while it built “Windows light up one by one” · {at}", "    The clock is in `src/clock.js`.",
+            "", f"  You {at}", "    Keep them small.", "", "    And slow.", "", f"    Claude answered · {clock(NOW, time.time())}", "      They are half as big now.",
+            "", f"  Codex reviewed it and sent it back · {at}", "    1. They sail through the pier", "       ✓ Fixed. They go around it", "    2. No flags", "       – Not changed. Nobody asked for them", "    3. They are late",
+            "", f"  You {at}", "    Hello", "    not read yet"])
+        for cols in (40, 61, 100):
+            for color in (False, True):
+                with self.subTest(cols=cols, color=color):
+                    self.assertLess(max(visible_len(row) for row in one_story(told, 2, comments=comments_of(data, 2), cols=cols, shell=False, color=color)), cols)
+        self.assertNotIn("Comments", "\n".join(one_story(told, 1, comments=comments_of(data, 1), cols=100, shell=False, color=False)))
+        self.book.update(2, status="done")
+        self.assertIn("    nobody read it before the story was done", one_story(view(self.book.read()), 2, comments=comments_of(self.book.read(), 2), cols=100, shell=False, color=False))
 
     def test_what_is_shown_of_each(self) -> None:
         self.fill()
@@ -241,8 +267,17 @@ class TestCommands(BoardCase):
         self.assertEqual(self.do("epic remove 3"), "  ✓ Taken out: “Boats”  /stories epics")
         self.assertEqual({k: self.book.read()[k] for k in ("deliver", "merge")}, {"deliver": "pr", "merge": "you"})
 
+    def test_a_comment(self) -> None:
+        self.plan("A", "B")
+        self.assertEqual(self.do("comment 1 Keep it\n\nsmall"), "  ✓ Your comment is on “A”  /stories start has an agent read it")
+        self.assertEqual(self.do("comment 1 And quiet", running=True), "  ✓ Your comment is on “A”")
+        self.book.update(1, status="done", ended=NOW)
+        self.assertEqual(self.do("comment 1 It is great", shell=True), "  ✓ Your comment is on “A”  It is done, so this only stays there. overseer stories add <story> has something changed")
+        self.assertEqual([(one["text"], one["state"]) for one in self.book.read()["stories"][0]["comments"]], [("Keep it\n\nsmall", "waits"), ("And quiet", "waits"), ("It is great", "read")])
+
     def test_what_is_wrong_is_said(self) -> None:
         for line, said in (
+            ("comment 1", "Usage: /stories comment <number> <text>"), ("comment it", "Usage: /stories comment <number> <text>"), ("comment 9 Hello", "There is no story 9"),
             ("reply", "Usage: /stories reply <number> [answer]"), ("remove A", "Usage: /stories remove <number>"), ("add", "Usage: /stories add <story>"), ("deliver", "Usage: /stories deliver <main|pr>"),
             ("deliver ftp", "Usage: /stories deliver <main|pr>"), ("explode 1", "There is no `/stories explode`"), ("remove 9", "There is no story 9"), ("approve", "No story waits for your approval"),
             ("epic", "Usage: /stories epic <number>"), ("epic write", "Usage: /stories epic write <number>"), ("epic write it", "Usage: /stories epic write <number>"), ("epic up", "Usage: /stories epic up <number>"), ("epic add", "Usage: /stories epic add <title>"), ("epic remove 9", "There is no epic 9"), ("move 1", "Usage: /stories move <number> <epic>"),

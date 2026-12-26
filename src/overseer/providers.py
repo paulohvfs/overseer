@@ -141,7 +141,7 @@ def parse_control_signal(text: str) -> Tuple[str, str]:
     return found
 
 
-STORY_LINE_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_(?:IDEA|DONE_WHEN|REPLY|LATER){SIGNAL_COLON}.*$")  # what a turn says about the stories, and to the user
+STORY_LINE_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_(?:IDEA|DONE_WHEN|REPLY|LATER|NOTE|FINDING|FIXED|LEFT){SIGNAL_COLON}.*$")  # what a turn says about the stories, and to the user
 REJECTED_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_REVIEW{SIGNAL_COLON}REJECTED(?![a-z0-9])")
 # Narrower than the others, because it releases a push: no quote, list, diff or indented code marker
 # before it, and nothing after it.

@@ -182,7 +182,7 @@ class LiveStatus:
         self._path = state_dir / LIVE_NAME
         self._lock = threading.Lock()
         self._events: Deque[Dict[str, Any]] = collections.deque(maxlen=MAX_EVENTS)
-        self._told: Dict[str, Any] = {"schema": LIVE_SCHEMA, "version": version, "phase": "idle"}
+        self._told: Dict[str, Any] = {"schema": LIVE_SCHEMA, "version": version, "phase": "idle", "comments": True}  # one without `comments` drops those of a story when it writes the list
         self._on = False
         before = read_json(self._path)
         took = before.get("checks_took") if isinstance(before, dict) else None

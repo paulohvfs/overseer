@@ -9,7 +9,11 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - A live conversation with each agent. Its page shows what it says and does as it happens, after its last turns in short, with a field for your message below. Claude and Codex read a message while they work, as soon as the command that they are in ends, answer it there, and go on. Antigravity reads it when its step ends.
 - Each message says where it is, in the conversation and under "Your messages" on the overview: it waits, an agent has it, or it has an answer. The agent answers in a few sentences what it does about it, and you can open all that it did.
 - You can edit a message, or take it back, until an agent has it. In the terminal: `/queue edit <number> <text>` and `/queue remove <number>`.
-- An alert when an agent answers a message of yours and you are not at the panel.
+- An alert when an agent answers a message or a comment of yours and you are not at the panel.
+- Comments on stories. You write one in the window of the story: an agent that works on it reads it at once, and otherwise the one that builds it reads it first. It answers what it did about it. A story is not merged while a comment of yours is unread, and one that waits for your merge goes back to an agent when you comment. In the terminal: `/stories comment <number> <text>`.
+- What a reviewer sends back is in the story, one problem after the other in plain words, each with what the author did about it: fixed, or not changed and why. The next reviewer gets those reasons.
+- An agent that finds out something that another story needs leaves a note on that story, for whoever builds it.
+- A card on the board shows how many comments its story has.
 
 ### Changed
 

@@ -9,10 +9,13 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
+from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
 from .decisions import _question_digest
 from .forge import Check, ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
+from .history import closing_of
 from .media import Gallery, has_media
+from .providers import parse_review_verdict
 from .stories import (
     BRANCH_FOLDER,
     REVIEWER_RULE,
@@ -65,6 +68,7 @@ class StoryTurns:
 
     def __init__(self, overseer: "Overseer", book: StoryBook, number: int, *, may_leave: Callable[[], bool]) -> None:
         self._overseer, self._book, self.number, self.may_leave = overseer, book, number, may_leave
+        self.comments = Comments(book, number)
         self.extra = ""  # what CI said
         self.result, self.why = "", ""  # built, asks or failed
         self._failures = 0
@@ -77,9 +81,9 @@ class StoryTurns:
     def title(self) -> str:
         return str(self._story()[1]["title"])
 
-    def goal(self) -> str:
+    def goal(self, *, review: bool = False) -> str:
         data, story = self._story()
-        return goal_of(story, epic_of(data, story), self.extra)
+        return goal_of(story, epic_of(data, story), self.extra, titles={s["id"]: s["title"] for s in data["stories"]}, review=review)
 
     def settles(self) -> List[str]:
         return settled_by(self._story()[1])
@@ -89,15 +93,30 @@ class StoryTurns:
         return rules_of(story, nonstop=bool(self._overseer._always), ideas=where_ideas_go(data, self.number))
 
     def review_rule(self) -> str:
-        return REVIEWER_RULE + where_ideas_go(self._story()[0], self.number)
+        return REVIEWER_RULE + where_ideas_go(self._story()[0], self.number) + FINDING_RULE
+
+    def to_resolve(self) -> str:
+        """The findings of the review that sent it back, and how the author answers them."""
+        return to_resolve(self._story()[1])
+
+    def left(self) -> List[str]:
+        return left_as_it_is(self._story()[1])
 
     def heard(self, answer: str, provider: str, *, review: bool) -> None:
-        """What a turn said besides its work: when a story of the user is done, and ideas for others."""
+        """What a turn said besides its work: when a story of the user is done, what a review found and what became of that,
+        notes for other stories, and ideas for new ones."""
         story = self._story()[1]
         self._book.wrote(self.number, provider, review=review)
         said = "" if review or story["done_when"] else done_when_in(answer)
         if said:
             self._book.update(self.number, done_when=said)
+        verdict = parse_review_verdict(answer) if review else ""
+        if verdict:
+            self.comments.reviewed(provider, answer, approved=verdict == "APPROVED", otherwise=closing_of(answer, "review"))
+        elif not review:
+            self.comments.resolved(provider, answer)
+        for other in self._book.leave_notes(notes_in(answer), provider, self.number):
+            self._overseer._emit(format_notice(f"{name_of(provider)} left a note on “{plain_line(other['title'])}”", kind="info", about="story", more=f"/stories {other['id']}", color=supports_color(self._overseer.out)))
         new = self._book.add_ideas(ideas_in(answer), provider, f"{name_of(provider)} noticed it {'in the review of' if review else 'while building'} “{story['title']}”", self.number)
         for idea in new:
             of = next((f" for “{s['title']}”" for s in self._book.read()["stories"] if s["id"] == idea["part_of"]), "")
@@ -324,8 +343,8 @@ class StoryLoop:
             turns = StoryTurns(o, self.book, story["id"], may_leave=self._may_leave)
             failed: Optional[Check] = None
             o._goes_into = f"refs/remotes/{self._remote}/{self._base}" if self.by_pull else ""
-            result, both = "", []
-            for fixes in range(MAX_CI_FIXES + 1):
+            result, both, fixes = "", [], 0
+            while True:
                 opened = set(map(_question_digest, o.decisions.load_items()))
                 story = self._read(story["id"])
                 if self.by_pull and (result == "conflicts" or not story["built"]):
@@ -352,13 +371,22 @@ class StoryLoop:
                         return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
                     story = self.book.update(story["id"], built=o.head_sha())
                     self.book.opened_by(story["id"], [found for found in map(_question_digest, self._open()) if found not in opened])
-                if not self.by_pull:
-                    return self._finish(story, None)
-                result, failed = self._deliver(story)
+                result, failed, turns.extra = "comments", None, ""
+                if not turns.comments.waiting():
+                    if not self.by_pull:
+                        return self._finish(story, None)
+                    result, failed = self._deliver(story, turns.comments)
+                if result == "comments":
+                    if self._asked_to_end():
+                        return "stopped"
+                    self._tell(f"You commented on “{story['title']}”, so an agent reads that first", about="story")
+                    self.book.update(story["id"], built="", stage="")
+                    continue
                 if failed is None and result != "conflicts":
                     return result
                 if fixes == MAX_CI_FIXES:
                     break
+                fixes += 1
                 if failed is None:
                     self._tell(f"The pull request has a conflict with {self._base}. It goes back to an agent", "warn", about="back")
                     continue
@@ -568,9 +596,9 @@ class StoryLoop:
         self.o.loop_failed = False
         return self.o._wait_for_next_round(REST_SECONDS, why, "network")
 
-    def _deliver(self, story: Story) -> Tuple[str, Optional[Check]]:
+    def _deliver(self, story: Story, comments: Comments) -> Tuple[str, Optional[Check]]:
         """Pushes the story, opens its pull request, waits for CI, and merges it or leaves that to the user. With
-        the check that failed, when an agent has to fix it."""
+        the check that failed, when an agent has to fix it. It ends early when the user comments on the story."""
         o, sha, branch = self.o, story["built"], story["branch"]
         if o._is_settled(sha, f"refs/remotes/{self._remote}/{self._base}"):
             self._tell(f"“{story['title']}” needed no change")
@@ -595,9 +623,9 @@ class StoryLoop:
         if not story["pr"]:
             self._tell(f"Pull request {pull.number} is open: {pull.url}", "ok", about="push")
         story = self.book.update(story["id"], pr={"number": pull.number, "url": pull.url}, stage="ci")
-        verdict, seen, check = self._watch_ci(pull, sha)
-        if verdict in ("stopped", "failed", "conflicts"):
-            return "conflicts" if verdict == "conflicts" else "stopped", check
+        verdict, seen, check = self._watch_ci(pull, sha, comments)
+        if verdict in ("stopped", "failed", "conflicts", "comments"):
+            return "stopped" if verdict == "failed" else verdict, check
         if verdict == "aside":
             return ("aside" if self._set_aside(story, str(seen), []) else "stopped"), None
         if isinstance(seen, Pull) and seen.state == "MERGED":
@@ -606,6 +634,8 @@ class StoryLoop:
             self.book.update(story["id"], status="dropped", ended=time.time(), stage="")
             self._tell(f"“{story['title']}” is out of the list, because its pull request was closed")
             return ("done" if self._home() else "stopped"), None
+        if comments.waiting():
+            return "comments", None
         why = ""
         if self._merges:
             self.book.update(story["id"], stage="merge")
@@ -642,8 +672,9 @@ class StoryLoop:
         folder = ":(glob).github/workflows/*"
         return self._fetch() and self.o._git("grep", "-qwE", "pull_request(_target)?", there, "--", f"{folder}.yml", f"{folder}.yaml")[0] == 0
 
-    def _watch_ci(self, pull: Pull, sha: str) -> Tuple[str, Any, Optional[Check]]:
-        """Waits until CI has judged that commit: passed, failed with the check, aside with the reason, or stopped."""
+    def _watch_ci(self, pull: Pull, sha: str, comments: Comments) -> Tuple[str, Any, Optional[Check]]:
+        """Waits until CI has judged that commit: passed, failed with the check, aside with the reason, or stopped. A comment
+        of the user ends it, because the commit may not be the last one then."""
         assert self._github is not None
         o, github, began = self.o, self._github, time.monotonic()
         has_ci = self._has_ci()
@@ -651,6 +682,9 @@ class StoryLoop:
         state: Dict[str, Any] = {"seen": None, "at": None, "errors": 0, "done": ""}
 
         def judged() -> bool:
+            if comments.waiting():
+                state["done"] = "comments"
+                return True
             if state["at"] is not None and time.monotonic() - state["at"] < CI_LOOK_SECONDS:
                 return False
             state["at"] = time.monotonic()
@@ -687,8 +721,8 @@ class StoryLoop:
             return "aside", done[1:], None
         if done == "gone":
             return "passed", seen, None
-        if done == "conflicts":
-            return "conflicts", seen, None
+        if done in ("conflicts", "comments"):
+            return done, seen, None
         if done == "none":
             if has_ci and self._merges:
                 return "aside", f"CI did not start on pull request {pull.number}, and nothing is merged without it", None
