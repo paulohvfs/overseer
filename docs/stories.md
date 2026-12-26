@@ -82,7 +82,9 @@ You choose the epic that it belongs to, or none. In an epic that is still to com
 
 If you do not say when it is done, the agent that builds it decides that first, and the review holds it to that.
 
-While they work, the agents also notice things that do not belong to the story. They leave them as ideas at the end of the page, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. You can also open one and edit it first.
+While they work, the agents also notice things that do not belong to the story. They leave them as ideas in Backlog, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. You can also open one and edit it first.
+
+Some ideas are a detail of a story that is still to come, such as a test for it. The agent says which one, and "Add to #9" makes the idea a task of that story: whoever builds the story does it too, and the review looks for it. "Own story" puts it into the list instead, and in its window you can choose any other story. A story that was begun meanwhile takes no more tasks, so the idea becomes a story of its own. A task can be taken out again until then.
 
 ## How they are delivered
 
@@ -139,7 +141,7 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories epic add <title>` | Adds one of yours. What comes after a `\|` is its description |
 | `/stories epic up <number>` / `down` / `remove` | Has it built earlier or later, or takes it out |
 | `/stories move <number> <epic>` | Puts a story into another epic, or into none with `0` |
-| `/stories ideas` / `/stories take <number>` | Shows what the agents noticed, and makes a story of it |
+| `/stories ideas` / `/stories take <number> [story]` | Shows what the agents noticed, and adds it to the story it belongs to, or to the one you say. With `0` it is a story of its own |
 | `/stories merged <number>` | Says that you merged a branch that Overseer cannot look at |
 | `/stories deliver <main\|pr>` / `/stories merge <you\|overseer>` | Changes how they are delivered, and who merges |
 

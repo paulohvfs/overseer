@@ -108,7 +108,7 @@ class TestThePlanOfAnAgent(unittest.TestCase):
 
     def test_what_a_turn_says_about_stories(self) -> None:
         text = "Done.\n- `OVERSEER_IDEA: Let the gulls sleep`\nOVERSEER_IDEA: <one sentence>\n**x** OVERSEER_IDEA: in the middle\nOVERSEER_DONE_WHEN: It is done when they sleep\nOVERSEER_NEXT: DONE"
-        self.assertEqual((ideas_in(text), done_when_in(text)), ([("Let the gulls sleep", "")], "they sleep"))
+        self.assertEqual((ideas_in(text), done_when_in(text)), ([("Let the gulls sleep", "", 0)], "they sleep"))
 
     def test_nothing_of_an_idea_is_lost(self) -> None:
         long = "Measure the pier, the ferry and the boats in `smoke_bay.py` too, because by the numbers of the layout two big boats with their lamps end five pixels from the edge of the bay, and `bay.py`"
@@ -121,7 +121,7 @@ class TestThePlanOfAnAgent(unittest.TestCase):
             ("g" * 300, ("g" * 139 + "…", "g" * 300)),
         ):
             with self.subTest(said=said[:40]):
-                self.assertEqual(ideas_in(f"Done.\nOVERSEER_IDEA: {said}\nOVERSEER_NEXT: DONE"), [wanted])
+                self.assertEqual(ideas_in(f"Done.\nOVERSEER_IDEA: {said}\nOVERSEER_NEXT: DONE"), [(*wanted, 0)])
                 self.assertLessEqual(len(wanted[0]), stories.MAX_TITLE)
 
     def test_a_long_text_in_a_plan_stays_whole(self) -> None:
@@ -293,14 +293,56 @@ class TestTheBook(BookCase):
 
     def test_ideas(self) -> None:
         self.plan(planned("A"))
-        self.assertEqual([s["title"] for s in self.book.add_ideas([("Paint it", "It is grey."), ("paint  it!", ""), ("A", ""), ("", "")], "claude", "while building")], ["Paint it"])
+        self.assertEqual([s["title"] for s in self.book.add_ideas([("Paint it", "It is grey.", 0), ("paint  it!", "", 0), ("A", "", 0), ("", "", 0)], "claude", "while building")], ["Paint it"])
         with mock.patch.object(stories, "MAX_IDEAS", 1):
-            self.assertEqual(self.book.add_ideas([("More", "")], "claude", ""), [])
+            self.assertEqual(self.book.add_ideas([("More", "", 0)], "claude", ""), [])
         idea = self.seen()["ideas"][0]
         self.assertEqual((idea["by"], idea["about"], idea["why"]), ("claude", "It is grey.", "while building"))
         self.assertEqual(self.book.take(idea["id"])["about"], "It is grey.")
         self.assertEqual((self.titles(), self.seen()["ideas"]), (["A", "Paint it"], []))
         self.assertRaisesRegex(StoryRefused, "is in the list already", self.book.take, idea["id"])
+
+    def test_an_idea_says_which_story_it_belongs_to(self) -> None:
+        for said, wanted in (
+            ("#12 Ring it twice | At noon.", ("Ring it twice", "At noon.", 12)), ("#12: Ring it twice", ("Ring it twice", "", 12)),
+            ("#12", ("#12", "", 0)), ("#fff is too bright", ("#fff is too bright", "", 0)), ("Ring #12 twice", ("Ring #12 twice", "", 0)),
+        ):
+            with self.subTest(said=said):
+                self.assertEqual(ideas_in(f"OVERSEER_IDEA: {said}"), [wanted])
+
+    def test_an_idea_becomes_a_task_of_a_story_that_nobody_has_begun(self) -> None:
+        a, b, c = self.plan(planned("A", "B", "C"))
+        self.book.update(b["id"], status="doing")
+        self.book.update(a["id"], built="abc")
+        test, late, lost = self.book.add_ideas([("Test A", "It has none.\nLook at `a.py`.", a["id"]), ("Test B", "", b["id"]), ("Test Z", "", 99)], "claude", "x")
+        self.assertEqual([i["part_of"] for i in (test, late, lost)], [a["id"], 0, 0])  # B is being built, and there is no Z
+        self.assertEqual([i["part_of"] for i in self.seen()["ideas"]], [{"id": a["id"], "title": "A"}, None, None])
+        self.assertEqual(self.book.take(test["id"])["id"], a["id"])
+        row = next(s for s in self.seen()["stories"] if s["title"] == "A")
+        self.assertEqual(row["tasks"], [{"title": "Test A", "about": "It has none.\nLook at `a.py`.", "by": "claude"}])
+        self.assertEqual((self.titles(), [i["title"] for i in self.seen()["ideas"]]), (["A", "C"], ["Test B", "Test Z"]))
+        story = next(s for s in self.book.read()["stories"] if s["id"] == a["id"])
+        self.assertEqual(story["built"], "")  # it has to be built again, with the task
+        self.assertIn("part of the story like the rest:\n\n- **Test A**: It has none.\n  Look at `a.py`.\n\nIt is done when", goal_of(story, None))
+        self.assertEqual(self.book.add_ideas([("Test A", "", 0)], "codex", "y"), [])  # nobody proposes it again
+        self.assertIn("A (part of the epic", plan_request(self.book.read(), guide=""))
+        self.assertIn("with the task Test A", plan_request(self.book.read(), guide=""))
+
+    def test_the_user_says_where_an_idea_goes(self) -> None:
+        a, b = self.plan(planned("A", "B"))
+        one, two, three, four = self.book.add_ideas([(name, "", a["id"]) for name in ("One", "Two", "Three", "Four")], "claude", "x")
+        self.assertEqual(self.book.take(one["id"], b["id"])["id"], b["id"])
+        self.assertEqual(self.book.take(two["id"], 0)["id"], two["id"])
+        self.assertRaisesRegex(StoryRefused, "no story 99", self.book.take, three["id"], 99)
+        self.book.update(a["id"], status="doing")
+        self.assertEqual(self.book.take(three["id"])["id"], three["id"])  # it was begun meanwhile, so it is one of its own
+        self.assertEqual(self.book.take(four["id"], a["id"])["id"], four["id"])
+        self.assertEqual(self.titles(), ["B", "Two", "Three", "Four"])
+        idea = self.book.take_out(b["id"], "One")
+        self.assertEqual((idea["status"], idea["title"], idea["by"], idea["why"]), ("idea", "One", "claude", "It was a task of “B”"))
+        self.assertRaisesRegex(StoryRefused, "no such task", self.book.take_out, b["id"], "One")
+        with mock.patch.object(stories, "MAX_TASKS", 0):
+            self.assertRaisesRegex(StoryRefused, "has 0 tasks already", self.book.take, idea["id"], b["id"])
 
     def test_what_cannot_be_done(self) -> None:
         [story] = self.plan(planned("A"))

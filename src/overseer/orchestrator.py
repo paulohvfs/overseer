@@ -73,7 +73,7 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
-from .stories import REVIEWER_RULE, StoryBook, pass_on, view as view_stories
+from .stories import StoryBook, pass_on, view as view_stories
 from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
@@ -3479,7 +3479,7 @@ class Overseer:
                                 rev_out = self.ask(
                                     build_review_request(
                                         task=step_goal.replace(goal, self._story.goal()) if self._story else step_goal,
-                                        extra_rule=REVIEWER_RULE if self._story else "",
+                                        extra_rule=self._story.review_rule() if self._story else "",
                                         target=self._review_target(judged_sha),
                                         task_done=outcome.control_signal != "CONTINUE",
                                         plan_file=reviewed_plan,

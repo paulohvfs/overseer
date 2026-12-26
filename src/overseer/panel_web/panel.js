@@ -617,7 +617,7 @@ const some = (list, key, n) => (opened.has(key) ? list : list.slice(0, n));
 function more(list, key, n) {
   if (list.length <= n) return '';
   const flip = () => { if (opened.has(key)) opened.delete(key); else opened.add(key); draw(); };
-  return h('button', { class: 'btn bare more-of', 'aria-expanded': String(opened.has(key)), 'data-k': `more-${key}`, onclick: flip }, opened.has(key) ? 'Show less' : `Show all ${list.length}`);
+  return h('button', { class: 'btn bare more-of', 'aria-expanded': String(opened.has(key)), 'data-k': `more-${key}`, onclick: flip }, opened.has(key) ? 'Show less' : `Show ${list.length - n} more`);
 }
 // `sonnet/medium` and `effort=high` are how Overseer notes the model and the effort of a turn
 const effortOf = (detail) => { const [, model, effort] = /^(?:(.*)\/|effort=)(\w+)$/.exec(detail) || []; return effort in EFFORTS ? `${model ? `${model}, ` : ''}${EFFORTS[effort].toLowerCase()} effort` : detail; };
@@ -818,9 +818,9 @@ function kinds(o) {
 }
 // A list says how much more there is and opens on a press. It stays open while the page draws it again.
 function fold(key, says, build) {
-  return h('details', { class: 'fold', open: opened.has(key), ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); } }, h('summary', { 'data-k': `fold-${key}` }, says), build());
+  return h('details', { class: 'fold', open: opened.has(key), ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); } }, h('summary', { 'data-k': `fold-${key}` }, h('span', { class: 'to-open' }, says), h('span', { class: 'to-shut' }, 'Show less')), build());
 }
-const upTo = (key, items, most, build, more = (n) => `${n} more`) => (items.length <= most + 1 ? build(items) : [most ? build(items.slice(0, most)) : '', fold(key, more(items.length - most), () => build(items.slice(most)))]);
+const upTo = (key, items, most, build, more = (n) => `Show ${n} more`) => (items.length <= most + 1 ? build(items) : [most ? build(items.slice(0, most)) : '', fold(key, more(items.length - most), () => build(items.slice(most)))]);
 // The columns, and what it means to be in each
 const LANES = [['backlog', 'Backlog', 'For later'], ['planned', 'Planned', 'Waits for another story'], ['todo', 'To do', 'Can start now'], ['working', 'Working', 'Being built'], ['hold', 'On hold', 'Needs you'], ['done', 'Done', '']];
 const laneOf = (key) => LANES.find(([name]) => name === key);
@@ -882,20 +882,50 @@ function followSwipe() {
 const epicCard = (o, e) => h('li', { class: 'item opens', onclick: (event) => { if (!event.target.closest('a, button')) location.hash = link(o.id, STORIES, EPIC, String(e.id)); } },
   h('p', { class: 'of-epic', vars: hueOf(e) }, h('i'), 'Epic'), h('a', { class: 'name', href: link(o.id, STORIES, EPIC, String(e.id)), 'data-k': `epic-card-${e.id}` }, e.title), e.goal ? h('p', {}, inline(e.goal)) : '',
   h('p', { class: 'foot' }, isPlanning(o) && o.stories.divided === e.id ? chip('next', `${nameOf(o.live.provider)} is dividing it`) : e.id === o.stories.divided ? chip('next', 'Up next') : 'Not divided yet', e.total ? ` · ${plural(e.total, 'story', 'stories')} so far` : ''));
-const ideaCard = (o, s) => opens(o, s, h('li', { class: 'item' }, h('p', { class: 'small soft' }, `Idea${s.by ? ` from ${nameOf(s.by)}` : ''}`), nameOfStory(o, s), h('p', {}, sentence(s.why)),
-  h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add: ${s.title}`, onclick: () => change(o, 'take', { id: s.id }, 'Added to the end of the list') }, icon('i-plus'), 'Add'), h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss'))));
+// Where an idea can go: into a story that nobody has begun, as a task of it, or into the list. The agent says which.
+const OWN = 'A story of its own';
+const take = (o, s, into) => change(o, 'take', { id: s.id, into }, (made) => (made.id !== s.id ? `It is a task of “${titleOf(o, made.id)}” now` : into ? `“${titleOf(o, into)}” has begun already, so this is a story of its own` : 'Added to the end of the list'));
+const titleOf = (o, id) => [...o.stories.stories, ...o.stories.past].find((s) => s.id === id)?.title || `#${id}`;
+const ideaCard = (o, s) => opens(o, s, h('li', { class: 'item' }, h('p', { class: 'small soft' }, `Idea${s.by ? ` from ${nameOf(s.by)}` : ''}`), nameOfStory(o, s), h('p', {}, sentence(s.why)), s.part_of ? h('p', { class: 'who' }, `It belongs to #${s.part_of.id} “${s.part_of.title}”.`) : '',
+  h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add${s.part_of ? ` to ${s.part_of.title}` : ''}: ${s.title}`, onclick: () => take(o, s, s.part_of?.id || 0) }, icon('i-plus'), s.part_of ? `Add to #${s.part_of.id}` : 'Add'), s.part_of ? h('button', { class: 'btn', 'data-k': `own-${s.id}`, 'aria-label': `${OWN}: ${s.title}`, onclick: () => take(o, s, 0) }, 'Own story') : '', h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss'))));
 const NOTHING = { backlog: 'No epics or ideas are left.', planned: 'No story waits for another one.', todo: 'Nothing is left to begin with.', working: 'Nobody builds anything now.', hold: 'Nothing waits for you.', done: 'Nothing yet.' };
 function board(o, rows, only, folded) {
   const t = o.stories;
   return LANES.map(([key, title, about]) => {
-    const cards = key === 'backlog' ? [...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e)), ...(only ? [] : t.ideas).map((s) => ideaCard(o, s))] : inTurn(rows, key).map((s) => opens(o, s, storyCard(o, s, true)));
+    const cards = key === 'backlog' ? [...(only ? [] : t.ideas).map((s) => ideaCard(o, s)), ...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e))] : inTurn(rows, key).map((s) => opens(o, s, storyCard(o, s, true)));
     const n = String(cards.length);
     if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, 'open') }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
-    const late = !wide.matches && key === 'done';
-    const list = (items) => h('ul', {}, items);
-    return h('section', { class: `lane is-${key}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
-      h('div', { class: 'in', 'data-scroll': `lane-${key}` }, cards.length ? upTo(`${o.id}/lane/${key}`, cards, late ? 8 : cards.length, list) : h('p', { class: 'none' }, only ? 'Nothing of this epic.' : NOTHING[key])));
+    const all = `${o.id}/lane/${key}`;
+    const flip = () => { if (opened.has(all)) opened.delete(all); else opened.add(all); draw(); if (!opened.has(all) && parts.list.getBoundingClientRect().top < 0) parts.list.scrollIntoView({ block: 'start' }); };
+    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
+      h('div', { class: 'in', 'data-scroll': `lane-${key}` }, cards.length ? h('ul', {}, cards) : h('p', { class: 'none' }, only ? 'Nothing of this epic.' : NOTHING[key])),
+      h('button', { class: 'btn bare more-of', hidden: true, 'data-all': all, 'data-k': `more-${key}`, 'data-of': title, onclick: flip }));
   });
+}
+// A column shows the cards that fit on the screen, whole, and says how many more there are
+function fitLanes() {
+  const screen = document.documentElement.clientHeight;
+  // What is above the columns. If that is much, the user scrolls to them, and then only the tabs of the phone are there.
+  const above = parts.list.getBoundingClientRect().top + scrollY;
+  parts.list.style.setProperty('--above', `${Math.round(above < screen / 2 ? above : 90)}px`);
+  for (const button of parts.list.querySelectorAll('.lane > .more-of')) {
+    const lane = button.parentElement;
+    const cards = [...lane.querySelectorAll('ul > .item')];
+    const whole = opened.has(button.dataset.all);
+    const says = (words) => { button.textContent = words; button.setAttribute('aria-label', `${button.dataset.of}: ${words}`); button.setAttribute('aria-expanded', String(whole)); };
+    lane.classList.toggle('whole', whole); // stays as long as it is while it is measured, or the page would lose its place
+    for (const card of cards) card.hidden = false;
+    button.hidden = !whole;
+    if (whole) { says('Show less'); continue; }
+    const box = lane.querySelector('.in');
+    if (box.scrollHeight <= box.clientHeight + 1) continue;
+    button.hidden = false;
+    says('Show more'); // its height is part of what the cards have to leave free
+    const end = box.getBoundingClientRect().bottom;
+    const fit = Math.max(1, cards.filter((card) => card.getBoundingClientRect().bottom <= end).length);
+    for (const card of cards.slice(fit)) card.hidden = true;
+    says(`Show ${cards.length - fit} more`);
+  }
 }
 // What the columns are drawn from, besides the stories
 const around = (o) => [wide.matches, o.stories.epics, o.stories.divided, o.stories.epic, o.stories.proposed.length > 0, o.running && [o.live.phase, o.live.provider, o.live.role, o.live.story, o.live.until, o.live.cause], o.gates, o.stories.deliver, o.decisions.map((d) => [d.id, d.answer])];
@@ -933,6 +963,7 @@ function drawStories(o) {
   if (first && !counts[laneAt]) laneAt = ['hold', 'working', 'todo', 'planned', 'done', 'backlog'].find((key) => counts[key]);
   paint(parts.lanes, [counts, laneAt], () => LANES.map(([key, title]) => h('button', { class: `is-${key}${counts[key] ? '' : ' none'}`, 'aria-current': String(key === laneAt), 'data-k': `lane-${key}`, onclick: () => toLane(key) }, h('span', {}, icon(`i-${key}`), h('b', { class: 'num' }, String(counts[key]))), title)));
   paint(parts.list, [rows, t.ideas, only, folded, around(o)], () => board(o, rows, only, folded));
+  fitLanes();
   if (first && !wide.matches) toLane(laneAt, 'instant');
 }
 // --- The epics: what the guide and the user want, built one at a time in their order
@@ -1077,7 +1108,7 @@ const doneWhen = (s) => s.done_when.split('\n').filter(Boolean);
 // What stands at the foot of a card: its number, its pull request, and who works or worked on it
 function footOf(o, s, agents, ...more) {
   const pull = /^https?:/.test(s.pr?.url || '') && s.pr.number ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer', title: `Pull request ${s.pr.number}` }, icon('i-branch'), `PR ${s.pr.number}`) : '';
-  return h('div', { class: 'foot' }, h('span', { class: 'num' }, `#${s.id}`), pull, more, s.by === 'user' ? h('span', {}, 'Yours') : '', agents.length ? h('span', { class: 'by' }, agents.map(([agent, says]) => h('span', { title: says }, face(agent, { tiny: true })))) : '');
+  return h('div', { class: 'foot' }, h('span', { class: 'num' }, `#${s.id}`), pull, more, s.by === 'user' ? h('span', {}, 'Yours') : '', s.tasks?.length ? h('span', { title: s.tasks.map((task) => task.title).join('\n') }, plural(s.tasks.length, 'task')) : '', agents.length ? h('span', { class: 'by' }, agents.map(([agent, says]) => h('span', { title: says }, face(agent, { tiny: true })))) : '');
 }
 const builders = (s) => [...s.built_by.map((a) => [a, `Built by ${nameOf(a)}`]), ...s.reviewed_by.filter((a) => !s.built_by.includes(a)).map((a) => [a, `Reviewed by ${nameOf(a)}`])];
 // Where a story that has begun is, and that in words
@@ -1151,13 +1182,18 @@ function readStory(o, s) {
   const facts = [['State', h('span', { class: `in-lane is-${lane[0]}` }, icon(`i-${lane[0]}`), h('span', {}, h('b', {}, lane[1]), h('span', { class: 'soft small' }, says)))], status !== 'idea' && o.stories.epics.length && ['Epic', epic ? tagOf(o, epic) : 'None'], after.length && ['After', listed(after.map((title) => `“${title}”`))], s.built_by?.length && ['Built by', names(s.built_by)], s.reviewed_by?.length && ['Reviewed by', names(s.reviewed_by)], s.pr?.number && ['Pull request', pullOf(s, `#${s.pr.number}`)], s.sha && ['Commit', h('code', {}, s.sha.slice(0, 7))], by && ['Written by', s.by === 'user' ? 'You' : nameOf(s.by)]].filter(Boolean);
   const known = (some) => (some.length ? h('dl', {}, some.map(([name, what]) => h('div', {}, h('dt', {}, name), h('dd', {}, what)))) : '');
   const mayChange = ['proposed', 'waiting', 'todo', 'idea'].includes(status);
+  const task = (one) => h('li', { class: status === 'done' ? 'yes' : '' }, status === 'done' ? icon('i-ok') : h('i'), h('div', {}, h('b', {}, inline(one.title)), one.about ? h('div', { class: 'prose' }, prose(one.about)) : '', h('p', { class: 'soft small' }, one.by ? `Noticed by ${nameOf(one.by)}` : '', mayChange ? h('button', { class: 'btn bare', 'aria-label': `Take out: ${one.title}`, onclick: async () => { if (await change(o, 'take out', { id: s.id, title: one.title }, 'It is an idea again, in Backlog')) sheet.close(); } }, 'Take out') : '')));
+  const goes = h('select', {}, h('option', { value: '0' }, OWN), o.stories.stories.filter((other) => ['todo', 'waiting'].includes(other.status)).map((other) => h('option', { value: String(other.id) }, `#${other.id} ${other.title}`)));
+  goes.value = String(status === 'idea' && s.part_of ? s.part_of.id : 0);
   openSheet([h('span', { class: 'soft num' }, `#${s.id} `), inline(s.title)], h('div', { class: 'read' }, known(facts.slice(0, 2)), h('div', { class: 'says' },
     status === 'idea' && s.why ? h('p', {}, sentence(s.why)) : '',
     d ? h('div', { class: 'note asks' }, h('h3', {}, icon('i-hold'), h('span', {}, inline(d.title))), question(o, d, true)) : '',
     proposed && s.asks ? h('div', { class: 'note' }, h('p', {}, s.asks), s.options.length ? h('ul', {}, s.options.map((option) => h('li', option.id === s.recommended ? { class: 'best', title: 'Recommended' } : {}, option.text))) : '') : '',
     s.about ? h('div', { class: 'prose' }, prose(s.about)) : h('p', { class: 'soft' }, 'It has no description.'),
-    h('h3', {}, 'Done when'), doneWhen(s).length ? checks(doneWhen(s).map((line) => [line, status === 'done'])) : h('p', { class: 'soft' }, 'The agent that builds it decides that first.'),
+    s.tasks?.length ? [h('h3', {}, 'Tasks'), h('ul', { class: 'checks tasks' }, s.tasks.map(task))] : '',
+    status === 'idea' && !doneWhen(s).length ? '' : [h('h3', {}, 'Done when'), doneWhen(s).length ? checks(doneWhen(s).map((line) => [line, status === 'done'])) : h('p', { class: 'soft' }, 'The agent that builds it decides that first.')],
     s.answers?.length ? [h('h3', {}, 'What you said'), h('ul', { class: 'answers' }, s.answers.map((a) => h('li', {}, a.asked === s.title ? '' : h('p', { class: 'soft small' }, inline(a.asked)), h('div', { class: 'prose' }, prose(a.answer)))))] : '',
+    status === 'idea' ? h('form', { class: 'say plain into', onsubmit: async (event) => { event.preventDefault(); if (await take(o, s, Number(goes.value))) sheet.close(); } }, h('label', { class: 'small soft' }, 'Where it goes', goes), h('button', { class: 'btn main of-overseer' }, icon('i-plus'), 'Add')) : '',
     mayChange ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => writeStory(o, s) }, icon('i-edit'), 'Edit'), h('button', { class: 'btn stop', onclick: async () => { if (await change(o, 'remove', { id: s.id }, 'Removed')) sheet.close(); } }, 'Remove')) : ''), known(facts.slice(2))));
 }
 function writeStory(o, s, into) {

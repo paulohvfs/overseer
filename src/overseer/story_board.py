@@ -33,7 +33,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("remove <number>", "take a story or an idea out"),
     ("merged <number>", "say that you merged a branch that Overseer cannot look at"),
     ("ideas", "show what the agents noticed on the way"),
-    ("take <number>", "make a story of an idea"),
+    ("take <number> [story]", "add an idea to the story it belongs to, or to the one you say. With 0 it is a story of its own"),
     ("epics", "show the epics in their order, and how far each one is"),
     ("epic <number>", "read one, with its stories"),
     ("epic add <title>", "add one of yours. An agent divides it into stories when its turn comes"),
@@ -267,6 +267,10 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
         rows += ["", *fold(f"  {style('! ' + plain_line(asks['title']), FG_YELLOW, enabled=color)}", cols - 1, hang=2), *(fold(f"    {plain_line(asks['context'])}", cols - 1) if asks["context"] else []), *option_rows(asks, "    ", cols=cols, color=color)]
     if story["about"]:
         rows += ["", *(row for line in story["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))]
+    if story.get("tasks"):
+        rows += ["", f"  {style('Tasks', BOLD, enabled=color)}"]
+        for task in story["tasks"]:
+            rows += [*fold(f"  {style('✓' if status == 'done' else '○', FG_GREEN if status == 'done' else FG_GRAY, enabled=color)} {plain_line(task['title'])}", cols - 1, hang=4), *(row for line in filter(str.strip, task["about"].splitlines()) for row in fold(f"    {soft(plain_line(line))}", cols - 1))]
     rows += _checks([(line, status == "done") for line in story["done_when"].splitlines()], cols=cols, color=color)
     if story.get("said"):
         rows += ["", f"  {style('What you said', BOLD, enabled=color)}", *(row for line in story["said"].splitlines() for row in fold(f"  {plain_line(line)}", cols - 1))]
@@ -295,7 +299,10 @@ def idea_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -
         rows += fold(f"  {style('+', FG_CYAN, enabled=color)} {style(plain_line(idea['title']), BOLD, FG_WHITE, enabled=color)}", cols - 1, hang=2)
         for line in filter(str.strip, (*idea["about"].splitlines(), idea["why"])):
             rows += fold(f"    {style(plain_line(line), FG_GRAY, enabled=color)}", cols - 1)
-        rows += fold(f"    {style('{0} take {1}, or {0} remove {1}'.format(command, idea['id']), DIM, FG_GRAY, enabled=color)}", cols - 1)
+        if idea["part_of"]:
+            rows += fold(f"    {style('It belongs to {}, “{}”'.format(idea['part_of']['id'], plain_line(idea['part_of']['title'])), FG_WHITE, enabled=color)}", cols - 1)
+        alone = "{0} take {1} 0 for a story of its own, ".format(command, idea["id"]) if idea["part_of"] else ""
+        rows += fold(f"    {style('{0} take {1}, {2}or {0} remove {1}'.format(command, idea['id'], alone), DIM, FG_GRAY, enabled=color)}", cols - 1)
     return rows
 
 
@@ -362,7 +369,13 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
             where = f"in “{epic['title']}”" if epic else "in no epic"
             return well(f"“{story['title']}” is {where} now")
         if word == "take":
-            return well(f"“{book.take(number)['title']}” is at the end of the list")
+            if said.strip() and not said.strip().isdigit():
+                return False, format_notice(f"Usage: {form}", kind="warn", color=color)
+            wanted = int(said) if said.strip() else next((s["part_of"] for s in book.read()["stories"] if s["id"] == number), 0)
+            story = book.take(number, int(said) if said.strip() else None)
+            if story["id"] != number:
+                return well(f"It is a task of “{story['title']}” now", f"{command} {story['id']} shows it")
+            return well(f"“{story['title']}” is at the end of the list", f"Story {wanted} has begun already, so this is one of its own" if wanted else "")
         if word == "reply":
             story = book.reply(number, said)
             if story["questions"]:

@@ -15,6 +15,7 @@ from .guide import find_guide
 from .media import Gallery, has_media
 from .stories import (
     BRANCH_FOLDER,
+    REVIEWER_RULE,
     PlanProblem,
     Story,
     StoryBook,
@@ -34,7 +35,9 @@ from .stories import (
     settled_by,
     slug,
     to_divide,
+    tasks_of,
     when_done,
+    where_ideas_go,
 )
 from .ui import format_notice, format_rule, plain_line, supports_color
 from .words import listed, name_of, plural, span
@@ -73,7 +76,11 @@ class StoryTurns:
         return settled_by(self._story()[1])
 
     def rules(self) -> List[str]:
-        return rules_of(self._story()[1], nonstop=bool(self._overseer._always))
+        data, story = self._story()
+        return rules_of(story, nonstop=bool(self._overseer._always), ideas=where_ideas_go(data, self.number))
+
+    def review_rule(self) -> str:
+        return REVIEWER_RULE + where_ideas_go(self._story()[0], self.number)
 
     def heard(self, answer: str, provider: str, *, review: bool) -> None:
         """What a turn said besides its work: when a story of the user is done, and ideas for others."""
@@ -84,7 +91,8 @@ class StoryTurns:
             self._book.update(self.number, done_when=said)
         new = self._book.add_ideas(ideas_in(answer), provider, f"{name_of(provider)} noticed it {'in the review of' if review else 'while building'} “{story['title']}”")
         for idea in new:
-            self._overseer._emit(format_notice(f"An idea from {name_of(provider)}: {idea['title']}", kind="info", about="idea", more="/stories ideas", color=supports_color(self._overseer.out)))
+            of = next((f" for “{s['title']}”" for s in self._book.read()["stories"] if s["id"] == idea["part_of"]), "")
+            self._overseer._emit(format_notice(f"An idea from {name_of(provider)}{of}: {idea['title']}", kind="info", about="idea", more="/stories ideas", color=supports_color(self._overseer.out)))
 
     def ends(self, outcomes: List["TurnOutcome"]) -> bool:
         """After a round: whether the loop is through with this story. Without quota it is not, and waits."""
@@ -601,7 +609,7 @@ class StoryLoop:
         who = [f"Built by {listed([name_of(n) for n in story['built_by']])}" if story["built_by"] else "", f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story["reviewed_by"] else ""]
         checks = self.o.config.verify_command.strip() if self.o.config.run_verify else ""
         lines = [
-            "\n\n".join(filter(None, (story["about"], when_done(story, "Done when")))) or story["title"],
+            "\n\n".join(filter(None, (story["about"], tasks_of(story, "Added later:"), when_done(story, "Done when")))) or story["title"],
             "",
             f"- {', '.join(filter(None, who))}" if any(who) else "",
             f"- `{checks}` passed before this was opened" if checks else "",

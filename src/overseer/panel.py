@@ -895,16 +895,16 @@ class Project:
             tell.start_loop(self.root, goal.strip(), steps, always)
         self._owner = (-1e9, None, False)
 
-    def change_stories(self, action: str, number: Any, told: Callable[[str], str], epic: Any = None, after: Any = None) -> Dict[str, Any]:
+    def change_stories(self, action: str, number: Any, told: Callable[[str], str], epic: Any = None, after: Any = None, into: Any = None) -> Dict[str, Any]:
         """What the user does with the stories and the epics. A run that waits for it sees it by itself."""
         book, n = StoryBook(self.root), number if type(number) is int else 0
-        if any(value is not None and type(value) is not int for value in (epic, after)):
-            raise Refused("`epic` and `after` are numbers of epics")
+        if any(value is not None and type(value) is not int for value in (epic, after, into)):
+            raise Refused("`epic`, `after` and `into` are numbers")
         if max(len(told(name)) for name in ("text", "title", "goal", "about", "done_when")) > MAX_PROMPT_CHARS:
             raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
         does: Dict[str, Callable[[], Any]] = {
             "add": lambda: book.add(told("text"), told("done_when"), told("about"), epic), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when"), epic=epic), "remove": lambda: book.remove(n),
-            "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
+            "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
             "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False),
         }
@@ -1111,7 +1111,7 @@ class Panel:
         if path == "/api/start":
             return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
         if path == "/api/stories":
-            return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"))
+            return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"), body.get("into"))
         if path == "/api/pages":
             return project.change_pages(told("action"), told("path"))
         if path == "/api/guide":

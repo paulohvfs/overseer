@@ -297,6 +297,9 @@ class TestStoryRun(StoryCase):
         prompt = self.h.prompts[1][2]
         self.assertIn("Only in the morning", prompt)
         self.assertIn("OVERSEER_DONE_WHEN", prompt)
+        waiting = [f"#{s['id']} “{s['title']}”" for s in self.book.read()["stories"] if s["status"] == "todo"]
+        for asked in (prompt, self.h.review_prompts()[0]):  # so that a detail of one of them becomes a task of it
+            self.assertIn(f"The stories that nobody has begun: {', '.join(waiting)}.", asked)
         self.assertIn("It is done when they eat at eight", self.h.review_prompts()[0])
         story = next(s for s in self.book.read()["stories"] if s["title"] == "Feed the gulls")
         self.assertEqual((story["status"], story["done_when"]), ("done", "they eat at eight"))
