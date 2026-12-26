@@ -37,6 +37,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("epics", "show the epics in their order, and how far each one is"),
     ("epic <number>", "read one, with its stories"),
     ("epic add <title>", "add one of yours. An agent divides it into stories when its turn comes"),
+    ("epic write <number>", "have an agent write out all that it brings, or every one that is only a summary with `all`"),
     ("epic up <number>", "have it built earlier, or later with `epic down`"),
     ("epic remove <number>", "take one out, with the stories in it"),
     ("move <number> <epic>", "put a story into another epic, or into none with 0"),
@@ -161,10 +162,16 @@ def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -
     for epic in epics:
         sign = {"done": style("✓", FG_GREEN, enabled=color), "now": style("◈", FG_CYAN, enabled=color), "open": style("!", BOLD, FG_YELLOW, enabled=color), "later": soft("○")}[epic["state"]]
         title = style(plain_line(epic["title"]), *((BOLD,) if epic["state"] == "now" else ()), FG_WHITE, enabled=color)
-        tail = ", ".join(filter(None, ("next" if epic is first else "", far(epic), "yours" if epic["by"] == USER and epic["state"] == "later" else "")))
+        tail = ", ".join(filter(None, ("next" if epic is first else "", far(epic), "yours" if epic["by"] == USER and epic["state"] == "later" else "", _writing(epic))))
         rows += _line(f"{sign} {soft(str(epic['number']).rjust(digits))}", title, soft(tail) if tail else "", wide, digits + 6, cols)
     says = f"{command} epic <number> reads one, {command} epic add <title> adds one of yours" if epics else f"The phases of the guide become epics with the first plan. {command} epic add <title> adds one of yours"
     return [fit(row, cols) for row in (*rows, "", *fold(f"  {soft(says)}", cols - 1))]
+
+
+def _writing(epic: Mapping[str, Any]) -> str:
+    """What an agent still has to say about an epic that is not built yet."""
+    bare = epic["state"] == "later" and epic["by"] != USER and not epic["written"]
+    return "being written out" if epic["writing"] else "will be written out" if epic["write"] else "only a summary" if bare else ""
 
 
 def one_epic(told: Mapping[str, Any], number: int, page: Mapping[str, Any], *, cols: int, color: bool) -> List[str]:
@@ -173,7 +180,7 @@ def one_epic(told: Mapping[str, Any], number: int, page: Mapping[str, Any], *, c
     epic, stories = told["epics"][number - 1], page["stories"]
     by = "yours" if epic["by"] == USER else "from the guide" if epic["by"] == GUIDE else f"proposed by {name_of(epic['by'])}"
     state = {"done": "done", "now": "being built now", "open": "waits for you", "later": "still to come"}[epic["state"]]
-    rows = fold(f"  {style(named(epic), BOLD, FG_WHITE, enabled=color)}   {style(' · '.join(filter(None, (state, far(epic), by))), FG_GRAY, enabled=color)}", cols - 1, hang=2)
+    rows = fold(f"  {style(named(epic), BOLD, FG_WHITE, enabled=color)}   {style(' · '.join(filter(None, (state, far(epic), by, _writing(epic)))), FG_GRAY, enabled=color)}", cols - 1, hang=2)
     rows += ["", *fold(f"  {plain_line(epic['goal'])}", cols - 1)] if epic["goal"] else []
     rows += ["", *(row for line in epic["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))] if epic["about"] else []
     rows += _checks([(one["text"], one["met"]) for one in page["criteria"]], cols=cols, color=color)
@@ -401,12 +408,17 @@ def _epic_id(book: StoryBook, number: int) -> int:
 
 
 def _change_epic(book: StoryBook, word: str, rest: str, *, command: str, color: bool) -> Tuple[bool, str]:
-    if word not in ("add", "up", "down", "remove") or not rest or (word != "add" and not rest.isdigit()):
-        form = {"add": "add <title>", "up": "up <number>", "down": "down <number>", "remove": "remove <number>"}.get(word, "<number>")
+    every = word == "write" and rest.lower() == "all"
+    if word not in ("add", "write", "up", "down", "remove") or not rest or (word != "add" and not rest.isdigit() and not every):
+        form = {"add": "add <title>", "write": "write <number>", "up": "up <number>", "down": "down <number>", "remove": "remove <number>"}.get(word, "<number>")
         return False, format_notice(f"Usage: {command} epic {form}", kind="warn", more=f"{command} epics shows their numbers", color=color)
     if word == "add":
         title, _, about = rest.partition(" | ")
         epic, said = book.add_epic(title, about), "Added"
+    elif word == "write":
+        wanted = book.ask_to_write(0 if every else _epic_id(book, int(rest)))
+        names = listed([f"“{epic['title']}”" for epic in wanted])
+        return True, format_notice(f"An agent writes {names} out before the next story", kind="ok", more=f"{command} epics", color=color)
     elif word == "remove":
         epic, said = book.remove_epic(_epic_id(book, int(rest))), "Taken out"
     else:

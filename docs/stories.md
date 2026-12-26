@@ -4,7 +4,7 @@ A run can go **step by step**, following [the guide](how-it-works.md#the-guide-o
 
 Story by story, the work has two sizes. An **epic** is a larger result that you want, such as "People can pay online". The phases of your guide become epics by themselves, and you add your own. A **story** is a small piece of an epic that works by itself.
 
-Epics are built one at a time, in their order. When the turn of one comes, an agent divides it into stories, and the agents build those one after the other. Each story is written, checked and reviewed like every other work of a run, and delivered before the next one begins.
+Epics are built one at a time, in their order. An agent first writes out all that there will be. When the turn of the epic comes, another turn divides it into stories by that text, and the agents build those one after the other. Only they read the code. Each story is written, checked and reviewed like every other work of a run, and delivered before the next one begins.
 
 [Start](#start) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
 
@@ -44,15 +44,27 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 
 ## Epics
 
-**Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. A title is enough. Say as much more as you like, such as its goal and when it is done, and choose when it is built. What you leave out is written by the agent that divides it. The guide stays as it is.
+**Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. A title is enough. Say as much more as you like, such as its goal and when it is done, and choose when it is built. What you leave out is written by an agent. The guide stays as it is.
 
-**From the guide.** The first plan makes an epic of each phase of your guide, with a few words on what it brings. A phase that you write into the guide later is added when the next epic is divided.
+**From the guide.** The first plan makes an epic of each phase of your guide. The next ones are written out in full, and those after them have a few words on what they bring until they are closer. A phase that you write into the guide later is added when the next epic is divided.
 
 **In the order that you choose.** Move those that are still to come up or down, edit them, or take them out. One that you take out does not come back from the guide.
 
-**What an epic says.** Its goal in one sentence, why it comes now, what is in it and what is not, and when it is done. The agent that divides it writes these parts. What you wrote yourself stays as it is, and you can edit all of it on its page. A line of "Done when" is ticked off when the stories that it needs are done.
+**What an epic says.** All that there will be, in the words of whoever uses the project and without code. Somebody who has never opened the project could divide it into stories from this alone. It has:
 
-Open an epic to read that, with how much of it is done, its stories, who built and reviewed them, what you decided, and what happened when. Its stories are only written when its turn comes, so that they start from what is there by then. You can put stories of your own into it before that, and the agent plans the rest around them.
+- its goal, in one sentence
+- why it comes now
+- what there will be, part by part, and how each part behaves
+- what you have decided about it already
+- what is still to decide, with the answers to choose from. The story that needs it first asks you
+- what is not in it
+- when it is done
+
+An agent writes that from your guide, the documents that it names and what you decided. An epic that has only a summary says so. It is written out before it is divided, or when you press "Write it out now" on its page (`/stories epic write <number>`, or `all`), which happens between two stories of a run. What you wrote yourself stays in it, and you can edit all of it.
+
+ A line of "Done when" is ticked off when the stories that it needs are done.
+
+Open an epic to read that, with how much of it is done, its stories, who built and reviewed them, what you decided, and what happened when. Its stories are only made when its turn comes, so that they start from what is there by then. You can put stories of your own into it before that, and the agent plans the rest around them.
 
 A long epic is divided in parts: the first stories, and more when those are done. When the project already has all that an epic asks for, it is marked as done and the next one has its turn.
 
@@ -139,6 +151,7 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories remove <number>` | Takes a story or an idea out |
 | `/stories epics` / `/stories epic <number>` | Shows the epics, or all of one |
 | `/stories epic add <title>` | Adds one of yours. What comes after a `\|` is its description |
+| `/stories epic write <number>` / `all` | Has an agent write out all that an epic brings, or every one that is only a summary |
 | `/stories epic up <number>` / `down` / `remove` | Has it built earlier or later, or takes it out |
 | `/stories move <number> <epic>` | Puts a story into another epic, or into none with `0` |
 | `/stories ideas` / `/stories take <number> [story]` | Shows what the agents noticed, and adds it to the story it belongs to, or to the one you say. With `0` it is a story of its own |

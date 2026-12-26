@@ -906,7 +906,7 @@ class Project:
             "add": lambda: book.add(told("text"), told("done_when"), told("about"), epic), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when"), epic=epic), "remove": lambda: book.remove(n),
             "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
-            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False),
+            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "write epic": lambda: len(book.ask_to_write(n)),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")

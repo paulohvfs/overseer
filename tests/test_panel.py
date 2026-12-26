@@ -527,6 +527,9 @@ class TestStories(PanelCase):
         self.assertEqual(self.get("epic", id="3")["criteria"], [{"text": "All are back", "met": False}, {"text": "It is warm", "met": False}])
         self.assertEqual(self.do("add epic", title="Ice", after=0), (200, {"id": 4}))
         self.assertEqual(self.do("epic down", 4)[0], 200)
+        self.assertEqual(self.do("write epic", 1), (200, {"count": 1}))
+        self.assertEqual({e["title"]: (e["written"], e["write"], e["writing"]) for e in self.told()["epics"] if e["state"] == "later"}, {"Fair": (False, True, False), "All the boats": (False, False, False), "Ice": (False, False, False)})
+        self.assertEqual(self.do("write epic", 0), (200, {"count": 3}))
         self.assertEqual(self.do("remove epic", 1)[0], 200)
         self.assertEqual(epics(), [(2, "Night", "now"), (3, "All the boats", "later"), (4, "Ice", "later")])
         self.assertEqual(self.do("add", text="A lamp for each", epic=3), (200, {"id": 2}))
@@ -534,7 +537,7 @@ class TestStories(PanelCase):
         self.assertEqual([[s["title"] for s in self.get("epic", id=n)["stories"]] for n in ("2", "3", "0", "9")], [["A"], ["A lamp for each"], ["Loose"], []])
         self.assertEqual(self.do("edit", 2, title="A lamp", epic=2), (200, {}))
         self.assertEqual([s["title"] for s in self.told()["stories"]], ["A lamp", "Loose", "A"])
-        for code, action, number, said in ((409, "remove epic", 1, {}), (409, "epic up", 3, {}), (400, "add", None, {"text": "x", "epic": "3"}), (400, "add epic", None, {"title": "x", "after": 1.5}), (409, "add epic", None, {"title": "night"})):
+        for code, action, number, said in ((409, "remove epic", 1, {}), (409, "epic up", 3, {}), (409, "write epic", 9, {}), (400, "add", None, {"text": "x", "epic": "3"}), (400, "add epic", None, {"title": "x", "after": 1.5}), (409, "add epic", None, {"title": "night"})):
             with self.subTest(action=action):
                 self.assertEqual(self.do(action, number, **said)[0], code)
         self.assertEqual(self.ask(f"/api/epic?project={self.id}&id=x")[0], 400)

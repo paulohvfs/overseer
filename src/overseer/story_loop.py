@@ -16,6 +16,7 @@ from .media import Gallery, has_media
 from .stories import (
     BRANCH_FOLDER,
     REVIEWER_RULE,
+    Epic,
     PlanProblem,
     Story,
     StoryBook,
@@ -30,14 +31,17 @@ from .stories import (
     named_in,
     names_epic,
     plan_request,
+    read_epics,
     read_plan,
     rules_of,
     settled_by,
     slug,
     to_divide,
+    to_write_out,
     tasks_of,
     when_done,
     where_ideas_go,
+    write_request,
 )
 from .ui import format_notice, format_rule, plain_line, supports_color
 from .words import listed, name_of, plural, span
@@ -122,6 +126,8 @@ class StoryLoop:
         self.by_pull = self._merges = False
         self._outcomes: List["TurnOutcome"] = []
         self._seen = self.book.stamp(), 0  # the stories and the answers as this run last looked at them
+        self._unwritten: List[int] = []  # epics that could not be written out in this run
+        self._guide_done = False  # so the planner looks for what comes next by itself
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
 
     def _tell(self, text: str, kind: str = "info", *, more: str = "", about: str = "") -> None:
@@ -197,6 +203,10 @@ class StoryLoop:
             data = self.book.read()
             stories = data["stories"]
             story = None if data["changes"] else self.book.next()
+            if not (story and story["status"] == "doing"):
+                wanted = self._to_write_out(ahead=bool(o._always), only_asked=bool(story) and not o._always)
+                if wanted and not (self._home() and self._write(wanted)):
+                    return
             if story:
                 result = self._build(story)
                 if result == "stopped":
@@ -691,10 +701,62 @@ class StoryLoop:
 
     # --- The plan of an epic
 
+    def _to_write_out(self, *, ahead: bool = False, only_asked: bool = False) -> List[Epic]:
+        data = self.book.read()
+        return [e for e in to_write_out(data, ahead=ahead) if e["id"] not in self._unwritten and (e["id"] in data["write"] or not only_asked)]
+
+    def _write(self, epics: List[Epic]) -> bool:
+        """An agent says in full what these epics are, or without them what comes next in the guide. They stay as they are
+        when that does not work. False when the run has to end."""
+        o, problem, guide = self.o, "", find_guide(self.o.config).path
+        o._emit("")
+        o._emit(format_rule("Epics", cols=o._cols(), color=supports_color(o.out)))
+        names = listed([f"“{e['title']}”" for e in epics])
+        self._tell(f"{names} {'is' if len(epics) == 1 else 'are'} written out in full" if epics else "The next epics are read from the guide and written out in full", about="epic")
+        tries = 0
+        while tries < 2:
+            self.book.writing(epics)
+            try:
+                with o._listening():
+                    outcome = o.ask(write_request(self.book.read(), epics, guide=guide, problem=problem), role="plan", record_user_turn=False, gate_turn="plan")
+            finally:
+                self.book.writing([])
+            self._outcomes = [outcome]
+            if self._asked_to_end():
+                return False
+            if outcome.nobody and o._goes_on():
+                if not o._wait_for_quota():
+                    return False
+                continue
+            tries += 1
+            if not outcome.ok or outcome.status != "DONE":
+                problem = ""
+                if outcome.nobody:
+                    break
+                continue
+            try:
+                told = read_epics(outcome.response_text, [e["title"] for e in epics])
+            except PlanProblem as exc:
+                problem = str(exc)
+                continue
+            wrote = self.book.wrote_epics(told, epics, source=guide)
+            self._guide_done = not epics and not wrote
+            if wrote:
+                self._tell("\n".join([f"{plural(len(wrote), 'epic')} written out by {name_of(outcome.provider)}", *(e["title"] for e in wrote)]), "ok", about="epic")
+            return True
+        self._unwritten += [e["id"] for e in epics]
+        self.book.unwanted(epics)
+        self._tell(f"{names or 'The epics of the guide'} could not be written out in full{f': {problem}' if problem else ''}", "warn", more="They stay as they are, and the run goes on")
+        return True
+
     def _plan(self) -> str:
         """Returns planned, nothing, stopped, or `none here` when the epic turned out to have nothing to build."""
         o, problem = self.o, ""
         guide = find_guide(o.config).path
+        data = self.book.read()
+        wanted = self._to_write_out()
+        if not data["changes"] and (wanted or (guide and not self._guide_done and to_divide(data) is None)) and not self._write(wanted):
+            return "stopped"
         o._emit("")
         o._emit(format_rule("Plan", cols=o._cols(), color=supports_color(o.out)))
         told: Optional[str] = None

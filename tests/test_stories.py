@@ -15,7 +15,7 @@ from overseer import stories
 from overseer.activity import TurnLog
 from overseer.decisions import _question_digest
 from overseer.history import opening_of
-from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, epic_page, goal_of, ideas_in, is_heard, plan_request, settled_by, slug, stories_of, to_divide, view
+from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, epic_page, goal_of, ideas_in, is_heard, plan_request, read_epics, settled_by, slug, stories_of, to_divide, to_write_out, view, write_request
 
 
 def read_plan(text: str, names: bool = True) -> Plan:
@@ -378,12 +378,13 @@ class TestTheBook(BookCase):
         assert path is not None
         self.assertNotIn(self.repo, path.parents)  # an agent works there
         data = json.loads(path.read_text(encoding="utf-8"))
-        data.update(way="x", deliver=3, merge=None, epics=[{"title": "P"}, "x", {"id": 3, "title": "P", "state": "nope"}, {"id": 4, "title": "P", "state": "later", "about": 3, "began": "x"}], next="a")
+        data.update(way="x", deliver=3, merge=None, write=[4, 9, "x"], writing="x", epics=[{"title": "P"}, "x", {"id": 3, "title": "P", "state": "nope"}, {"id": 4, "title": "P", "state": "later", "about": 3, "began": "x"}], next="a")
         data["stories"] += ["x", {"id": "1"}, {"id": 5, "title": "T", "status": "nope"}, {"id": 6, "title": "T", "status": "todo", "after": ["a"], "epic": 40, "pr": {"number": "x"}}]
         path.write_text(json.dumps(data), encoding="utf-8")
         book = self.book.read()
         self.assertEqual((book["way"], book["deliver"], book["merge"], book["next"]), ("steps", "main", "you", 7))
-        self.assertEqual(book["epics"], [{"id": 4, "title": "P", "goal": "", "about": "", "done_when": "", "by": "", "state": "later", "edited": False, "more": False, "began": 0.0}])
+        self.assertEqual(book["epics"], [{"id": 4, "title": "P", "goal": "", "about": "", "done_when": "", "by": "", "state": "later", "edited": False, "written": False, "more": False, "began": 0.0}])
+        self.assertEqual((book["write"], book["writing"]), ([4], []))
         self.assertEqual([s["id"] for s in book["stories"]], [story["id"], 6])
         self.assertEqual(epic_of(book, book["stories"][1]), None)
         view(book)
@@ -412,7 +413,7 @@ class TestTheBook(BookCase):
         self.assertTrue(whole.endswith("**A**\n\n## Context\n\nIt is dark.\n\nIt is done when all of this is true:\n\n- it is lit\n- it goes out"), whole)
         epic = epic_of(self.book.read(), story)
         assert epic is not None
-        self.assertEqual(goal_of({**story, "said": "Blue"}, {**epic, "about": "Lamps.\n\nAnd stars."}, "And CI").split("\n\n"), [
+        self.assertEqual(goal_of({**story, "said": "Blue"}, {**epic, "about": "Lamps.\n\nAnd stars.", "written": False}, "And CI").split("\n\n"), [
             "Build this story, and nothing beyond it: **A**", "It is done when A is there",
             "It is part of the epic “Night”, which has other stories too. What the epic is about, to understand the story and not to build more than it:", "> Lamps.\n>\n> And stars.", "What the user says about it:", "Blue", "And CI",
         ])
@@ -494,14 +495,74 @@ class TestEpics(BookCase):
         self.plan(plan)
         self.assertEqual(self.says("Fair"), self.SAYS)
         self.assertEqual([s["meets"] for s in self.book.read()["stories"]][1:], [["Lamps shine", "Stars shine"], []])
-        self.assertIn("> People see at night.\n>\n> ## Why now", goal_of(self.book.next(), self.of("Fair")))
+        self.assertTrue(self.of("Fair")["written"])
+        goal = goal_of(self.book.next(), self.of("Fair"))
+        self.assertIn("> People see at night.", goal)
+        self.assertNotIn("## Why now", goal)  # what the story needs of it is in the story
         self.assertEqual(read_plan('{"epic": {"title": "Night", "goal": 3, "about": 4, "done_when": 5}, "stories": [{"title": "A", "done_when": "a"}]}').epic, {"title": "Night", "goal": "", "about": "", "done_when": "5"})
+
+    FULL = {"goal": "People see at night.", "about": "## Why now\n\nIt is dark.\n\n## What there will be\n\n### Lamps\n\nTen of them.\n\n```\nnot code\n```", "done_when": "Lamps shine\nStars shine"}
+
+    def written(self, *titles: str, phases: Any = ()) -> str:
+        return "Here.\n```json\n" + json.dumps({"epics": [{**self.FULL, "title": title} for title in titles], "phases": list(phases)}) + "\n```"
+
+    def test_an_epic_is_written_out_before_it_is_divided(self) -> None:
+        self.plan(planned("A"))
+        self.finish()
+        titles = [e["title"] for e in to_write_out(self.book.read())]
+        self.assertEqual(titles[0], "Fair")  # the next one, and what comes after it while the guide is open
+        asked = write_request(self.book.read(), to_write_out(self.book.read()), guide="PLAN.md")
+        for part in ("**Fair**", "`PLAN.md`", "It has no code", "### The other epics", "`phases` has the phases"):
+            self.assertIn(part, asked)
+        before = to_write_out(self.book.read())
+        told = read_epics(self.written(*titles, phases=[{"title": "Hail", "about": "Ice.", "done": False}]), titles)
+        self.assertEqual([e["title"] for e in self.book.wrote_epics(told, before, source="PLAN.md")], titles)
+        self.assertEqual({name: self.of("Fair")[name] for name in self.FULL}, self.FULL)  # whole, with a fence of its own in it
+        self.assertEqual((self.of("Fair")["written"], self.of("Hail")["about"], self.of("Hail")["written"]), (True, "Ice.", False))
+        self.assertEqual([e["title"] for e in to_write_out(self.book.read())], [])
+        plan = plan_request(self.book.read(), guide="PLAN.md")
+        self.assertIn("The epic below says all that there will be", plan)
+        self.assertIn("Ten of them.", plan)
+        self.assertNotIn("at the code and at the last commits", plan)
+
+    def test_what_the_user_says_about_an_epic_is_not_lost(self) -> None:
+        self.plan(planned("A"))
+        self.finish()
+        mine = self.book.add_epic("Shop", "Postcards.")
+        self.assertNotIn("Shop", [e["title"] for e in to_write_out(self.book.read())])  # they said what it is
+        self.assertEqual([e["title"] for e in self.book.ask_to_write(mine["id"])], ["Shop"])
+        self.assertTrue(next(e for e in self.seen()["epics"] if e["title"] == "Shop")["write"])
+        before = to_write_out(self.book.read())
+        self.assertEqual([e["title"] for e in before], ["Shop"])
+        self.assertIn("**Shop** (the user wrote it: all that it says stays true, so keep it and add what is missing)\n\nPostcards.", write_request(self.book.read(), before, guide=""))
+        self.book.edit_epic(mine["id"], title="Shop", about="Postcards and stamps.")
+        self.assertEqual(self.book.wrote_epics(read_epics(self.written("Shop"), ["Shop"]), before, source=""), [])  # they changed it meanwhile
+        self.assertEqual((self.of("Shop")["about"], self.book.read()["write"]), ("Postcards and stamps.", []))
+        every = self.book.ask_to_write(0)
+        self.assertEqual([e["title"] for e in every], [e["title"] for e in self.book.read()["epics"] if e["state"] in ("later", "now") and not e["written"]])
+        self.book.unwanted(every)
+        self.assertEqual(self.book.read()["write"], [])
+        self.assertRaisesRegex(StoryRefused, "not in the list", self.book.ask_to_write, 99)
+
+    def test_the_next_epics_are_found_in_the_guide(self) -> None:
+        self.assertEqual(to_write_out(self.book.read()), [])
+        self.assertIn("Find the next epics of this project in its guide", write_request(self.book.read(), [], guide="PLAN.md"))
+        self.book.wrote_epics(read_epics(self.written("Night", "Fair", phases=[{"title": "Day", "done": True}, "Snow"]), []), [], source="PLAN.md")
+        self.assertEqual([(e["title"], e["state"], e["by"], e["written"]) for e in self.book.read()["epics"]], [("Day", "done", "guide", False), ("Night", "later", "guide", True), ("Fair", "later", "guide", True), ("Snow", "later", "guide", False)])
+        night = self.of("Night")
+        self.assertEqual(self.book.wrote_epics(read_epics(self.written("Night", "Day").replace("Ten of them", "Two of them"), []), [], source="PLAN.md"), [])  # these are there already
+        self.assertEqual(self.of("Night"), night)
+
+    def test_an_answer_about_epics_that_cannot_be_used(self) -> None:
+        for said, text in (("no JSON block", "Nothing."), ("no JSON block", '{"epics": 3}'), ("needs a `title`", '{"epics": [{"title": "Fair"}]}'), ("needs a `title`", '{"epics": ["Fair"]}'), ("not in it, or have another title: Fair", self.written("Night"))):
+            with self.subTest(text=text[:40]):
+                self.assertRaisesRegex(PlanProblem, said, read_epics, text, ["Fair"])
 
     def test_what_the_user_wrote_about_it_stays(self) -> None:
         self.book.add_epic("Shop", "Postcards.")
         asked = plan_request(self.book.read(), guide="PLAN.md")
         self.assertIn('"epic": {"goal": "…", "done_when": ["…", "…"]}', asked)
-        self.assertNotIn("- `about`: Markdown with these parts, with their headings in that language", asked)
+        self.assertNotIn("- `about`: all that there will be", asked)
         self.assertIn("so leave it out", asked)
         plan = planned("A", "B", more=True)._replace(epic=self.SAYS)
         plan.stories[0]["meets"] = [0]

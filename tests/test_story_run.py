@@ -36,6 +36,16 @@ def a_plan(*titles: str, epic: str = "The bay at night", new: bool = False, asks
     return f"It is about the lights.\n\n```json\n{json.dumps({'epic': {'title': epic}, 'epics': epics, 'new_plan': new, 'stories': stories})}\n```\n"
 
 
+def epics_in_full(*titles: str, phases: Any = ()) -> str:
+    return "Here.\n\n```json\n" + json.dumps({"epics": [{"title": t, "goal": f"{t} is there.", "about": f"## What there will be\n\nAll of {t.lower()}.", "done_when": [f"{t} can be seen"]} for t in titles], "phases": list(phases)}) + "\n```\n"
+
+
+def in_the_guide(plan: str) -> str:
+    """The epic that this plan is about, as an agent finds it in the guide."""
+    said = json.loads(plan.partition("```json\n")[2].partition("\n```")[0] or "{}")
+    return epics_in_full(*([said["epic"]["title"]] if said.get("epic") and not said["new_plan"] else []), phases=said.get("epics", []))
+
+
 NOTHING = '```json\n{"stories": [], "nothing": "All of it is there"}\n```'
 
 
@@ -101,6 +111,8 @@ class StoryCase(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
         self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.writes: List[str] = []  # what the agent says that writes epics out, instead of a text for each
+        self.asked_to_write: List[str] = []
         self.answers: Dict[str, List[str]] = {}  # by title: what the turns that build it say, instead of being done
         self.verdicts: List[str] = []
         self.h = Harness(self.root, self.turn)
@@ -119,6 +131,10 @@ class StoryCase(unittest.TestCase):
         self.addCleanup(tick.stop)
 
     def turn(self, h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+        if role == "plan" and "### The epics to write" in prompt:
+            self.asked_to_write.append(prompt)
+            titles = re.findall(r"(?m)^\*\*(.+?)\*\*", prompt.partition("### The epics to write")[2].partition("### What each one says")[0])
+            return reply(provider, role, out, self.writes.pop(0) if self.writes else epics_in_full(*titles) if titles else in_the_guide(self.plans[0] if self.plans else NOTHING))
         if role == "plan":
             return reply(provider, role, out, self.plans.pop(0) if self.plans else NOTHING)
         if role in REVIEW_ROLES:
@@ -155,6 +171,10 @@ class StoryCase(unittest.TestCase):
     def phase(self) -> object:
         return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("phase")
 
+    def divided(self) -> List[str]:
+        """What the planners were asked."""
+        return [text for _p, role, text in self.h.prompts if role == "plan" and "### The epics to write" not in text]
+
     def built(self) -> List[str]:
         return [title_in(text) for _p, role, text in self.h.prompts if role.startswith("implement") and "nothing beyond it" in text]
 
@@ -163,9 +183,10 @@ class TestStoryRun(StoryCase):
     def test_one_story_is_built_after_the_plan_was_approved(self) -> None:
         self.go()
         self.assertEqual(self.status(), {"Light the pier": "proposed", "Ring the bell": "proposed"})
-        self.assertEqual([role for _p, role in self.h.calls], ["plan"])
+        self.assertEqual([role for _p, role in self.h.calls], ["plan", "plan"])  # the epic is written out, and then divided
+        self.assertIn("**The bay at night**\n\nThe bay at night is there.\n\n## What there will be\n\nAll of the bay at night.", self.divided()[0])
         self.go()  # it does not plan again, nor begin without the user
-        self.assertEqual(len(self.h.calls), 1)
+        self.assertEqual(len(self.h.calls), 2)
         self.assertIn("2 stories wait for your approval", self.h.notices())
 
         self.book.approve()
@@ -185,11 +206,45 @@ class TestStoryRun(StoryCase):
         for said in ("The next epic is planned", "“The winter fair” is divided into stories", "1 story for “The winter fair”", "“Ring the bell” is done. That makes 2 of 2 in “The bay at night”"):
             self.assertIn(said, self.h.notices())
         self.assertIn("Nothing is left to plan: All of it is there", self.h.notices())
-        planned = [text for _p, role, text in self.h.prompts if role == "plan"]
-        self.assertIn("**The winter fair**\n\nAbout the winter fair.", planned[1])
+        planned = self.divided()
+        self.assertIn("**The winter fair**\n\nAbout the winter fair.", self.asked_to_write[1])
+        self.assertIn("**The winter fair**\n\nThe winter fair is there.\n\n## What there will be\n\nAll of the winter fair.", planned[1])
+        self.assertEqual(len(self.asked_to_write), 3)  # the next one of the guide, the one after it, and that nothing is left
         self.assertIn("- The bay at night (the one before this)", planned[1])
         self.assertIn("- Ring the bell", planned[1])
-        self.assertNotIn("This run is nonstop", self.h.prompts[1][2])  # the rule of a loop without stories would have it take other work
+        self.assertNotIn("This run is nonstop", self.h.prompts[2][2])  # the rule of a loop without stories would have it take other work
+
+    def test_a_summary_is_written_out_before_its_turn_and_when_the_user_asks(self) -> None:
+        self.plans = [a_plan("Light the pier", later=["The winter fair", "The lighthouse"]), a_plan("Build a stage")]
+        turn = self.turn
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "implement" and title_in(prompt) == "Light the pier":
+                self.book.ask_to_write(next(e["id"] for e in self.book.read()["epics"] if e["title"] == "The lighthouse"))
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(asks)
+        self.go()
+        self.book.approve()
+        self.go()  # one story, so what the user asked for comes with the next run
+        self.assertEqual(self.book.read()["write"], [4])
+        self.go()
+        said = {e["title"]: (e["written"], e["about"]) for e in self.book.read()["epics"]}
+        self.assertEqual(said["The lighthouse"], (True, "## What there will be\n\nAll of the lighthouse."))
+        self.assertEqual((self.book.read()["write"], self.book.read()["writing"]), ([], []))
+        self.assertIn("“The lighthouse” and “The winter fair” are written out in full", self.h.notices())
+        self.assertIn("2 epics written out by Codex", self.h.notices())
+
+    def test_a_run_goes_on_when_an_epic_cannot_be_written_out(self) -> None:
+        self.writes = ["No JSON here", "Still none"]
+        self.book.add_epic("The bridge")
+        self.plans = [a_plan("Paint the bridge")]
+        self.go()
+        self.assertEqual(self.status(), {"Paint the bridge": "proposed"})
+        self.assertFalse(self.h.ov.loop_failed)
+        self.assertIn("Your last answer could not be used: it has no JSON block", self.asked_to_write[1])
+        self.assertIn("“The bridge” could not be written out in full: it has no JSON block", self.h.notices())
+        self.assertEqual((len(self.asked_to_write), self.book.read()["writing"]), (2, []))
 
     def test_a_new_plan_waits_for_the_user_and_the_run_goes_on_with_the_approval(self) -> None:
         self.plans = [a_plan("Sell postcards", epic="A shop", new=True)]
@@ -225,7 +280,7 @@ class TestStoryRun(StoryCase):
         turn = self.turn
 
         def changes(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
-            if role == "plan" and len(self.plans) == 2:
+            if role == "plan" and len(self.plans) == 2 and "### The epics to write" not in prompt:
                 self.book.add_epic("The shop", after=0)
             return turn(h, provider, role, prompt, out)
 
@@ -262,7 +317,7 @@ class TestStoryRun(StoryCase):
         self.book.edit(1, title="Light the pier", about="Like the ferry", done_when="it is lit")
         before = self.h.notices().count("and nothing else can go on")
         self.assertTrue(wait_for(lambda: self.h.notices().count("and nothing else can go on") > before), self.h.notices())
-        self.assertEqual([role for _p, role in self.h.calls], ["plan", "plan"])
+        self.assertEqual((len(self.divided()), len(self.asked_to_write), len(self.h.calls)), (2, 2, 4))
 
     def test_a_plan_is_changed_as_the_user_asks(self) -> None:
         self.plans.append(a_plan("Light the pier", "Ring the bell", "Paint the boats"))
@@ -280,7 +335,7 @@ class TestStoryRun(StoryCase):
         self.plans = ["No JSON here", a_plan("Light the pier")]
         self.go()
         self.assertEqual(self.status(), {"Light the pier": "proposed"})
-        self.assertIn("Your last answer could not be used: it has no JSON block", self.h.prompts[1][2])
+        self.assertIn("Your last answer could not be used: it has no JSON block", self.divided()[1])
         self.plans = ["No", "Still no"]
         self.book.remove(1)
         self.go()
@@ -294,7 +349,7 @@ class TestStoryRun(StoryCase):
         self.answers["Feed the gulls"] = ["OVERSEER_DONE_WHEN: they eat at eight\nOVERSEER_IDEA: Let the gulls sleep at night\nOVERSEER_NEXT: DONE"]
         self.go()
         self.assertEqual(self.built(), ["Feed the gulls"])
-        prompt = self.h.prompts[1][2]
+        prompt = self.h.prompts[2][2]
         self.assertIn("Only in the morning", prompt)
         self.assertIn("OVERSEER_DONE_WHEN", prompt)
         waiting = [f"#{s['id']} “{s['title']}”" for s in self.book.read()["stories"] if s["status"] == "todo"]
@@ -404,7 +459,7 @@ class TestPullRequests(StoryCase):
         self.github.checks = checks
         self.go(always=True)
         self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
-        self.assertIn("AssertionError: the lamp is off", self.h.prompts[3][2])
+        self.assertIn("AssertionError: the lamp is off", self.h.prompts[4][2])
         self.assertEqual(len(self.github.pulls), 1)
 
     def test_a_check_that_github_did_not_run_goes_to_no_agent(self) -> None:

@@ -157,7 +157,7 @@ class TestRows(BoardCase):
             "  ✓ 1  The pier",
             "  ◈ 2  The bay at night   1 of 2 done",
             "  ○ 3  Boats              next, 1 story so far, yours",
-            "  ○ 4  The fair", "",
+            "  ○ 4  The fair           only a summary", "",
             "  /stories epic <number> reads one, /stories epic add <title> adds one of yours",
         ]))
         self.assertEqual(shown("epic 3"), "\n".join([
@@ -235,6 +235,9 @@ class TestCommands(BoardCase):
         self.assertEqual(self.do("epic UP 4", shell=True), "  ✓ Moved: “Boats” is epic 3 now  overseer stories epics")
         self.assertEqual(self.do("move 1 3"), "  ✓ “A” is in “Boats” now")
         self.assertEqual(self.do("move 1 0"), "  ✓ “A” is in no epic now")
+        self.assertEqual(self.do("epic write 3"), "  ✓ An agent writes “Boats” out before the next story  /stories epics")
+        self.assertIn("next, yours, will be written out", "\n".join(show(self.book, "epics", opened=[], doing=None, cols=90, shell=False, color=False) or []))
+        self.assertIn("“The fair”", self.do("epic write ALL"))
         self.assertEqual(self.do("epic remove 3"), "  ✓ Taken out: “Boats”  /stories epics")
         self.assertEqual({k: self.book.read()[k] for k in ("deliver", "merge")}, {"deliver": "pr", "merge": "you"})
 
@@ -242,7 +245,7 @@ class TestCommands(BoardCase):
         for line, said in (
             ("reply", "Usage: /stories reply <number> [answer]"), ("remove A", "Usage: /stories remove <number>"), ("add", "Usage: /stories add <story>"), ("deliver", "Usage: /stories deliver <main|pr>"),
             ("deliver ftp", "Usage: /stories deliver <main|pr>"), ("explode 1", "There is no `/stories explode`"), ("remove 9", "There is no story 9"), ("approve", "No story waits for your approval"),
-            ("epic", "Usage: /stories epic <number>"), ("epic up", "Usage: /stories epic up <number>"), ("epic add", "Usage: /stories epic add <title>"), ("epic remove 9", "There is no epic 9"), ("move 1", "Usage: /stories move <number> <epic>"),
+            ("epic", "Usage: /stories epic <number>"), ("epic write", "Usage: /stories epic write <number>"), ("epic write it", "Usage: /stories epic write <number>"), ("epic up", "Usage: /stories epic up <number>"), ("epic add", "Usage: /stories epic add <title>"), ("epic remove 9", "There is no epic 9"), ("move 1", "Usage: /stories move <number> <epic>"),
         ):
             with self.subTest(line=line):
                 self.assertIn(said, self.do(line))
