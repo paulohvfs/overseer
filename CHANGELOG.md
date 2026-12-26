@@ -21,6 +21,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 
 - The option that an agent recommends is green, without the word next to it. Options with a picture are side by side.
 - The link to everything that an agent did in its turn says "See all it did".
+- The names of new files, and what a story comes after, are shown whole.
 
 ### Fixed
 

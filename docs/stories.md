@@ -10,7 +10,9 @@ Epics are built one at a time, in their order. When the turn of one comes, an ag
 
 ## Start
 
-**In the panel,** choose "Story by story" in the card that starts a run. The Stories page then shows what is being built and how far it is, what comes next, and what is done. Its second tab has the epics.
+**In the panel,** choose "Story by story" in the card that starts a run. The Stories page then shows what is being built and how far it is, what comes next, and what is done, with a card for each epic. Its second tab has all the epics.
+
+![The Epics tab of the panel: the epic that is built now with its bar, those that come next with the arrows that move them, and one that is done](overseer-epics.png)
 
 **In the terminal:**
 

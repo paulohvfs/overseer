@@ -869,7 +869,7 @@ function storyRow(o, s) {
   }
   if (s.status === 'todo') {
     const after = s.after.length ? `After ${s.after.map((title) => `“${title}”`).join(' and ')}` : '';
-    return h('li', {}, icon('i-clock'), nameOfStory(o, s), h('span', { class: 'end clip', title: after }, s.next ? 'Next' : after));
+    return h('li', {}, icon('i-clock'), nameOfStory(o, s), h('span', { class: 'end words' }, s.next ? 'Next' : after));
   }
   const by = [s.built_by.length && `Built by ${names(s.built_by)}`, s.reviewed_by.length && `reviewed by ${names(s.reviewed_by)}`].filter(Boolean).join(', ');
   if (s.status === 'done') return h('li', { class: 'did-it' }, icon('i-ok'), nameOfStory(o, s), h('span', { class: 'end num' }, s.pr?.number ? [pullOf(s), ` · merged ${clock(s.ended)}`] : `${s.sha ? `${s.sha.slice(0, 7)} · ` : ''}done ${clock(s.ended)}`), h('p', {}, by));
@@ -1331,7 +1331,7 @@ function filled(o, a, before) {
 }
 function asset(o, a) {
   const change = { A: 'New', M: 'Changed', D: 'Deleted' }[a.change];
-  return h('button', { class: 'asset', 'data-k': a.path, title: `${a.folder}/${a.name}`, onclick: () => showAsset(o, a) }, filled(o, a, false), h('b', { class: 'clip' }, a.name), h('span', { class: 'soft small' }, [change, size(a.bytes)].filter(Boolean).join(' · ')));
+  return h('button', { class: 'asset', 'data-k': a.path, title: `${a.folder}/${a.name}`, onclick: () => showAsset(o, a) }, filled(o, a, false), h('b', {}, a.name), h('span', { class: 'soft small' }, [change, size(a.bytes)].filter(Boolean).join(' · ')));
 }
 async function showAsset(o, a) {
   const facts = h('p', { class: 'soft small' }, `${a.folder} · ${size(a.bytes)} · ${clock(a.at)}`);
@@ -1388,7 +1388,7 @@ function question(o, d, whole) {
         const [g] = got.groups;
         const look = () => openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true)));
         const some = got.groups.flatMap((each) => each.pieces).filter((p) => p.versions.some((v) => v.image)).slice(0, 8);
-        pictures.replaceChildren(some.length ? h('div', { class: 'strip', 'data-scroll': key }, some.map((p) => h('button', { class: 'asset', onclick: look }, still(o, p.versions.findLast((v) => v.image).image, p.name), h('b', { class: 'clip' }, p.name)))) : group(o, { ...g, pieces: g.pieces.slice(0, 1) }, gone, chosen, pick),
+        pictures.replaceChildren(some.length ? h('div', { class: 'strip', 'data-scroll': key }, some.map((p) => h('button', { class: 'asset', onclick: look }, still(o, p.versions.findLast((v) => v.image).image, p.name), h('b', {}, p.name)))) : group(o, { ...g, pieces: g.pieces.slice(0, 1) }, gone, chosen, pick),
           h('button', { class: 'btn', 'data-k': `${key}-look`, onclick: look }, icon(some.length ? 'i-search' : 'i-sound'), some.length ? `Look at all ${count}, side by side` : `Hear all ${count}`));
       }
       picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) { choices.classList.add('pictured'); button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone)); } });

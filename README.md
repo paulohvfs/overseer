@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/overseer-panel.png" alt="The panel of Overseer: one character per agent with its account and quotas, the current step, and a decision with its pictures" width="100%" />
+  <img src="docs/overseer-panel.png" alt="The panel of Overseer: one character per agent with its account and quotas, the current step, the new drawings of a story, and what waits for an answer" width="100%" />
 </p>
 
 ## What it does
@@ -60,11 +60,11 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
 **In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, write epics and stories, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
 
 <p align="center">
-  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the page of one agent: what it is doing now, its quotas, a box to write to it, and its story" width="100%" />
+  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories of an epic: one that needs an answer, one that is being reviewed, one that comes later, and those that are merged" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/overseer-phone.png" alt="The panel on a phone: the agents at work, what was done while you were away, and a decision between two drawings" width="100%" />
+  <img src="docs/overseer-phone.png" alt="The panel on a phone: what was done while you were away, the stories of an epic, and a question with two drawings to choose from" width="100%" />
 </p>
 
 <details>
