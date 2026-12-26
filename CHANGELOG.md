@@ -12,7 +12,7 @@ A run can go story by story: it plans a phase, builds one story after the other,
 - The Stories page: the phases, what is being built and how far it is, what comes next, and what is done. `/stories` and `overseer stories` show the same in the terminal.
 - Each story has a description and a list of what has to be true when it is done. You can read all of it, and edit it until an agent begins with it.
 - You approve a plan, change it, or ask for another one before it is built. A nonstop run begins without asking only with a phase from your guide.
-- You add stories of your own, also while a run goes on, and make stories of the ideas that the agents leave.
+- You add stories of your own, also while a run goes on, and make stories of the ideas that the agents leave. An idea says what is there today, what to do and why, and stays until you add or dismiss it.
 - A story goes straight to the branch, or gets a pull request of its own through the GitHub CLI. Overseer waits for CI, has an agent fix what fails, and merges it if you choose that. It merges only the approved commit, after CI passed.
 - A story that needs you is set aside with the reason, or with a question and the answers to choose from, and the run goes on with the others. The page, the terminal and the alerts tell you.
 
@@ -24,6 +24,7 @@ A run can go story by story: it plans a phase, builds one story after the other,
 ### Fixed
 
 - A stop or a pause in the first second of a run was lost, and the run went on.
+- After an update, a page that the browser had kept could stay on the old version.
 
 ## [0.15.0] - 2026-12-25
 

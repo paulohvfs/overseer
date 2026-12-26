@@ -89,7 +89,28 @@ class TestThePlanOfAnAgent(unittest.TestCase):
 
     def test_what_a_turn_says_about_stories(self) -> None:
         text = "Done.\n- `OVERSEER_IDEA: Let the gulls sleep`\nOVERSEER_IDEA: <one sentence>\n**x** OVERSEER_IDEA: in the middle\nOVERSEER_DONE_WHEN: It is done when they sleep\nOVERSEER_NEXT: DONE"
-        self.assertEqual((ideas_in(text), done_when_in(text)), (["Let the gulls sleep"], "they sleep"))
+        self.assertEqual((ideas_in(text), done_when_in(text)), ([("Let the gulls sleep", "")], "they sleep"))
+
+    def test_nothing_of_an_idea_is_lost(self) -> None:
+        long = "Measure the pier, the ferry and the boats in `smoke_bay.py` too, because by the numbers of the layout two big boats with their lamps end five pixels from the edge of the bay, and `bay.py`"
+        for said, wanted in (
+            ("Let the gulls sleep | They cry all night. `gulls.py` has no clock.", ("Let the gulls sleep", "They cry all night. `gulls.py` has no clock.")),
+            ("Use `a || b` in `bay.py`", ("Use `a || b` in `bay.py`", "")),
+            (long, ("Measure the pier, the ferry and the boats in `smoke_bay.py` too", long)),
+            (f"{long} | It is close.", ("Measure the pier, the ferry and the boats in `smoke_bay.py` too", f"{long}\n\nIt is close.")),
+            ("gull " * 60, (("gull " * 27).strip() + "…", ("gull " * 60).strip())),
+            ("g" * 300, ("g" * 139 + "…", "g" * 300)),
+        ):
+            with self.subTest(said=said[:40]):
+                self.assertEqual(ideas_in(f"Done.\nOVERSEER_IDEA: {said}\nOVERSEER_NEXT: DONE"), [wanted])
+                self.assertLessEqual(len(wanted[0]), stories.MAX_TITLE)
+
+    def test_a_long_text_in_a_plan_stays_whole(self) -> None:
+        criterion = "It rings " + "again and " * 30 + "stops"
+        plan = read_plan(self.answer(stories=[{"title": f"Ring the bell, {'and ring it ' * 14}", "about": "At night.", "done_when": [criterion], "asks": criterion}]))
+        [story] = plan.stories
+        self.assertEqual((story["done_when"], story["asks"]), (criterion, criterion))
+        self.assertTrue(story["about"].startswith("Ring the bell, and ring it") and story["about"].endswith("ring it\n\nAt night."), story["about"])
 
     def test_the_lines_for_overseer_are_not_shown(self) -> None:
         said = "The lamp is lit.\nOVERSEER_DONE_WHEN: it is lit\nOVERSEER_IDEA: Paint it\nOVERSEER_NEXT: DONE"
@@ -179,12 +200,12 @@ class TestTheBook(BookCase):
 
     def test_ideas(self) -> None:
         self.plan(planned("A"))
-        self.assertEqual([s["title"] for s in self.book.add_ideas(["Paint it", "paint  it!", "A", ""], "claude", "while building")], ["Paint it"])
+        self.assertEqual([s["title"] for s in self.book.add_ideas([("Paint it", "It is grey."), ("paint  it!", ""), ("A", ""), ("", "")], "claude", "while building")], ["Paint it"])
         with mock.patch.object(stories, "MAX_IDEAS", 1):
-            self.assertEqual(self.book.add_ideas(["More"], "claude", ""), [])
+            self.assertEqual(self.book.add_ideas([("More", "")], "claude", ""), [])
         idea = self.seen()["ideas"][0]
-        self.assertEqual((idea["by"], idea["about"]), ("claude", "while building"))
-        self.book.take(idea["id"])
+        self.assertEqual((idea["by"], idea["about"], idea["why"]), ("claude", "It is grey.", "while building"))
+        self.assertEqual(self.book.take(idea["id"])["about"], "It is grey.")
         self.assertEqual((self.titles(), self.seen()["ideas"]), (["A", "Paint it"], []))
         self.assertRaisesRegex(StoryRefused, "is in the list already", self.book.take, idea["id"])
 

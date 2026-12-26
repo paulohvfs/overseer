@@ -252,20 +252,23 @@ const link = (project, agent = '', tab = '', log = '') => `#/${[project, agent, 
 const data = { projects: [], found: null, version: '', overview: null, turn: null, about: null };
 const drafts = new Map();
 // A page that stays open while Overseer is updated takes the new one by itself. What was typed goes along, and it waits
-// while a window is open, something plays, or somebody types.
-const page = { version: '', before: '', kept: false }; // kept: it came from this browser, because the panel was closed
+// while a window is open, something plays, or somebody types. The panel writes its version in here, so that a page which
+// the browser kept from before is known too. When that comes back, the next try is a minute later.
+const VERSION = '@VERSION@';
 const CARRIED = 'overseer-carried';
+let renewedFrom = '';
+let retry = 0;
 try {
   const carried = JSON.parse(sessionStorage.getItem(CARRIED) || 'null');
   sessionStorage.removeItem(CARRIED);
-  if (carried) { page.before = carried.version; for (const [key, value] of carried.drafts) drafts.set(key, value); }
+  if (carried) { renewedFrom = carried.version; retry = Date.now() + 60000; for (const [key, value] of carried.drafts) drafts.set(key, value); }
 } catch { /* The browser blocks storage. */ }
 function renew() {
-  if (!page.version && page.before && page.before !== data.version) toast(`Overseer was updated to ${data.version}`);
-  page.version ||= page.kept ? 'kept' : data.version;
-  if (page.version === data.version || sheet.open || zoom.open || document.activeElement?.matches('textarea, input, select')) return;
+  if (renewedFrom && renewedFrom !== VERSION) toast(`Overseer was updated to ${VERSION}`);
+  renewedFrom = '';
+  if (VERSION === data.version || Date.now() < retry || sheet.open || zoom.open || document.activeElement?.matches('textarea, input, select')) return;
   if ([...document.querySelectorAll('audio')].some((a) => !a.paused) || [...drafts.values()].some((value) => value?.size)) return;
-  try { sessionStorage.setItem(CARRIED, JSON.stringify({ version: page.kept ? '' : page.version, drafts: [...drafts].filter(([, value]) => !(value instanceof Map)) })); } catch { if ([...drafts.values()].some((value) => value)) return; }
+  try { sessionStorage.setItem(CARRIED, JSON.stringify({ version: VERSION, drafts: [...drafts].filter(([, value]) => !(value instanceof Map)) })); } catch { if ([...drafts.values()].some((value) => value)) return; }
   location.reload();
 }
 const opened = new Set();
@@ -321,7 +324,6 @@ function drawTrouble(error) {
   const lost = error.message === 'missing_token' || error.message === 'forbidden';
   const view = document.getElementById('view');
   if (!lost && error.message !== 'gone') { toast(error.message, true); return; }
-  if (!lost && !page.version) page.kept = true;
   shown = '';
   paint(view, [error.message], () => h('section', { class: 'card' }, h('div', { class: 'stack' }, mascot('antigravity', { state: 'resting' }), h('h1', {}, lost ? 'This browser isn’t connected yet' : 'The panel is closed'),
     h('p', { class: 'soft' }, lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working. Run `overseer panel` in a terminal to open it again.'))));
@@ -740,7 +742,7 @@ function drawStories(o) {
     return [h('header', {}, h('h2', {}, t.phases[at]?.title || 'Your stories'), h('p', { class: 'sums' }, sums.map(([n, words]) => h('span', {}, h('b', {}, String(n)), ` ${words(n)}`)))), h('ul', {}, rows.map((s) => opens(o, s, storyRow(o, s))))];
   });
   parts.ideas.hidden = !t.ideas.length;
-  paint(parts.ideas, t.ideas, () => [h('header', {}, h('h2', {}, 'Ideas from the agents')), h('ul', {}, t.ideas.map((s) => h('li', {}, icon('i-plus'), h('b', {}, s.title), h('span', { class: 'end' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add: ${s.title}`, onclick: () => change(o, 'take', { id: s.id }, 'Added to the end of the list') }, 'Add'), h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss')), h('p', {}, sentence(s.about)))))]);
+  paint(parts.ideas, t.ideas, () => [h('header', {}, h('h2', {}, 'Ideas from the agents')), h('ul', {}, t.ideas.map((s) => opens(o, s, h('li', {}, icon('i-plus'), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add: ${s.title}`, onclick: () => change(o, 'take', { id: s.id }, 'Added to the end of the list') }, 'Add'), h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss')), s.about ? h('div', { class: 'prose' }, prose(s.about)) : '', h('p', {}, sentence(s.why))))))]);
 }
 const nameOfStory = (o, s) => h('button', { class: 'name', title: 'Read it', 'data-k': `story-${s.id}`, onclick: () => readStory(o, s) }, s.title);
 // The whole row opens the story, around what else can be pressed in it
@@ -807,11 +809,11 @@ function readStory(o, s) {
   const asks = proposed ? s.asks : s.status === 'waiting' ? s.why : '';
   const after = proposed ? s.after.map((n) => o.stories.proposed[n - 1]?.title).filter(Boolean) : s.after;
   const d = status === 'waiting' && askedIn(o, s);
-  const says = { proposed: 'Waits for your approval', waiting: 'Needs you', ready: 'Waits for you to merge it', doing: o.running && o.live.story === s.id ? 'Being built' : 'Not finished', todo: s.next ? 'Next' : 'In the list', done: `Done ${clock(s.ended)}` }[status];
-  const by = s.by === 'user' ? 'Written by you' : s.by ? `Written by ${nameOf(s.by)}` : '';
+  const says = { proposed: 'Waits for your approval', waiting: 'Needs you', ready: 'Waits for you to merge it', doing: o.running && o.live.story === s.id ? 'Being built' : 'Not finished', todo: s.next ? 'Next' : 'In the list', idea: s.why, done: `Done ${clock(s.ended)}` }[status];
+  const by = status === 'idea' ? '' : s.by === 'user' ? 'Written by you' : s.by ? `Written by ${nameOf(s.by)}` : '';
   const facts = [after.length && ['After', listed(after.map((title) => `“${title}”`))], s.built_by?.length && ['Built by', names(s.built_by)], s.reviewed_by?.length && ['Reviewed by', names(s.reviewed_by)], s.pr?.number && ['Pull request', pullOf(s)], s.sha && ['Commit', h('code', {}, s.sha.slice(0, 7))]].filter(Boolean);
   const answer = () => (d ? openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true))) : replyTo(o, s));
-  const mayChange = ['proposed', 'waiting', 'todo'].includes(status);
+  const mayChange = ['proposed', 'waiting', 'todo', 'idea'].includes(status);
   openSheet(s.title, h('div', { class: 'read' },
     h('p', { class: 'soft small' }, [says, by].filter(Boolean).join(' · ')),
     asks ? h('div', { class: 'note' }, h('p', {}, d ? d.title : asks), proposed ? (s.options.length ? h('ul', {}, s.options.map((option) => h('li', option.id === s.recommended ? { class: 'best', title: 'Recommended' } : {}, option.text))) : '') : h('button', { class: 'btn main of-overseer', onclick: answer }, d || s.options.length ? 'Choose' : 'Answer')) : '',
@@ -828,7 +830,7 @@ function writeStory(o, s) {
   const keep = () => drafts.set(key, JSON.stringify([title.value, about.value, done.value]));
   const title = h('input', { type: 'text', placeholder: 'Search the catalog by name', maxLength: 140, required: true, oninput: keep });
   const about = h('textarea', { class: 'long', placeholder: 'Why it is worth doing, what there will be, and what is not part of it', maxLength: 4000, oninput: keep });
-  const done = h('textarea', { placeholder: 'Typing part of a name shows the games that have it', maxLength: 2800, oninput: keep });
+  const done = h('textarea', { placeholder: 'Typing part of a name shows the games that have it', maxLength: 6000, oninput: keep });
   [title.value, about.value, done.value] = was;
   const close = () => { drafts.delete(key); sheet.close(); };
   const save = async (event) => {

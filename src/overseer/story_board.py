@@ -157,7 +157,7 @@ def plan_rows(told: Mapping[str, Any], *, cols: int, command: str, color: bool) 
 def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, color: bool) -> List[str]:
     """All that there is about one story, or nothing when it is not among those that are shown."""
     proposed = {s["id"]: n for n, s in enumerate(told["proposed"], 1)}
-    story = next((s for s in (*told["stories"], *told["proposed"]) if s["id"] == number), None)
+    story = next((s for s in (*told["stories"], *told["proposed"], *told["ideas"]) if s["id"] == number), None)
     if story is None:
         return []
 
@@ -166,7 +166,7 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
 
     status = "proposed" if number in proposed else story["status"]
     after = [story_id(told["proposed"][n - 1]) for n in story["after"]] if number in proposed else [plain_line(name) for name in story["after"]]
-    says = {"proposed": "waits for your approval", "waiting": "needs you", "ready": "waits for you to merge it", "doing": "is being built", "todo": "next" if story.get("next") else "in the list", "done": f"done {clock(story.get('ended') or 0, time.time())}"}
+    says = {"proposed": "waits for your approval", "waiting": "needs you", "ready": "waits for you to merge it", "doing": "is being built", "todo": "next" if story.get("next") else "in the list", "idea": "an idea, not in the list yet", "done": f"done {clock(story.get('ended') or 0, time.time())}"}
     rows = fold(f"  {style(plain_line(story['title']), BOLD, FG_WHITE, enabled=color)}   {soft(says[status])}", cols - 1, hang=2)
     question = story["asks"] if number in proposed else story["why"] if status == "waiting" else ""
     if question:
@@ -180,6 +180,7 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
         rows += ["", f"  {style('What you said', BOLD, enabled=color)}", *(row for line in story["said"].splitlines() for row in fold(f"  {plain_line(line)}", cols - 1))]
     pull = story.get("pr")
     facts = [
+        plain_line(story["why"]) if status == "idea" else "",
         f"after {listed(after)}" if after else "",
         f"built by {listed([name_of(n) for n in story['built_by']])}" if story.get("built_by") else "",
         f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story.get("reviewed_by") else "",
@@ -198,7 +199,8 @@ def idea_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -
     rows: List[str] = []
     for idea in told["ideas"]:
         rows += fold(f"  {style('+', FG_CYAN, enabled=color)} {style(plain_line(idea['title']), BOLD, FG_WHITE, enabled=color)}", cols - 1, hang=2)
-        rows += fold(f"    {style(plain_line(idea['about']), FG_GRAY, enabled=color)}", cols - 1)
+        for line in filter(str.strip, (*idea["about"].splitlines(), idea["why"])):
+            rows += fold(f"    {style(plain_line(line), FG_GRAY, enabled=color)}", cols - 1)
         rows += fold(f"    {style('{0} take {1}, or {0} remove {1}'.format(command, idea['id']), DIM, FG_GRAY, enabled=color)}", cols - 1)
     return rows
 

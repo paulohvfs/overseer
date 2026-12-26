@@ -28,15 +28,16 @@ MERGERS = ("you", "overseer")
 STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dropped")
 CLOSED = ("done", "dropped")
 MAX_KEPT = 400  # stories; the oldest that are done go first
-MAX_IDEAS = 20
+MAX_IDEAS = 100
 MAX_PLANNED = 20
 MAX_TITLE = 140
+MAX_LINE = 600  # a criterion, a question or one of its answers
 MAX_TEXT = 4000
 MAX_OPTIONS = 6
 MAX_CRITERIA = 10
 BRANCH_FOLDER = "overseer/"
 _FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(.*?)```", re.DOTALL)
-_LINE_RE = r"(?im)^[ \t]*(?:[-*>][ \t]*)?`?{name}:[ \t]*(.+?)`?[ \t]*$"
+_LINE_RE = r"(?im)^[ \t]*(?:[-*>][ \t]*)?(?P<quoted>`)?{name}:[ \t]*(?P<said>.+?)(?(quoted)`?)[ \t]*$"
 _IDEA_RE = re.compile(_LINE_RE.format(name="OVERSEER_IDEA"))
 _DONE_WHEN_RE = re.compile(_LINE_RE.format(name="OVERSEER_DONE_WHEN"))
 
@@ -76,19 +77,39 @@ def slug(title: str) -> str:
     return words if len(words) <= 48 else words[:49].rpartition("-")[0] or words[:48]
 
 
-def ideas_in(text: str) -> List[str]:
-    return [one_line(found, MAX_TITLE) for found in _IDEA_RE.findall(text) if not found.startswith("<")]  # as in what it was asked
+def titled(text: str) -> Tuple[str, str]:
+    """A title for what somebody said in one go, and the whole of it as the description when the title does not have all of it."""
+    whole = _long(text)
+    title = " ".join(whole.partition("\n")[0].split())
+    if len(title) > MAX_TITLE:
+        pauses = [m.start() for m in re.finditer(r"[,;:.!?](?= )", title[: MAX_TITLE + 1]) if m.start() >= MAX_TITLE // 4]
+        title = title[: pauses[-1]] if pauses else f"{title[: MAX_TITLE - 1].rpartition(' ')[0] or title[: MAX_TITLE - 1]}…"
+    return title, whole if title != " ".join(whole.split()) else ""
+
+
+def ideas_in(text: str) -> List[Tuple[str, str]]:
+    """What a turn thinks is worth doing besides its work, each with a title and what it says about it."""
+    ideas = []
+    for said in _said(_IDEA_RE, text):
+        name, bar, about = (part.strip() for part in said.partition(" | "))
+        title, rest = titled(name if bar else said)
+        ideas.append((title, "\n\n".join(filter(None, (rest, about)))))
+    return ideas
+
+
+def _said(line_re: "re.Pattern[str]", text: str) -> List[str]:
+    return [m["said"] for m in line_re.finditer(text) if not m["said"].startswith("<")]  # as in what it was asked
 
 
 def done_when_in(text: str) -> str:
-    found = [said for said in _DONE_WHEN_RE.findall(text) if not said.startswith("<")]
+    found = _said(_DONE_WHEN_RE, text)
     return criteria(found[-1]) if found else ""
 
 
 def criteria(value: Any) -> str:
     """How one can tell that a story is done: one sentence in each line, whatever list it was."""
     lines = value if isinstance(value, list) else str(value or "").splitlines()
-    found = [_without_when(one_line(re.sub(r"^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:\[[ xX]?\]\s+)?", "", line), MAX_TITLE * 2)) for line in lines if isinstance(line, str)]
+    found = [_without_when(one_line(re.sub(r"^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:\[[ xX]?\]\s+)?", "", line), MAX_LINE)) for line in lines if isinstance(line, str)]
     return "\n".join([line for line in found if line][:MAX_CRITERIA])
 
 
@@ -102,7 +123,7 @@ def _options(raw: Any) -> List[Dict[str, str]]:
     found = []
     for option in raw if isinstance(raw, list) else []:
         given = option if isinstance(option, dict) else {"text": option}
-        text, media = (one_line(given.get(name), MAX_TITLE * 2) if isinstance(given.get(name), str) else "" for name in ("text", "media"))
+        text, media = (one_line(given.get(name), MAX_LINE) if isinstance(given.get(name), str) else "" for name in ("text", "media"))
         found.append({"text": text, "media": media})
     return found[:MAX_OPTIONS] if len(found) > 1 and all(option["text"] for option in found) else []
 
@@ -202,8 +223,8 @@ class StoryBook:
         if not text:
             raise StoryRefused("say what the story is first")
         first, _, rest = text.partition("\n")
-        title = one_line(first, MAX_TITLE)
-        about = _long("\n".join(filter(None, (first.strip() if title.endswith("…") else "", rest.strip(), about.strip()))))
+        title, whole = titled(first)
+        about = _long("\n".join(filter(None, (whole, rest.strip(), about.strip()))))
         with self._change() as data:
             story = _new(data, title, by="user", status="todo", about=about, done_when=criteria(done_when))
             stories = data["stories"]
@@ -311,16 +332,17 @@ class StoryBook:
                     back.append(story)
         return back
 
-    def add_ideas(self, texts: Iterable[str], provider: str, about: str) -> List[Story]:
-        texts, new = [text for text in texts if text], []
-        if not texts:
+    def add_ideas(self, ideas: Iterable[Tuple[str, str]], provider: str, why: str) -> List[Story]:
+        """Each idea is a title and what it says about it. The reason is where the agent noticed it."""
+        ideas, new = [idea for idea in ideas if idea[0]], []
+        if not ideas:
             return []
         with self._change() as data:
-            for text in texts:
+            for title, about in ideas:
                 known = {_same(s["title"]) for s in data["stories"]}
-                if _same(text) in known or sum(s["status"] == "idea" for s in data["stories"]) >= MAX_IDEAS:
+                if _same(title) in known or sum(s["status"] == "idea" for s in data["stories"]) >= MAX_IDEAS:
                     continue
-                idea = _new(data, text, by=provider, status="idea", why=about)
+                idea = _new(data, title, by=provider, status="idea", about=_long(about), why=why)
                 data["stories"].append(idea)
                 new.append(idea)
         return new
@@ -406,7 +428,7 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
         "needs": sum(s["status"] in ("waiting", "ready") for s in shown) + bool(proposed and not book["changes"]),
         "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],
         "planned_by": book["planned_by"], "is_new": book["is_new"], "changes": book["changes"],
-        "ideas": [{"id": s["id"], "title": s["title"], "by": s["by"], "about": s["why"]} for s in stories if s["status"] == "idea"],
+        "ideas": [{"id": s["id"], "status": "idea", "title": s["title"], "about": s["about"], "done_when": s["done_when"], "by": s["by"], "why": s["why"], "after": [], **_offered(s)} for s in stories if s["status"] == "idea"],
     }
 
 
@@ -441,6 +463,9 @@ def when_done(story: Mapping[str, Any], begins: str) -> str:
     return f"{begins} {lines[0]}" if len(lines) == 1 else "\n".join((f"{begins} all of this is true:", "", *(f"- {line}" for line in lines))) if lines else ""
 
 
+IDEA_LINE = "`OVERSEER_IDEA: <a title of a few words> | <what there is today, what to do and why, for somebody who did not see this work>`, all in that one line"
+
+
 def goal_of(story: Story, phase: str, extra: str = "") -> str:
     """The story as the goal of a turn. The reviewer judges the work against it too."""
     parts = [f"Build this story, and nothing beyond it: **{story['title']}**"]
@@ -463,13 +488,13 @@ def rules_of(story: Story, *, nonstop: bool) -> List[str]:
         "- The goal is one story. `OVERSEER_NEXT: DONE` means that all of it is there and tested, and `CONTINUE` that a part is missing.",
         *([] if story["done_when"] else ["- It does not say yet when it is done. Decide first how the user will be able to tell, and say it in a line of its own: `OVERSEER_DONE_WHEN: <one sentence>`."]),
         f"- When it cannot be finished without a choice of the user, record the choice as above and end with `PAUSE_FOR_USER`: Overseer sets the story aside{', builds the others meanwhile,' if nonstop else ''} and comes back to it with the answer.",
-        "- Something else that is worth doing is not part of it, so leave it and say it in a line of its own: `OVERSEER_IDEA: <one sentence>`. The user decides about it.",
+        "- Something else that is worth doing is not part of it, so leave it and say it in a line of its own: " + IDEA_LINE + ". The user decides about it.",
         "- If the guide lists this work, mark it there as done with the last change of the story.",
     ]
 
 
 REVIEWER_RULE = "The change has the scope of the story. Work in it that the story does not need, and that is of use without it, is a finding: it belongs to a story of its own. " \
-    "Something else that is worth doing, and that is no defect of this work, goes into a line of its own before the verdict: `OVERSEER_IDEA: <one sentence>`."
+    "Something else that is worth doing, and that is no defect of this work, goes into a line of its own before the verdict: " + IDEA_LINE + "."
 
 
 def ci_problem(name: str, log: str, url: str) -> str:
@@ -558,7 +583,7 @@ def read_plan(text: str) -> Plan:
         return [title for title in (one_line(t, MAX_TITLE) for t in data[name] if isinstance(t, str)) if title][:30] if isinstance(data.get(name), list) else []
 
     if not data["stories"]:
-        return Plan("", [], [], [], False, one_line(data.get("nothing"), 300) or "The planner found nothing left to do")
+        return Plan("", [], [], [], False, one_line(data.get("nothing"), MAX_LINE) or "The planner found nothing left to do")
     phase = one_line(data.get("phase"), MAX_TITLE)
     if not phase:
         raise PlanProblem("`phase` has no name")
@@ -566,16 +591,16 @@ def read_plan(text: str) -> Plan:
         raise PlanProblem(f"it has {len(data['stories'])} stories, and {MAX_PLANNED} is the most for a phase")
     stories: List[Dict[str, Any]] = []
     for number, raw in enumerate(data["stories"], 1):
-        title = one_line(raw.get("title"), MAX_TITLE) if isinstance(raw, dict) else ""
+        title, whole = titled(raw["title"]) if isinstance(raw, dict) and isinstance(raw.get("title"), str) else ("", "")
         done_when = criteria(raw.get("done_when")) if title else ""
         if not title or not done_when:
             raise PlanProblem(f"story {number} needs a `title` and a `done_when`")
         after = raw.get("after") if isinstance(raw.get("after"), list) else []
         if not all(type(n) is int and 1 <= n < number for n in after):
             raise PlanProblem(f"`after` of story {number} may only have the numbers of stories before it")
-        asks = one_line(raw.get("asks"), 300)
+        asks = one_line(raw.get("asks"), MAX_LINE)
         options = _options(raw.get("options")) if asks else []
-        stories.append({"title": title, "about": _long(raw["about"]) if isinstance(raw.get("about"), str) else "", "done_when": done_when, "after": sorted({n - 1 for n in after}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
+        stories.append({"title": title, "about": _long("\n\n".join(filter(None, (whole, raw["about"] if isinstance(raw.get("about"), str) else "")))), "done_when": done_when, "after": sorted({n - 1 for n in after}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
     return Plan(phase, titles("before"), titles("later"), stories, data.get("new_plan") is True, "")
 
 

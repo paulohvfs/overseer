@@ -1127,7 +1127,8 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
             page = files.get("/index.html" if parsed.path == "/" else parsed.path)
             if page is not None:  # the same for everybody, and with nothing of the user in it
                 kind = "application/manifest+json" if page.suffix == ".webmanifest" else ASSET_SUFFIXES.get(page.suffix) or mimetypes.guess_type(page.name)[0] or "application/octet-stream"
-                self._send(200, page.read_bytes(), f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
+                body = page.read_bytes().replace(b"@VERSION@", __version__.encode()) if parsed.path == "/panel.js" else page.read_bytes()
+                self._send(200, body, f"{kind}; charset=utf-8" if kind.startswith("text/") or kind.endswith("javascript") else kind, _PAGE_POLICY)
                 return
             if parsed.path == "/api/alert":  # asked by the worker of the page, which has no key: only the secret of its alerts
                 said = panel.alerts.ask(self.headers.get("X-Overseer-Alert", ""))

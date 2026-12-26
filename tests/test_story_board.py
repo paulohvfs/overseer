@@ -53,7 +53,7 @@ class TestRows(BoardCase):
         self.book.update(4, status="waiting", why="Which bell should ring?", after=[])
         self.book.update(5, status="ready", pr=PR, after=[], why="GitHub asks for a second approval")
         self.book.update(6, status="ready", branch="overseer/a-gull", after=[])
-        self.book.add_ideas(["Let the gulls sleep"], "claude", "Claude noticed it")
+        self.book.add_ideas([("Let the gulls sleep", "They cry all night.")], "claude", "Claude noticed it")
 
     def test_all_of_one_story(self) -> None:
         def read(number: int, **what: Any) -> str:
@@ -165,7 +165,7 @@ class TestCommands(BoardCase):
         self.assertEqual(self.book.read()["stories"][1]["said"], "Which?\nAnswer: The left one")
         self.book.update(1, status="waiting", why="Which?")
         self.assertEqual(self.do("reply 1", running=True), "  ✓ “A” goes on")
-        self.book.add_ideas(["Paint it"], "claude", "x")
+        self.book.add_ideas([("Paint it", "It is grey.\nEven by day.")], "claude", "Claude noticed it")
         self.assertEqual(self.do("take 4"), "  ✓ “Paint it” is at the end of the list")
         self.book.update(3, status="ready")
         self.assertEqual(self.do("merged 3"), "  ✓ “Mine” is done")
@@ -188,6 +188,9 @@ class TestCommands(BoardCase):
 
         self.assertIn("left no idea", (shown("ideas") or [""])[0])
         self.assertIsNone(shown("ideas are good"))
+        self.book.add_ideas([("Paint it", "It is grey.\nEven by day.")], "claude", "Claude noticed it")
+        self.assertEqual(shown("ideas"), ["  + Paint it", "    It is grey.", "    Even by day.", "    Claude noticed it", "    /stories take 1, or /stories remove 1"])
+        self.assertEqual(shown("1"), ["  Paint it   an idea, not in the list yet", "", "  It is grey.", "  Even by day.", "", "  Claude noticed it"])
         self.assertIsNone(shown("add help"))
         text = " ".join("\n".join(shown("help") or []).split())
         for form, what in FORMS:

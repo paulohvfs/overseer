@@ -50,7 +50,7 @@ Add one at any time, also while a run goes on: "Add a story" in the panel, or `/
 
 If you do not say when it is done, the agent that builds it decides that first, and the review holds it to that.
 
-While they work, the agents also notice things that do not belong to the story. They leave them as ideas at the end of the page, and nothing happens with an idea until you make it a story.
+While they work, the agents also notice things that do not belong to the story. They leave them as ideas at the end of the page, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. You can also open one and edit it first.
 
 ## How they are delivered
 

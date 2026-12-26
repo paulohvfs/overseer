@@ -166,6 +166,12 @@ class TestWhoMayUseIt(PanelCase):
         self.assertEqual((code, made["id"] in [p["id"] for p in self.get("projects")["projects"]]), (200, True))
         self.assertNotIn("alpha", [r["name"] for r in self.get("found")["found"]])
 
+    def test_the_page_knows_which_version_it_is(self) -> None:
+        with mock.patch.object(panel, "__version__", "9.8.7"):
+            script = self.ask("/panel.js", X_Overseer_Token="")[1].decode()
+        self.assertIn("const VERSION = '9.8.7';", script)
+        self.assertNotIn("@VERSION@", script)
+
     def test_the_page_needs_no_token_and_tells_nothing(self) -> None:
         code, page = self.ask("/", X_Overseer_Token="")
         self.assertEqual(code, 200)
@@ -488,7 +494,7 @@ class TestStories(PanelCase):
         self.assertEqual([(s["title"], s["done_when"]) for s in self.told()["stories"]], [("Mine", "it works"), ("A bell", "it rings")])
         self.book.update(1, status="waiting", why="Which?")
         self.assertEqual(self.do("reply", 1, text="That one")[0], 200)
-        self.book.add_ideas(["Paint it"], "claude", "x")
+        self.book.add_ideas([("Paint it", "")], "claude", "x")
         self.assertEqual(self.do("take", 4)[0], 200)
         self.book.update(3, status="ready")
         self.assertEqual(self.do("merged", 3), (200, {}))
