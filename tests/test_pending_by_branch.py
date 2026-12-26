@@ -262,7 +262,7 @@ class TestRewrittenOnAnotherBranch(BranchCase):
         self.verdicts = [False]
         h.run()
         self.assertEqual((self.ranges(h)[1:], h.origin_ref("fix")), ([f"{base}..{amended}"], ""))
-        self.assertRegex(h.notices(), r"1 local commit\(s\) since \w+ have no approval yet")
+        self.assertRegex(h.notices(), r"1 earlier commit since \w+ has no approval yet")
         h.run()
         self.assertEqual((self.ranges(h)[2:], h.origin_ref("fix")), ([f"{base}..{amended}"], amended))
         # Approved there, and only there. What the user adds goes along, amended or not.
@@ -353,7 +353,7 @@ class TestRewrittenOnAnotherBranch(BranchCase):
         users = _own_commit(h, "user.txt")
         h.run()
         self.assertEqual(self.ranges(h)[2:], [f"{users}..{h.head()}"])
-        self.assertIn("1 commit(s) that neither Overseer nor an agent made", h.notices())
+        self.assertIn("1 commit that no agent made", h.notices())
 
     def test_without_a_reflog(self) -> None:
         h = self.rejected_on("a", turn=_first_turn_only)
@@ -378,7 +378,7 @@ class TestRewrittenOnAnotherBranch(BranchCase):
         h.run()
         self.assertEqual(h.calls[2][0], "antigravity")
         self.assertEqual(h.review_calls()[1:], [("codex", "review")])  # both wrote it, and antigravity did last
-        self.assertIn("approved by codex, which wrote part of it", h.notices())
+        self.assertIn("Approved by Codex, which wrote part of it", h.notices())
 
 
 class TestRecognisedByAuthorAndDate(BranchCase):

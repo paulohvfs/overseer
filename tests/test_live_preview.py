@@ -194,8 +194,15 @@ class TestLivePreview(unittest.TestCase):
         with self.live, self._spinner():
             self.term.type(b"half a thought")
             self.assertTrue(self._typed("half a thought"))
-        self.assertTrue(wait_for(lambda: 'typed but not sent: "half a thought"' in self.term.screen()), self.term.screen())
+        self.assertTrue(wait_for(lambda: "Not sent: half a thought" in self.term.screen()), self.term.screen())
         self.assertEqual(self.lines, [])
+
+    def test_a_wait_shows_what_is_typed_and_goes_on_counting(self) -> None:
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}), self.live:
+            with ThinkingSpinner(self.term.stdout, "", "Waiting", input_preview_fn=self.live.current_buffer, waits_since=time.monotonic() - 3600):
+                self.term.type(b"/resu")
+                self.assertTrue(wait_for(lambda: "◷ Waiting  1 h 0 min\r\n› /resu" in self.term.screen()), self.term.screen())
+        self.assertNotIn("⠋", self.term.screen())
 
     def test_no_color_still_draws_the_text_but_without_color_codes(self) -> None:
         with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
@@ -203,7 +210,7 @@ class TestLivePreview(unittest.TestCase):
                 with self._spinner():
                     self.term.type(b"plain")
                     self.assertTrue(wait_for(lambda: "plain" in self.term.screen()))
-            self.assertTrue(wait_for(lambda: "not sent" in self.term.screen()))
+            self.assertTrue(wait_for(lambda: "Not sent: plain" in self.term.screen()))
         self.assertNotRegex(self.term.screen(), r"\x1b\[[0-9;]*m")
 
     def test_restore_terminal_works_at_any_time_and_more_than_once(self) -> None:

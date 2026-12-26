@@ -43,7 +43,7 @@ class TestDestination(PushCase):
         h = self.loop(_step, pre=tracks_fork)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertEqual(h.remote_ref("feat/x", fork), self.head(h))
-        self.assertIn("pushed: fork ", h.out.getvalue())
+        self.assertIn("Pushed 1 commit to fork/", h.out.getvalue())
         self.assertFalse(h.ov.loop_failed)
 
     def test_push_remote_of_the_branch_wins_over_the_one_it_tracks(self) -> None:
@@ -130,10 +130,10 @@ class TestAgentSwitchesBranches(PushCase):
     def _assert_refused(self, h: LoopHarness, *names: str) -> None:
         self.assertTrue(h.ov.loop_failed)
         self.assertEqual(h.review_turns(), 1)
-        notice = next(line for line in h.out.getvalue().splitlines() if "not pushed: " in line)
+        notice = next(line for line in h.out.getvalue().splitlines() if "Not pushed: " in line)
         for name in names:
             self.assertIn(name, notice)
-        self.assertNotIn("goal completed", h.out.getvalue())
+        self.assertNotIn("the goal is reached", h.out.getvalue())
 
     def test_branch_that_was_there_before_gets_nothing_until_the_loop_runs_there(self) -> None:
         h = self._starting_on_feature(lambda h: git(h.repo, "checkout", "-q", "main"))
@@ -143,7 +143,7 @@ class TestAgentSwitchesBranches(PushCase):
         self.assertEqual((h.remote_branches(), h.remote_ref("main")), (["main"], before))
         approved = self.head(h)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn(f"pushed: origin {approved[:7]}:main", h.out.getvalue())
+        self.assertIn("Pushed 1 commit to origin/main", h.out.getvalue())
         self.assertEqual(h.review_turns(), 2, "the approved commit was reviewed again")
         self.assertFalse(h.ov.loop_failed, h.out.getvalue())
 
@@ -205,7 +205,7 @@ class TestPushThatFails(PushCase):
         h.ov.run_autonomous_loop("Build feature", max_steps=3)
         self.assertEqual(h.impl_turns(), 1)
         self.assertEqual(git(h.repo, "rev-parse", "HEAD~1"), before)
-        self.assertIn("push failed (", h.out.getvalue())
+        self.assertIn("Not pushed: ", h.out.getvalue())
         self.assertTrue(h.ov.loop_failed)
 
     def test_missing_remote_is_named_and_a_directory_called_origin_does_not_replace_it(self) -> None:
@@ -217,7 +217,7 @@ class TestPushThatFails(PushCase):
 
         h = self.loop(_step, pre=directory_instead_of_remote)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("push failed (no remote is configured for `main` and there is no `origin`)", h.out.getvalue())
+        self.assertIn("Not pushed: no remote is configured for `main` and there is no `origin`", h.out.getvalue())
         self.assertEqual(h.remote_branches(h.repo / "origin"), [])
         self.assertTrue(h.ov.loop_failed)
 

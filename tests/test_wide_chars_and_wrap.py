@@ -6,7 +6,7 @@ import re
 import unicodedata
 import unittest
 
-from overseer.ui import format_response_block, format_spinner_line
+from overseer.ui import format_response_block, format_spinner_line, format_typed_line
 
 _INVISIBLE_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x1b\\|\x07)")
 
@@ -39,11 +39,11 @@ class TestWideCharacters(unittest.TestCase):
                     line = format_spinner_line("⠋", "codex", message, 12, max_cols=cols, color=False)
                     self.assertLessEqual(_display_width(line), cols)
 
-    def test_spinner_input_preview_with_cjk_text_fits_the_terminal(self) -> None:
+    def test_typed_line_with_cjk_text_fits_the_terminal(self) -> None:
         preview = "请修复登录页面的错误并且添加测试用例" * 4
         for cols in (40, 60, 80):
             with self.subTest(cols=cols):
-                line = format_spinner_line("⠋", "codex", "", 12, max_cols=cols, color=False, input_preview=preview)
+                line = format_typed_line(preview, max_cols=cols, color=False)
                 self.assertLessEqual(_display_width(line), cols)
 
 

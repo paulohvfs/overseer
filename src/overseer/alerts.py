@@ -255,7 +255,7 @@ class Alerts:
 # --- What is worth an alert -----------------------------------------------------------------------------------------
 
 Seen = Dict[str, Any]
-_BY_THE_USER_RE = re.compile(r"by user request|the wait is over|^will pause|^stopping")
+_BY_THE_USER_RE = re.compile(r"as you asked|by user request|the wait is over|^will pause|^pausing after|^stopping", re.IGNORECASE)
 
 
 def news(before: Optional[Seen], seen: Seen) -> List[Tuple[str, str]]:

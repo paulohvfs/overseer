@@ -126,7 +126,7 @@ class TestContinueExitCode(unittest.TestCase):
             sb.write_config({"verify_command": "exit 1"})
             sb.reply("codex", "Suggested commit: feat: x\nOVERSEER_NEXT: DONE\n", touch=True)
             rc, out, _err = sb.run_cli(["--no-review", "continue", "--max-steps", "2"])
-            self.assertIn("verification failed", out)
+            self.assertIn("The checks failed: exit 1", out)
             self.assertEqual(rc, 1)
 
 

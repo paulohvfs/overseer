@@ -78,15 +78,15 @@ class TestCommandTable(LiveCase):
                             h.ov._quota_reader.join(30)
                     else:
                         self.repl(h, name)
-                    said = h.out.getvalue()[start:].replace(f"› {name}\n", "").replace("closed.", "")
+                    said = h.out.getvalue()[start:].replace(f"› {name}\n", "").replace("Closed", "")
                     self.assertRegex(said, r"[a-z]{3}")
-                    self.assertNotIn("unknown command", said)
+                    self.assertNotIn("There is no command", said)
                     self.assertEqual((h.calls, h.ov.queued_prompt_count()), ([], 0))
 
     def test_unknown_command_typed_during_a_turn_is_not_queued(self) -> None:
         h = self.chat(lambda _ov, _n: None)
         h.ov.handle_live_line("/foo bar")
-        self.assertIn("unknown command `/foo`", h.out.getvalue())
+        self.assertIn("There is no command `/foo`", h.out.getvalue())
         self.assertEqual(h.ov.queued_prompt_count(), 0)
 
     def test_bare_exit_typed_during_a_turn_is_not_queued(self) -> None:
@@ -98,7 +98,7 @@ class TestCommandTable(LiveCase):
     def test_command_of_a_running_turn_is_explained_at_the_prompt(self) -> None:
         h = self.chat(lambda _ov, _n: None)
         self.repl(h, "/stop")
-        self.assertIn("`/stop` works only while a turn or the loop is running", h.out.getvalue())
+        self.assertIn("`/stop` works only while an agent works", h.out.getvalue())
 
     def test_text_after_a_command_without_arguments_does_not_run_it(self) -> None:
         h = self.chat(lambda _ov, _n: None)
@@ -106,7 +106,7 @@ class TestCommandTable(LiveCase):
         self.assertEqual(h.ov.session.load()["turn_count"], 2)
         h.ov.handle_live_line("/stop the flaky test from running")
         self.assertFalse(h.ov._stop_is_requested())
-        self.assertEqual(h.out.getvalue().count("takes no argument"), 2)
+        self.assertEqual(h.out.getvalue().count("takes nothing after it"), 2)
 
     def test_help_lists_every_command(self) -> None:
         h = self.chat(lambda _ov, _n: None)
@@ -128,7 +128,7 @@ class TestSteer(LiveCase):
     def test_steer_without_an_active_turn_is_a_queued_prompt(self) -> None:
         h = self.chat(lambda _ov, _n: None)
         h.ov.handle_live_line("/steer use tabs")
-        self.assertIn('no turn to redirect right now: queued (#1): "use tabs"', h.out.getvalue())
+        self.assertIn('No agent works right now, so it goes into the next step', h.out.getvalue())
         self.assertEqual(h.ov.drain_queued_prompts(), ["use tabs"])
 
     def _instruction_after_steers(self, turn: str, *steers: str) -> str:
@@ -174,7 +174,7 @@ class TestSteer(LiveCase):
         implement = [prompt for _name, role, prompt in h.prompts if role == "implement"]
         self.assertEqual(len(implement), 2)
         self.assertIn("Live user instruction (highest priority):\n- use tabs", implement[1])
-        self.assertIn("queued for the next step", h.out.getvalue())
+        self.assertIn("it goes into the next step", h.out.getvalue())
 
     def test_turn_steered_too_many_times_pauses_and_keeps_the_last_steer(self) -> None:
         def turn(ov: Overseer, n: int) -> Optional[str]:
@@ -227,7 +227,7 @@ class TestStop(LiveCase):
         h.ov._agy_usage_runner = stop_and_run
         outcomes = h.ov.run_autonomous_loop("Build feature", max_steps=2)
         self.assertEqual(h.calls, [])
-        self.assertEqual([(o.status, o.pause_reason) for o in outcomes], [("PAUSED", "stopped by user request")])
+        self.assertEqual([(o.status, o.pause_reason) for o in outcomes], [("PAUSED", "stopped, as you asked")])
 
     def test_commands_typed_after_quotas_do_not_wait_for_agy(self) -> None:
         h = self.loop(self.feature)
@@ -244,13 +244,13 @@ class TestStop(LiveCase):
             h.ov.handle_live_line(line)
         self.assertTrue(h.ov._stop_is_requested())
         self.assertTrue(asked.wait(30))
-        self.assertIn("already reading", h.out.getvalue())
-        self.assertNotIn("implement:", h.out.getvalue())
+        self.assertIn("Already reading", h.out.getvalue())
+        self.assertNotIn("builds next", h.out.getvalue())
         answer.set()
         reader = h.ov._quota_reader
         assert reader is not None
         reader.join(30)
-        self.assertEqual(len(re.findall("implement: codex", h.out.getvalue())), 1)
+        self.assertEqual(len(re.findall("Codex +builds next", h.out.getvalue())), 1)
 
     def test_error_in_quotas_is_told(self) -> None:
         h = self.loop(self.feature)
@@ -259,7 +259,7 @@ class TestStop(LiveCase):
             reader = h.ov._quota_reader
             assert reader is not None
             reader.join(30)
-        self.assertIn("could not read the quotas: disk is full", h.out.getvalue())
+        self.assertIn("Could not read the quotas: disk is full", h.out.getvalue())
 
     def test_stop_typed_as_the_agent_hits_its_limit_starts_no_handover(self) -> None:
         def turn(ov: Overseer, _n: int) -> Optional[str]:
@@ -267,15 +267,15 @@ class TestStop(LiveCase):
             return "RATE_LIMIT"
 
         h = self.chat(turn)
-        self.assertEqual(h.ov.ask("task").pause_reason, "stopped by user request")
+        self.assertEqual(h.ov.ask("task").pause_reason, "stopped, as you asked")
         self.assertEqual(len(h.calls), 1)
-        self.assertNotIn("handover", h.out.getvalue())
+        self.assertNotIn("takes over", h.out.getvalue())
 
     def test_stop_typed_during_the_commit_starts_no_verify_review_or_push(self) -> None:
         h = self.loop(self.feature, verify_command="true")
         before = h.remote_ref("main")
         self.stop_after_commit(h)
-        self.assertNotIn("running verify command", h.out.getvalue())
+        self.assertNotIn("The checks", h.out.getvalue())
         self.assertEqual(h.review_turns(), 0)
         self.assertEqual(h.remote_ref("main"), before)
         self.assertTrue(h.ov.loop_failed)
@@ -285,7 +285,7 @@ class TestStop(LiveCase):
         before = h.remote_ref("main")
         self.stop_after_commit(h)
         self.assertEqual(h.remote_ref("main"), before)
-        self.assertIn("not pushed: stopped by user request", h.out.getvalue())
+        self.assertIn("Not pushed: stopped, as you asked", h.out.getvalue())
 
     def test_approved_commit_held_back_by_stop_goes_with_the_next_push(self) -> None:
         def review(h: LoopHarness, n: int) -> Optional[str]:
@@ -321,7 +321,7 @@ class TestStop(LiveCase):
         h = self.chat(turn)
         self.repl(h, "first task")
         self.assertEqual(self.asked(h), ["first task", "new idea"])
-        self.assertIn("2 instruction(s) typed before /stop discarded", h.out.getvalue())
+        self.assertIn("2 prompts from before /stop are dropped", h.out.getvalue())
 
     def test_resume_does_not_cancel_a_stop(self) -> None:
         def turn(ov: Overseer, n: int) -> Optional[str]:
@@ -330,9 +330,9 @@ class TestStop(LiveCase):
             return "STEERED"
 
         h = self.chat(turn)
-        self.assertEqual(h.ov.ask("task").pause_reason, "stopped by user request")
-        self.assertIn("already stopping", h.out.getvalue())
-        self.assertNotIn("continuing", h.out.getvalue())
+        self.assertEqual(h.ov.ask("task").pause_reason, "stopped, as you asked")
+        self.assertIn("Already stopping", h.out.getvalue())
+        self.assertNotIn("Going on", h.out.getvalue())
 
     def test_stop_ends_with_the_turn_it_was_typed_in(self) -> None:
         def turn(ov: Overseer, n: int) -> Optional[str]:
@@ -357,7 +357,7 @@ class TestQueue(LiveCase):
         h = self.chat(turn)
         self.repl(h, "first task", "/queue")
         self.assertEqual(self.asked(h), ["first task"])
-        self.assertIn("[1] then add tests", h.out.getvalue())
+        self.assertIn("  1  then add tests", h.out.getvalue())
 
     def test_queue_clear_drops_prompts_that_wait_behind_a_queued_one(self) -> None:
         def turn(ov: Overseer, n: int) -> Optional[str]:
@@ -376,7 +376,7 @@ class TestQueue(LiveCase):
 
         h = self.loop(turn)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("1 queued prompt(s) not used by this run", h.out.getvalue())
+        self.assertIn("1 queued prompt that this run did not use stays for the next one", h.out.getvalue())
         self.assertEqual(h.ov.queued_prompt_count(), 1)
 
 
@@ -395,13 +395,13 @@ class TestInterrupt(LiveCase):
         return h.out.getvalue()
 
     def test_ctrl_c_in_a_prompt_says_how_many_queued_prompts_it_drops(self) -> None:
-        self.assertIn("interrupted — back at prompt. 2 queued prompt(s) discarded.\n", self._interrupted("first turn", "use tabs", "rename it"))
+        self.assertIn("Interrupted: back at the prompt, without the 2 prompts that waited\n", self._interrupted("first turn", "use tabs", "rename it"))
 
     def test_ctrl_c_in_the_loop_says_how_many_queued_prompts_it_drops(self) -> None:
-        self.assertIn("interrupted — back at prompt. 1 queued prompt(s) discarded.\n", self._interrupted("/continue the goal", "use tabs"))
+        self.assertIn("Interrupted: back at the prompt, without the prompt that waited\n", self._interrupted("/continue the goal", "use tabs"))
 
     def test_ctrl_c_says_nothing_about_an_empty_queue(self) -> None:
-        self.assertIn("interrupted — back at prompt.\n", self._interrupted("first turn"))
+        self.assertIn("Interrupted: back at the prompt\n", self._interrupted("first turn"))
 
 
 class TestAgentThatCannotRun(LiveCase):

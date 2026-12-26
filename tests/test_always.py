@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,7 +63,7 @@ class TestAlways(unittest.TestCase):
         return (live.read_json(h.repo / ".overseer" / live.LIVE_NAME) or {}).get(name)
 
     def waits(self, h: Harness, times: int = 1) -> None:
-        self.assertTrue(wait_for(lambda: h.notices().count("the next try is at") == times and self.told(h, "phase") == "waiting"), h.notices())
+        self.assertTrue(wait_for(lambda: len(re.findall(r"Everyone is out of quota|Next try at", h.notices())) == times and self.told(h, "phase") == "waiting"), h.notices())
 
     @unittest.skipUnless(sys.platform == "darwin", "only a Mac has caffeinate")
     def test_the_mac_stays_awake_only_while_the_loop_runs(self) -> None:
@@ -81,7 +82,7 @@ class TestAlways(unittest.TestCase):
                 h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), one_commit)
                 h.ov.run_autonomous_loop("Build", draw_header=False, always=always)
                 self.assertEqual(sum(role not in REVIEW_ROLES for _, role in h.calls), rounds)
-                self.assertEqual("this round found nothing left to do" in h.notices(), always)
+                self.assertEqual("Nothing is left to do" in h.notices(), always)
                 self.assertFalse(h.ov.loop_failed)
                 self.assertIsNone(h.ov.store.read_lock())
 
@@ -89,10 +90,11 @@ class TestAlways(unittest.TestCase):
         h = Harness(self.root, one_commit, codex_5h=95.0, agy=(99.0, 99.0))
         with self.running(h) as thread:
             self.waits(h)
+            self.assertRegex(h.notices(), r"Everyone is out of quota\. \w+ is back (at|on) ")
             self.assertEqual(h.calls, [])
             self.assertIsNotNone(h.ov.store.read_lock())  # nobody else gets into the repository meanwhile
             h.ov.enqueue_prompt("draw a cat")  # nobody can take it: it must not start a round
-            self.assertFalse(wait_for(lambda: bool(h.calls) or h.notices().count("the next try is at") > 1, timeout=0.4))
+            self.assertFalse(wait_for(lambda: bool(h.calls) or h.notices().count("Everyone is out of quota") > 1, timeout=0.4))
             live.send_request(h.repo, "resume")
             self.waits(h, times=2)
             write_codex_quota(h.home, 15.0, 20.0)
@@ -100,12 +102,16 @@ class TestAlways(unittest.TestCase):
                 live.send_request(h.repo, "resume")
                 self.ends(thread)
         self.assertIn("draw a cat", h.prompts[0][2])
-        self.assertIn("this round found nothing left to do", h.notices())
+        self.assertIn("Nothing is left to do", h.notices())
 
     def test_it_looks_for_quota_from_time_to_time(self) -> None:
         h = Harness(self.root, one_commit, codex_5h=95.0, agy=(99.0, 99.0))
         with mock.patch.object(orchestrator, "QUOTA_LOOK_SECONDS", 0.05), self.running(h) as thread:
-            self.assertTrue(wait_for(lambda: h.notices().count("the next try is at") >= 3))
+            looks = mock.Mock(side_effect=h.ov._somebody_can_build)
+            with mock.patch.object(h.ov, "_somebody_can_build", looks):
+                self.assertTrue(wait_for(lambda: looks.call_count >= 7))
+            self.assertEqual(h.notices().count("Everyone is out of quota"), 1, "it is told once, and not at each look")
+            self.assertNotIn("Paused", h.notices())
             write_codex_quota(h.home, 15.0, 20.0)
             self.ends(thread)
         self.assertTrue((h.repo / "feature.txt").exists())
@@ -199,7 +205,7 @@ class TestAlways(unittest.TestCase):
 
         def preflight() -> object:  # the second round begins with this
             seen.append(1)
-            if any(role not in REVIEW_ROLES for _, role in h.calls) and "another round" in h.notices():
+            if any(role not in REVIEW_ROLES for _, role in h.calls) and "Another round" in h.notices():
                 h.ov.handle_live_line("/stop")
             return real()
 
@@ -228,8 +234,8 @@ class TestAlways(unittest.TestCase):
 
         h = Harness(self.root, turn)
         h.ov.ask("hello")
-        self.assertIn("this is a single turn, not the loop", h.notices())
-        self.assertIn("usage: /always [on|off]", h.notices())
+        self.assertIn("This is a single turn and not the loop", h.notices())
+        self.assertIn("Usage: /always [on|off]", h.notices())
 
     def test_the_command_line(self) -> None:
         h = Harness(self.root, one_commit)

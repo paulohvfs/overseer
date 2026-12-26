@@ -62,6 +62,7 @@ class ProviderQuota:
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT
     read_at: Optional[float] = None  # when the CLI told these numbers
     costs: Dict[str, Cost] = dataclasses.field(default_factory=dict)  # by job, once some turns were measured
+    account: str = ""  # where its CLI keeps the login
 
     def windows(self) -> Dict[str, Tuple[float, float]]:
         """By name, those that are known: the percentage used, and when it begins again."""
@@ -774,16 +775,3 @@ def collect_all_quotas(
                 no_data_reason="custom provider, usage unknown",
             )
     return quotas
-
-
-def format_quota_line(q: ProviderQuota, now: Optional[float] = None) -> str:
-    if q.weekly is None or q.five_hour is None:
-        return f"{q.provider:11s}: {q.status} ({q.reason})"
-    when = time.strftime("%m/%d %H:%M", time.localtime(q.weekly.resets_at))
-    stale_tag = " [stale]" if q.stale else ""
-    extra = "" if q.eligible else f" [{q.status}: {q.reason}]"
-    return (
-        f"{q.provider:11s}: {window_tag(q.five_hour, '5h')} {q.five_hour.used_pct:3.0f}%  "
-        f"{window_tag(q.weekly, 'wk')} {q.weekly.used_pct:3.0f}% (reset {when})  "
-        f"headroom {q.headroom_per_hour(now):.2f}%/h{stale_tag}{extra}"
-    )

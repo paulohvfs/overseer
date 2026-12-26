@@ -393,7 +393,7 @@ class TestGuessedVisualRole(unittest.TestCase):
                 (pathlib.Path(td) / "bin" / name).unlink()
             self.assertTrue(h.ov.ask(text).ok)
             h.ov.session.set_pinned_role("visual")
-            self.assertIn("vision-capable", h.ov.ask(text).pause_reason)
+            self.assertIn("needs to look at pictures", h.ov.ask(text).pause_reason)
             self.assertEqual(h.calls, [("codex", "chat")])
 
 
@@ -583,7 +583,7 @@ class TestNoticeOfAReadOnlyTurn(unittest.TestCase):
 
     def test_a_guessed_role_is_told_once(self) -> None:
         told = self.told("Explain the router")
-        self.assertEqual(told.count("this turn is read-only: its role, explore, was guessed from your text."), 1)
+        self.assertEqual(told.count("This turn is read-only: its role, explore, was guessed from your text"), 1)
 
     def test_a_role_that_writes_or_that_the_user_chose_is_not(self) -> None:
         for text, options in (("Fix the typo", {}), ("Explain the router", {"role": "explore"}), ("Explain the router", {"pinned": "explore"})):

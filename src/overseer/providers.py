@@ -145,6 +145,12 @@ def parse_control_signal(text: str) -> Tuple[str, str]:
     return found
 
 
+REJECTED_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_REVIEW{SIGNAL_COLON}REJECTED(?![a-z0-9])")
+# Narrower than the others, because it releases a push: no quote, list, diff or indented code marker
+# before it, and nothing after it.
+APPROVED_RE = re.compile(rf"(?i)^ {{0,3}}(?:#+ +)?[*`_]*OVERSEER_REVIEW{SIGNAL_COLON}APPROVED[\s*`_.]*$")
+
+
 _CONTROL_LINE = re.compile(r"[\s>*_`-]*OVERSEER_[A-Z]+\s*:")
 _LIST_MARKER = r"(?:[-*+•]|\d+[.)])\s+"
 _COMMIT_LABEL = re.compile(
@@ -281,6 +287,27 @@ def next_fence(fence: str, line: str) -> str:
     if match and not fence:
         return match.group(1)
     return "" if match and match.group(1).startswith(fence) and not match.group(2).strip() else fence
+
+
+def _in_code_block(lines: List[str]) -> bool:
+    """Whether a fenced code block is still open after these lines."""
+    fence = ""
+    for line in lines:
+        fence = next_fence(fence, line)
+    return bool(fence)
+
+
+def parse_review_verdict(text: str) -> str:
+    """Returns APPROVED, REJECTED or "" (no verdict).
+
+    Fails closed: a rejection line counts wherever it is, even with text after it, and an approval
+    counts only as the closing line of the reply, outside any quote or code block. Elsewhere it may be
+    a line the reviewer is only talking about.
+    """
+    if REJECTED_RE.search(text or ""):
+        return "REJECTED"
+    *body, closing = (text or "").rstrip().split("\n")
+    return "APPROVED" if APPROVED_RE.match(closing) and not _in_code_block(body) else ""
 
 
 def _lines_outside_code_blocks(text: str) -> List[str]:

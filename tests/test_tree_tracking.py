@@ -84,7 +84,7 @@ class TestUnfinishedStep(TrackingCase):
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertEqual(self.committed(h), ["half.txt", "rest.txt"])
         self.assertEqual(h.review_turns(), 1)
-        self.assertIn("1 uncommitted path(s) left by earlier agent turns", h.out.getvalue())
+        self.assertIn("1 file from earlier turns goes into the next commit", h.out.getvalue())
 
     def test_fix_that_ends_together_with_a_stop_is_not_committed(self) -> None:
         def turn(h: LoopHarness, n: int) -> Optional[str]:
@@ -153,7 +153,7 @@ class TestOwnership(TrackingCase):
         h = self.loop(turn)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertEqual(self.committed(h), ["feature.txt"])
-        self.assertIn("a git repository of its own", h.out.getvalue())
+        self.assertIn("a Git repository of its own", h.out.getvalue())
         self.assertIn("nested/", h.out.getvalue())
 
     def test_nested_repository_that_was_there_already_is_not_announced(self) -> None:
@@ -163,14 +163,14 @@ class TestOwnership(TrackingCase):
 
         h = self.loop(lambda h, _n: write(h, "feature.txt"), pre=clone)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertNotIn("a git repository of its own", h.out.getvalue())
+        self.assertNotIn("a Git repository of its own", h.out.getvalue())
 
 
 class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
     """A commit takes a file whole, so the edits of the user in it go in only after a second run said yes."""
 
-    BOTH = "you and an agent both changed "
-    VERIFY = "may also carry what changed while the verify command or a hook ran, by it or by you, in files the agents changed too: "
+    BOTH = "You and an agent both changed "
+    VERIFY = "may also have what changed while the checks or a hook ran, by them or by you, in files the agents changed too: "
 
     def _pause_first(self, h: LoopHarness, n: int) -> Optional[str]:
         if n > 1:
@@ -194,8 +194,8 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
         self.assertIn(self.BOTH + names + ",", printed)
         self.assertTrue(h.ov.loop_failed)
         self.assertEqual(git(h.repo, "rev-parse", "HEAD"), head)
-        self.assertNotIn("local commit created", printed)
-        self.assertNotIn("goal completed", printed)
+        self.assertNotIn("Committed", printed)
+        self.assertNotIn("the goal is reached", printed)
 
     def test_the_loop_pauses_before_the_commit_and_the_next_run_lets_the_edits_go_in(self) -> None:
         def turn(h: LoopHarness, n: int) -> None:
@@ -250,14 +250,14 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
                 self._commit_the_first_hunk(h, "doc.txt")
                 if not finished:  # nothing was asked about the edits in it yet
                     self.assertIn(self.BOTH + "doc.txt,", self._run(h))
-                self.assertNotIn("no agent touched", self._run(h))
+                self.assertNotIn("of yours", self._run(h))
                 self.assertEqual((h.ov.loop_failed, self.committed(h), self.status(h)), (False, ["code.txt", "doc.txt"], []))
                 self.assertEqual(h.remote_grep("agent"), ["doc.txt"])
 
     def _assert_the_rest_waits(self, h: LoopHarness, line: str) -> None:
         """The loop asks about doc.txt once, and what the agent wrote there goes up with a review."""
         self.assertIn(self.BOTH + "doc.txt,", self._run(h))
-        self.assertNotIn("no agent touched", self._run(h))
+        self.assertNotIn("of yours", self._run(h))
         self.assertEqual((h.ov.loop_failed, h.review_turns(), self.status(h)), (False, 1, []))
         self.assertEqual(h.remote_grep(line), ["doc.txt"])
 
@@ -346,7 +346,7 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
                     write(h, "shared.txt", "by the user\n")
                 git(h.repo, "commit", "-q", "-a", "-m", "by the user")
                 write(h, "shared.txt", "user WIP\n")
-                self.assertIn("1 uncommitted path(s) that no agent touched", self._run(h))
+                self.assertIn("1 changed file of yours", self._run(h))
                 self.assertEqual((h.ov.loop_failed, self.committed(h), self.status(h)), (False, ["other.txt"], ["M shared.txt"]))
 
     def test_when_git_has_lost_the_commit_that_the_agent_worked_on(self) -> None:
@@ -399,7 +399,7 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
         self._run(h)
         git(h.repo, "commit", "-q", "-a", "-m", "by the user")
         user = git(h.repo, "rev-parse", "HEAD")
-        self.assertIn("1 local commit(s) since", self._run(h))  # told before a turn, and it chooses who works
+        self.assertIn("1 earlier commit since", self._run(h))  # told before a turn, and it chooses who works
         self.assertEqual((h.review_turns(), h.ov.loop_failed), (1, False))
         self.assertIn(user, git(h.repo, "rev-list", re.findall(r"the commits `([^`]+)`", h.prompts[-1][2])[0]))
 
@@ -554,7 +554,7 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
         self._run(h)
         commit_file(h.repo, "new.txt", "first\n")  # as `git add -N` and `git add -p` do it
         write(h, "new.txt", "first\nsecond\n")
-        self.assertNotIn("no agent touched", self._run(h))
+        self.assertNotIn("of yours", self._run(h))
         self.assertEqual((h.ov.loop_failed, self.status(h), git(h.repo, "show", "HEAD:new.txt")), (False, [], "first\nsecond"))
 
     def test_what_the_user_took_out_of_the_repository_stays_out(self) -> None:
@@ -576,7 +576,7 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
                 if who == "the user":
                     git(h.repo, "rm", "-q", "--cached", "local.env")
                 git(h.repo, "commit", "-q", "-m", "not in the repository")
-                self.assertIn("1 uncommitted path(s) that no agent touched", self._run(h))
+                self.assertIn("1 changed file of yours", self._run(h))
                 self.assertEqual((h.ov.loop_failed, self.committed(h), self.status(h)), (False, ["a.txt", "other.txt"], ["?? local.env"]))
 
     def test_when_git_does_not_answer_before_a_prompt_what_the_user_committed_still_waits(self) -> None:
@@ -742,7 +742,7 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
         self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v3")
         # README.md is of no agent: it is never committed. a.txt is told of in the two commits after a verify.
         self.assertEqual(self.committed(h), ["a.txt"])
-        self.assertEqual(printed.count(self.VERIFY + "a.txt."), 2)
+        self.assertEqual(printed.count(self.VERIFY + "a.txt"), 2)
 
         # What the last one left there is not the user's in the next loop either.
         printed = self._run(h)
@@ -768,7 +768,7 @@ class TestFileThatTheUserAndAnAgentChanged(TrackingCase):
                 printed = self._run(h, max_steps=2) + self._run(h, max_steps=2)
                 self.assertNotIn(self.BOTH, printed)
                 self.assertEqual((h.impl_turns(), h.ov.loop_failed), (4, False))
-                self.assertEqual(printed.count(self.VERIFY + "a.txt."), 3)
+                self.assertEqual(printed.count(self.VERIFY + "a.txt"), 3)
                 self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "v4")
 
     def test_what_a_verify_command_that_was_interrupted_changed_does_not_pause_the_loop(self) -> None:
@@ -830,7 +830,7 @@ class TestCommitThatTakesFilesOfTheUser(TrackingCase):
         self.assertEqual(h.review_turns(), reviews)
         self.assertNotIn("local.env", h.remote_files())
         self.assertIn("files that you had not committed: local.env", h.out.getvalue())
-        self.assertNotIn("goal completed", h.out.getvalue())
+        self.assertNotIn("the goal is reached", h.out.getvalue())
 
     def test_the_loop_pauses_and_the_next_run_lets_them_go_along(self) -> None:
         h = self.loop(lambda h, n: self._commit_all(h, "a.txt") if n == 1 else None, pre=self._user_file, verify_command="touch ../verified")
@@ -949,8 +949,8 @@ class TestCommitThatTakesFilesOfTheUser(TrackingCase):
         self.assertFalse(h.ov.loop_failed)
         h.ov.config.run_verify = False
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("1 uncommitted path(s) that no agent touched", h.out.getvalue())
-        self.assertIn("has files that you had not committed, or that the verify command or a hook had changed: mine.txt.", h.out.getvalue())
+        self.assertIn("1 file that changed while the checks or a hook ran stays as it is", h.out.getvalue())
+        self.assertIn("has files that you had not committed, or that the checks or a hook had changed: mine.txt.", h.out.getvalue())
         self.assertTrue(h.ov.loop_failed)
         self.assertNotIn("mine.txt", h.remote_files())
 
@@ -1080,7 +1080,7 @@ class TestCommitMechanics(TrackingCase):
                 self.assertIn(new, tracked)
                 kept = tracked.intersection(old)
                 self.assertEqual(len(kept), len(old) - 1)
-                self.assertEqual(re.findall(r"still in the repository, although the step took them out of the index: (\S+)\. ", h.out.getvalue()), sorted(kept))
+                self.assertEqual(re.findall(r"Still in the repository, although the step took them out of the index: (\S+)\. ", h.out.getvalue()), sorted(kept))
 
     def test_a_file_that_may_have_been_moved_and_put_back_stays_and_is_named(self) -> None:
         """Git keeps the same index for `git mv a b` with `a` put back, whatever else has that content and is
@@ -1106,7 +1106,7 @@ class TestCommitMechanics(TrackingCase):
                 self.assertFalse(h.ov.loop_failed, h.out.getvalue())
                 self.assertEqual(set(git(h.repo, "ls-tree", "--name-only", "HEAD").splitlines()).intersection(("a.txt", "b.txt", "c.txt")), tracked)
                 self.assertEqual(git(h.repo, "show", "HEAD:a.txt"), "other" if name == "edited" else "same")
-                self.assertIn("still in the repository, although the step took them out of the index: a.txt. ", h.out.getvalue())
+                self.assertIn("Still in the repository, although the step took them out of the index: a.txt. ", h.out.getvalue())
 
     def test_link_that_only_left_the_index_and_file_that_became_a_directory(self) -> None:
         def pre(repo: pathlib.Path) -> None:
@@ -1295,7 +1295,7 @@ class TestCommitMechanics(TrackingCase):
                     names = git(h.origin, "ls-tree", "--name-only", "main").splitlines()
                     self.assertEqual(names, [*([] if untracked else [".env"]), "README.md", "config.py", "config_prod.py"])
                     self.assertEqual(self.status(h), ["?? .env"] if untracked else [])
-                    self.assertEqual("does not ignore them: .env." in h.out.getvalue(), untracked)
+                    self.assertEqual("does not ignore them: .env\n" in h.out.getvalue(), untracked)
                     self.assertNotIn("does not ignore them: config.py", h.out.getvalue())
 
     def test_removal_from_the_index_does_not_conclude_an_unfinished_merge(self) -> None:
@@ -1347,7 +1347,7 @@ class TestReadOnlyTurn(TrackingCase):
         self.assertTrue(h.ov.loop_failed)
         self.assertEqual(h.remote_ref("main"), main_before)
         self.assertEqual((h.impl_turns(), h.review_turns()), (1, 1))
-        self.assertIn("review discarded", h.out.getvalue())
+        self.assertIn("The review does not count", h.out.getvalue())
 
     def test_approval_from_a_reviewer_that_edited_the_reviewed_file_does_not_count(self) -> None:
         def review(h: LoopHarness, _n: int) -> Optional[str]:
@@ -1379,7 +1379,7 @@ class TestReadOnlyTurn(TrackingCase):
         h = self.loop(lambda h, _n: (h.repo / "stray.txt").write_text("x\n", encoding="utf-8") and None)
         outcome = h.ov.ask("Where is the entry point?", role="explore", forced_provider="codex")
         self.assertEqual(outcome.read_only_writes, ["stray.txt"])
-        self.assertIn("read-only turn (explore, codex): stray.txt", h.out.getvalue())
+        self.assertIn("Files changed while Codex was only to read (explore): stray.txt", h.out.getvalue())
         self.assertEqual(h.ov.store.get_agent_paths()[0], [])
 
 

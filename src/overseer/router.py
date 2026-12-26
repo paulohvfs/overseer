@@ -8,6 +8,7 @@ from typing import Dict, Iterable, Optional, Set
 
 from .quotas import ProviderQuota
 from .specialists import get_specialist
+from .words import name_of
 
 VISION_CAPABLE_PROVIDERS = ("claude", "antigravity")
 
@@ -45,13 +46,19 @@ def _pick_best(candidates: Dict[str, ProviderQuota], job: str, now: float) -> tu
 
 def _solvable(quotas: Dict[str, ProviderQuota]) -> str:
     """The providers that a login or a choice of the user keeps out: the user can solve that."""
-    return "".join(f"; {name}: {q.reason}" for name, q in quotas.items() if q.status in ("login_failed", "left_out", "unpaid"))
+    return "".join(f"; {name_of(name)}: {q.reason}" for name, q in quotas.items() if q.status in ("login_failed", "left_out", "unpaid"))
+
+
+def held_until(builders: Dict[str, ProviderQuota]) -> Dict[str, float]:
+    """Those that have room only for reviews now, and until when. Nobody, while no other one can build."""
+    ends = {name: q.reviews_only_until() for name, q in builders.items()}
+    others = any(q.status == "available" and ends[name] is None for name, q in builders.items())
+    return {name: until for name, until in ends.items() if until is not None} if others else {}
 
 
 def _with_room(eligible: Dict[str, ProviderQuota], job: str) -> Dict[str, ProviderQuota]:
-    """Without those that have room only for reviews, unless nobody else can build."""
-    fit = {name: q for name, q in eligible.items() if q.reviews_only_until() is None} if job == "build" else eligible
-    return fit if any(q.status != "no_data" for q in fit.values()) else eligible
+    held = held_until(eligible) if job == "build" else {}
+    return {name: q for name, q in eligible.items() if name not in held}
 
 
 def _quota_brief(q: ProviderQuota, job: str, now: float) -> str:
@@ -94,7 +101,7 @@ def select_provider(
         if not vision_eligible:
             return RouteDecision(
                 provider=None,
-                reason="visual task requires a vision-capable provider (claude or antigravity)",
+                reason="the turn needs to look at pictures, and no agent that can has quota left",
                 requires_user_pause=True,
                 earliest_reset=_earliest_reset(quotas, ts),
             )
@@ -107,7 +114,7 @@ def select_provider(
     if not eligible:
         return RouteDecision(
             provider=None,
-            reason=f"no eligible provider{_solvable(quotas) or ' within quota limits'}",
+            reason=f"no agent can take the turn now{solvable}" if (solvable := _solvable(quotas)) else "no agent has quota left",
             requires_user_pause=True,
             earliest_reset=_earliest_reset(quotas, ts),
         )
@@ -120,8 +127,8 @@ def select_provider(
             return RouteDecision(
                 provider=None,
                 reason=(
-                    f"mandatory cross-review: only '{implementer_provider}' has quota, "
-                    f"and the implementer cannot review its own work{_solvable(quotas)}"
+                    f"only {name_of(implementer_provider)} has quota left, "
+                    f"and it cannot review its own work{_solvable(quotas)}"
                 ),
                 cross_review=False,
                 requires_user_pause=True,

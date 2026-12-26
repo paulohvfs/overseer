@@ -67,7 +67,7 @@ class TestAnswerGivenDuringTheTurn(DecisionsCase):
         told = self.run_loop(h)
         self.assertIn("`D2` — Drop Python 3.9?: user chose `no`", told)
         self.assertNotIn("D1", told)
-        self.assertRegex(h.out.getvalue(), r"answer to D2.*put back")
+        self.assertRegex(h.out.getvalue(), r"answer to D2.*is back")
 
     def test_it_survives_the_deletion_of_the_whole_directory(self) -> None:
         def turn(h: LoopHarness, store: DecisionStore) -> None:
@@ -110,7 +110,7 @@ class TestAnswerGivenDuringTheTurn(DecisionsCase):
                     told = self.run_loop(h)
                     self.assertIn(f"user chose `{option}` (note: I thought it over)", told)
                     self.assertNotIn(not_told, told)
-                    self.assertRegex(h.out.getvalue(), rf"decisions\.json .*deleted during the turn: put back.*\n.*your answer to {late}, given during the turn, was erased by the agent: put back")
+                    self.assertRegex(h.out.getvalue(), rf"decisions\.json .*deleted during the turn, and put back.*\n.*Your answer to {late}, given during the turn, was erased by the agent, and is back")
                     self.assertEqual("without D1 (`yes`)" in h.out.getvalue(), late == "D2")
 
     def test_the_user_is_told_of_an_answer_to_a_question_that_the_agent_took_out(self) -> None:
@@ -124,7 +124,7 @@ class TestAnswerGivenDuringTheTurn(DecisionsCase):
                 h = self.start(turn, [D1, D2], root=name)
                 h.ov.decisions.answer("D1", "yes")
                 self.run_loop(h)
-                self.assertEqual("you answered D1 (`no`, after all) during the turn, in which the agent took the question out" in h.out.getvalue(), name == "changed")
+                self.assertEqual("You answered D1 (`no`, after all) during the turn, in which the agent took the question out" in h.out.getvalue(), name == "changed")
 
     def test_an_answer_from_before_the_turn_that_the_agent_cleared_stays_cleared(self) -> None:
         h = self.start(lambda h, store: store.answers_path.write_text("{}", encoding="utf-8"), [D1])
@@ -157,7 +157,7 @@ class TestCustomDirectory(DecisionsCase):
         told = self.run_loop(h)
         self.assertIn("Rename the flag?: user chose `yes`", told)
         self.assertIn("`D2` — Drop Python 3.9?", told)
-        self.assertRegex(h.out.getvalue(), r"docs/decisions/answers\.json deleted during the turn: put back")
+        self.assertRegex(h.out.getvalue(), r"docs/decisions/answers\.json deleted during the turn, and put back")
 
     def test_open_questions_deleted_by_a_cleaning_come_back(self) -> None:
         """D1 was answered, and the agent had it to apply; D3 is answered during the turn."""
@@ -172,7 +172,7 @@ class TestCustomDirectory(DecisionsCase):
         told = self.run_loop(h)
         self.assertNotIn("D1", told)
         self.assertRegex(told, r"(?s)Drop Windows\?: user chose `no`.*Open decisions.*`D2` — Drop Python 3\.9\?")
-        self.assertRegex(h.out.getvalue(), r"docs/decisions/decisions\.json deleted during the turn: put back, without D1 \(`yes`\)\. The agent had to apply")
+        self.assertRegex(h.out.getvalue(), r"docs/decisions/decisions\.json deleted during the turn, and put back, without D1 \(`yes`\)\. The agent had to apply")
 
     def test_cleaning_by_an_agent_that_did_not_get_the_answer_loses_nothing(self) -> None:
         """A reviewer is not told of the decisions."""
@@ -254,7 +254,7 @@ class TestLiveCommands(DecisionsCase):
     def test_no_server_starts_when_there_is_nothing_to_decide(self) -> None:
         h = self.start(lambda h, _store: h.ov.handle_live_line("/decisions"), [])
         self.run_loop(h)
-        self.assertIn("no pending decisions", h.out.getvalue())
+        self.assertIn("No decision waits for you", h.out.getvalue())
         self.assertEqual(decisions._SERVERS, {})
 
     def test_an_option_of_several_words_can_be_typed(self) -> None:

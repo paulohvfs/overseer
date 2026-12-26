@@ -77,7 +77,7 @@ class TestIdentity(PushCase):
                 h.run()
                 self.assertEqual(h.origin_ref(), before)
                 self.assertTrue(h.ov.loop_failed)
-                self.assertIn(h.head()[:7], h.notices().split("not pushed:")[1])
+                self.assertIn(h.head()[:7], h.notices().split("Not pushed:")[1])
 
     def test_commits_of_the_user_are_the_users_business(self) -> None:
         h = self.loop(_new_file, forbidden_email_markers=("corp-example",))
@@ -182,11 +182,11 @@ class TestWhatGoesUp(PushCase):
         h.run()
         self.assertEqual(h.origin_ref(), h.head())
         said = h.notices()
-        self.assertIn("2 commit(s) that neither Overseer nor an agent made go along with this push", said)
+        self.assertIn("2 commits that no agent made go along with this push", said)
         self.assertTrue(first[:7] in said and second[:7] in said)
-        self.assertLess(said.index("go along with this push"), said.index("pushed: origin"))
+        self.assertLess(said.index("along with this push"), said.index("Pushed"))
         h.run()
-        self.assertEqual(h.notices().count("go along with this push"), 1)
+        self.assertEqual(h.notices().count("along with this push"), 1)
 
     def test_commits_of_the_agents_in_earlier_runs_are_not_counted_as_the_users(self) -> None:
         h = self.loop(_new_file, auto_push=False)
@@ -194,7 +194,7 @@ class TestWhatGoesUp(PushCase):
         h.ov.config.auto_push = True
         h.run()
         self.assertEqual(h.origin_ref(), h.head())
-        self.assertNotIn("go along with this push", h.notices())
+        self.assertNotIn("along with this push", h.notices())
 
 
 class TestDetachedHead(PushCase):
@@ -239,7 +239,7 @@ class TestPushThatDidNotHappen(PushCase):
         self.assertFalse(h.ov.loop_failed)
         self.assertEqual(len(h.review_calls()), 1)
         h.run()
-        self.assertEqual(h.notices().count("pushed: origin"), 1)
+        self.assertEqual(h.notices().count("Pushed "), 1)
 
     def test_it_pauses_again_before_any_agent_runs_when_the_push_still_fails(self) -> None:
         h = self._failed_push(_new_file)
@@ -261,7 +261,7 @@ class TestPushThatDidNotHappen(PushCase):
         _own_commit(h, "user.txt")
         h.run()
         self.assertEqual(seen[1], before)
-        self.assertIn("approved by an earlier run and not pushed", h.notices())
+        self.assertIn("was approved in an earlier run and not pushed", h.notices())
         self.assertEqual(h.origin_ref(), h.head())
 
     def test_with_auto_push_off_it_is_only_mentioned(self) -> None:
@@ -271,7 +271,7 @@ class TestPushThatDidNotHappen(PushCase):
         h.ov.config.auto_push = False
         h.run()
         self.assertEqual(h.origin_ref(), before)
-        self.assertIn("approved by an earlier run and not pushed", h.notices())
+        self.assertIn("was approved in an earlier run and not pushed", h.notices())
         self.assertFalse(h.ov.loop_failed)
 
     def test_it_is_per_branch(self) -> None:
@@ -304,7 +304,7 @@ class TestPushThatDidNotHappen(PushCase):
         self.repair_push(h)
         git(h.repo, "push", "-q", "origin", "main")
         h.run()
-        self.assertNotIn("approved by an earlier run", h.notices())
+        self.assertNotIn("approved in an earlier run", h.notices())
         self.assertFalse(h.ov.loop_failed)
 
 

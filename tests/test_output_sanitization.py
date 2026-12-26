@@ -227,7 +227,7 @@ class TestOutputSanitization(unittest.TestCase):
             for args, shown in (
                 (["answer", "theme", "blue"], "options: light"),
                 (["answer", "theme", option, f"note{ESC}[2J"], "Saved: theme -> light"),
-                (["decisions"], "[answered] theme: light"),
+                (["decisions"], "Pick theme: light"),
             ):
                 with self.subTest(args=args):
                     printed = io.StringIO()

@@ -8,10 +8,11 @@ import re
 import tempfile
 import time
 import unittest
-from typing import List
+from typing import List, Tuple
 
 from overseer import orchestrator
 from overseer.state import OverseerStore
+from overseer.words import name_of
 from tests.helpers import CliCase, NOW
 from tests.test_classify import FakeCliEnv
 
@@ -53,7 +54,7 @@ class TestFailedLogin(RouteCase):
         self.only("claude")
         self.env.install("claude", stdout=NOT_LOGGED_IN, exit=1)
         outcome = self.env.ov.ask("hi")
-        self.assertIn("claude: login failed", outcome.pause_reason)
+        self.assertIn("Claude: login failed", outcome.pause_reason)
         self.env.install("claude", stdout="it works\n")
 
     def test_it_blocks_the_provider_for_a_short_time(self) -> None:
@@ -67,14 +68,14 @@ class TestFailedLogin(RouteCase):
         self.fail_the_login()
         self.repl("hi", "/switch claude", "hi")
         self.assertIn("it works", self.screen())
-        self.assertNotIn("passed over", self.screen())
+        self.assertNotIn("cannot take this turn", self.screen())
 
     def test_it_is_shown_as_a_login_and_not_as_a_limit(self) -> None:
         self.fail_the_login()
         self.repl("/quotas", "/status")
-        self.assertRegex(self.screen(), r"claude .*login failed")
-        self.assertIn("login failed=claude", self.screen())
-        self.assertNotIn("rate-limit", self.screen())
+        self.assertRegex(self.screen(), r"Claude +logged out")
+        self.assertIn("Claude needs a new login", self.screen())
+        self.assertNotRegex(self.screen(), r"Claude (rests|is at its limit)")
 
     def test_other_provider_goes_on_without_trying_it_at_every_step(self) -> None:
         self.env.install("codex", stderr=NOT_LOGGED_IN, exit=1)
@@ -89,7 +90,7 @@ class TestFailedLogin(RouteCase):
         self.env.ov.store.set_cooldown("claude", NOW + 60, login=True)
         self.env.ov.store.set_cooldown("codex", NOW + 60)
         outcome = self.env.ov.ask("review", role="review", exclude_providers=["codex"])
-        self.assertIn("claude: login failed", outcome.pause_reason)
+        self.assertIn("Claude: login failed", outcome.pause_reason)
 
     def test_limit_keeps_its_time_and_name_after_a_switch(self) -> None:
         self.only("claude")
@@ -98,7 +99,7 @@ class TestFailedLogin(RouteCase):
         self.repl("/switch claude", "hi")
         self.assertEqual(self.env.ov.store.get_cooldowns(NOW), {"claude": NOW + 1800})
         self.assertEqual((len(self.env.calls("claude")), self.env.ov.quotas()["claude"].reason), (1, "in rate-limit cooldown"))
-        self.assertNotIn("login failed", self.screen())
+        self.assertNotRegex(self.screen(), "login failed|logged out|new login")
 
     def test_limit_after_a_failed_login_is_a_limit(self) -> None:
         store = self.env.ov.store
@@ -123,21 +124,27 @@ class TestFailedLogin(RouteCase):
 class TestShownRoute(RouteCase):
     """Automatic balancing chooses codex here."""
 
+    def _next(self) -> List[Tuple[str, str]]:
+        """Who builds and who reviews next, each time that the agents were shown."""
+        said = re.findall(r"(\w+) +(builds|reviews) next", self.screen())
+        return [(dict((job, who) for who, job in pair)["builds"], dict((job, who) for who, job in pair)["reviews"]) for pair in zip(said[::2], said[1::2])]
+
     def test_pinned_provider_is_the_route(self) -> None:
-        prompts = self.repl("/quotas", "/switch claude", "/quotas", "/clear", "hi", "/switch auto", "/quotas")
-        self.assertEqual([re.findall(r"claude|codex", p) for p in prompts], [[p] for p in ("codex", "codex", "claude", "claude", "claude", "claude", "claude", "codex")])
-        self.assertEqual(re.findall(r"implement: (\w+) │ review: (\w+)", self.screen()), [("codex", "claude"), ("claude", "codex"), ("codex", "claude")])
+        self.repl("/quotas", "/switch claude", "/quotas", "hi", "/switch auto", "/quotas")
+        self.assertEqual(self._next(), [("Codex", "Claude"), ("Claude", "Codex"), ("Codex", "Claude")])
         self.assertIn("plain answer from claude", self.screen())
 
-    def test_prompt_of_a_new_session_shows_the_pin(self) -> None:
+    def test_a_new_session_shows_the_pin(self) -> None:
         self.env.ov.session.set_pinned_provider("claude")
-        self.assertIn("claude", self.repl()[0])
+        self.env.ov.run_repl(lambda _prompt: "/exit")
+        self.assertEqual(self._next(), [("Claude", "Codex")])
 
     def test_pinned_provider_that_cannot_run_is_not_the_route(self) -> None:
         self.env.ov.session.set_pinned_provider("claude")
         self.env.ov.store.set_cooldown("claude", NOW + 60)
-        self.assertIn("codex", self.repl("/quotas")[1])
-        self.assertNotIn("passed over", self.screen())  # that is for the turn that does it
+        self.repl("/quotas")
+        self.assertRegex(self.screen(), "Codex +builds next")
+        self.assertNotIn("cannot take this turn", self.screen())  # that is for the turn that does it
 
 
 class TestQuotasCommand(CliCase):
@@ -155,7 +162,8 @@ class TestQuotasCommand(CliCase):
                 self.assertEqual(sorted(routing), ["implement", "implement_reason", "review", "review_reason"])
                 self.assertEqual((routing["implement"], routing["review"]), (implement, review))
                 _code, out, _err = self.sb.run_cli(["quotas"])
-                self.assertRegex(out, rf"implement +: {implement} \({'pinned' if pin else '5h'}")
+                self.assertRegex(out, rf"(?s){name_of(implement)} .*?\n +builds next")
+                self.assertRegex(out, rf"(?s){name_of(review)} .*?\n +reviews next")
 
 
 if __name__ == "__main__":

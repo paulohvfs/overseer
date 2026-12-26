@@ -186,7 +186,7 @@ class TestStateDirectoryStaysOutOfGit(CliCase):
 
 class TestTextFromFiles(CliCase):
     def _assert_harmless(self, printed: str) -> None:
-        self.assertIn("x", printed)
+        self.assertIn("x", printed.lower())
         self.assertNotRegex(printed, r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
         self.assertNotIn("\nOverall: READY", printed)
 
@@ -200,7 +200,7 @@ class TestTextFromFiles(CliCase):
         (root / "state.json").write_text(json.dumps({"cooldowns": {HOSTILE: time.time() + 600}}), encoding="utf-8")
         _code, out, _err = self.sb.run_cli(["status"])
         self._assert_harmless(out)
-        self.assertEqual(len(out.splitlines()), 5, out)
+        self.assertEqual(len(out.splitlines()), 4, out)
 
     def test_provider_reasons_in_quotas(self) -> None:
         real = cli.Overseer.quotas
@@ -235,7 +235,7 @@ class TestStatusLock(CliCase):
 
     def test_nobody_holds_it(self) -> None:
         line, data = self._status()
-        self.assertEqual(line, "Lock active     : no")
+        self.assertEqual(line.strip(), "Nothing runs here")
         self.assertEqual((data["lock"], data["lock_stale"]), (None, False))
 
     def test_running_owner(self) -> None:
@@ -255,7 +255,7 @@ class TestStatusLock(CliCase):
             self.assertEqual(owner.stdout.readline(), "held\n")  # type: ignore[union-attr]
             line, data = self._status()
             self.assertIn(str(owner.pid), line)
-            self.assertNotIn("stale", line)
+            self.assertIn("Overseer works here now", line)
             self.assertFalse(data["lock_stale"])
 
     def test_owner_that_died(self) -> None:
@@ -266,6 +266,6 @@ class TestStatusLock(CliCase):
             lock = {**json.loads(path.read_text(encoding="utf-8")), "pid": dead.pid}
         path.write_text(json.dumps(lock), encoding="utf-8")
         line, data = self._status()
-        self.assertRegex(line, rf"^Lock active     : no \(stale: .*\b{dead.pid}\b")
+        self.assertRegex(line, rf"^ *Nothing runs here\. PID {dead.pid} left its lock behind")
         self.assertEqual((data["lock"], data["lock_stale"]), (lock, True))
         self.assertTrue(path.exists(), "asking must not change anything")

@@ -52,13 +52,13 @@ class TestInterruptedContinue(unittest.TestCase):
     def test_queued_prompts_are_discarded_and_counted(self) -> None:
         found, out = self._continue(["use tabs", "rename the module"], interrupt=True)
         self.assertEqual(found, [])
-        self.assertIn("back at prompt", out)
-        self.assertIn("2 queued prompt(s) discarded", out)
+        self.assertIn("back at the prompt", out)
+        self.assertIn("without the 2 prompts that waited", out)
 
     def test_nothing_is_said_about_an_empty_queue(self) -> None:
         _found, out = self._continue([], interrupt=True)
-        self.assertIn("back at prompt", out)
-        self.assertNotIn("queued", out)
+        self.assertIn("back at the prompt", out)
+        self.assertNotIn("that waited", out)
 
     def test_loop_that_ends_by_itself_keeps_what_was_typed(self) -> None:
         found, _out = self._continue(["use tabs"], interrupt=False)

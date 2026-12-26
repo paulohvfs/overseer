@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from typing import Callable
+from unittest import mock
 
 from overseer.config import OverseerConfig
 from overseer.orchestrator import Overseer
@@ -104,6 +105,27 @@ class TestActivityWatcher(unittest.TestCase):
                     time.sleep(0.05)  # the provider ends before the next one
             printed = out.getvalue()
         self.assertIn("last thought before exit", printed)
+
+    def test_the_answer_is_not_told_as_something_said_on_the_way(self) -> None:
+        """Codex writes its answer to the log like what it says in between."""
+        with tempfile.TemporaryDirectory() as td:
+            log = pathlib.Path(td) / "turn-1-codex-out.md.log"
+            out = io.StringIO()
+            sp = ThinkingSpinner(out, "codex", "thinking...")
+            with sp, LogActivityWatcher(log, "codex", sp, color=False, poll_interval=0.02):
+                log.write_text("codex\nI read the plan first.\nexec\n/bin/zsh -lc 'make test' in /x\n succeeded in 9ms:\ncodex\nThe lamp is lit.\nIt goes out at sunrise.\n", encoding="utf-8")
+                self.assertTrue(wait_for(lambda: "Building project" in out.getvalue()), out.getvalue())
+                log.with_suffix("").write_text("The lamp is lit.\nIt goes out at sunrise.\n", encoding="utf-8")
+            self.assertEqual(out.getvalue(), "    I read the plan first.\n    · Building project\n")
+
+    def test_what_is_said_before_a_long_silence_is_shown(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(LogActivityWatcher, "_HOLD_SECONDS", 0.1):
+            log = pathlib.Path(td) / "turn-1-codex-out.md.log"
+            out = io.StringIO()
+            sp = ThinkingSpinner(out, "codex", "thinking...")
+            with sp, LogActivityWatcher(log, "codex", sp, color=False, poll_interval=0.02):
+                log.write_text("codex\nNow the hard part.\n", encoding="utf-8")
+                self.assertTrue(wait_for(lambda: "Now the hard part." in out.getvalue()), out.getvalue())
 
 
 if __name__ == "__main__":

@@ -128,7 +128,7 @@ class TestPushGate(_Base):
         git(h.repo, "reset", "-q", "--hard", "HEAD~1")
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertEqual(h.origin_refs(), f"refs/heads/main {remote_sha}")
-        self.assertIn("push failed", h.out.getvalue())
+        self.assertIn("Not pushed", h.out.getvalue())
 
     def test_detached_head_pushes_nothing(self) -> None:
         h = LoopHarness(self.root)
@@ -153,7 +153,7 @@ class TestPushGate(_Base):
         """Even when codex has the most quota left."""
         h = LoopHarness(self.root)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("starting review (cross-review) with antigravity (implementer: codex)", h.out.getvalue())
+        self.assertIn("Antigravity is reviewing Codex's work", h.out.getvalue())
         self.assertEqual(h.calls, [("codex", "implement"), ("antigravity", "review")])
 
     def test_implementer_crash_is_not_committed_reviewed_or_pushed(self) -> None:
@@ -197,7 +197,7 @@ class TestLoopControl(_Base):
         h = LoopHarness(self.root)
         (h.repo / "mine.txt").write_text("my own uncommitted work\n", encoding="utf-8")
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("1 uncommitted path(s) that no agent touched stay as they are", h.out.getvalue())
+        self.assertIn("1 changed file of yours stays as it is", h.out.getvalue())
 
     def test_pause_signal_and_blocked_status_pause_the_turn(self) -> None:
         def asks(role: str, _p: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
@@ -261,7 +261,7 @@ class TestIdentityAndIsolation(_Base):
         head = h.head()
         outcome = h.ov.ask("hello")
         self.assertFalse(outcome.ok)
-        self.assertIn("preflight failed", outcome.pause_reason)
+        self.assertIn("Overseer cannot run here", outcome.pause_reason)
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertEqual(h.calls, [])
         self.assertEqual(h.head(), head)
@@ -671,7 +671,7 @@ class TestTerminalUi(_Base):
             while "thinking hard" not in stream.getvalue() and time.monotonic() < deadline:
                 time.sleep(0.02)
         text = stream.getvalue()
-        self.assertIn("codex", text)
+        self.assertIn("Codex", text)
         self.assertIn("thinking hard", text)
         self.assertTrue(text.endswith("\r\033[2K"))
 

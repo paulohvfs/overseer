@@ -77,13 +77,13 @@ class TestTheRun(PanelCase):
         prompt = self.told(h)
         self.assertIn(guide.DEFAULT_GOAL, prompt)
         self.assertIn("The cart", prompt)
-        self.assertIn("following `TODO.md`", h.out.getvalue())
+        self.assertIn("Following TODO.md", h.out.getvalue())
 
     def test_the_goal_that_is_kept_holds_until_another_is_given(self) -> None:
         h = Harness(self.root, implement_then_approve)
         guide.save_goal(h.repo, "  Only the sounds ")
         self.assertIn("Only the sounds", self.told(h))
-        self.assertIn("the goal kept for this project: Only the sounds", h.out.getvalue())
+        self.assertIn("Goal: Only the sounds", h.out.getvalue())
         other = Harness(self.root / "other", implement_then_approve)
         guide.save_goal(other.repo, "Only the sounds")
         self.assertNotIn("Only the sounds", self.told(other, "Fix the door"))

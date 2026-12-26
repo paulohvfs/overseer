@@ -195,7 +195,7 @@ class TestWhenACommitStopsWaiting(PendingCase):
         git(h.repo, "reset", "-q", "--hard", start)
         h.run()
         self.assertEqual(self.ranges(h)[2:], [f"{start}..{h.head()}"])
-        self.assertIn("are not in the history of this branch", h.notices())
+        self.assertIn("are not in this branch any more", h.notices())
 
     def test_step_that_only_moves_head_back_has_nothing_to_review(self) -> None:
         h = self.loop(lambda h, _n: git(h.repo, "reset", "-q", "--hard", "HEAD~1") or None)
@@ -329,7 +329,7 @@ class TestOutsideGit(PendingCase):
                 h.run()
                 self.assertEqual(h.calls, [])
                 self.assertTrue(h.ov.loop_failed)
-                self.assertIn("inside a git repository", h.notices())
+                self.assertIn("inside a Git repository", h.notices())
 
     def test_loop_with_both_gates_off_still_runs(self) -> None:
         h = self._outside(cross_review=False)

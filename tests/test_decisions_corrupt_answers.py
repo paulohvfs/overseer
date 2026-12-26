@@ -149,7 +149,7 @@ class CorruptAnswersCase(unittest.TestCase):
     def test_cli_listing_says_that_the_answers_were_not_read(self) -> None:
         self.answers.write_text(TRUNCATED, encoding="utf-8")
         out, err = self._listed_by()
-        self.assertIn("[open] db", out)
+        self.assertIn("  ! db\n", out)
         self.assertIn("answers.json is not valid", err)
         out, err = self._listed_by("--json")
         self.assertEqual(len(json.loads(out)["open"]), 2)
@@ -168,7 +168,9 @@ class CorruptAnswersCase(unittest.TestCase):
     def test_nothing_is_said_about_a_file_that_is_valid_or_missing(self) -> None:
         self.assertEqual(self._listed_by()[1], "")
         self.store.answer("db", "postgres")
-        self.assertEqual(self._listed_by(), ("[open] theme:\n[answered] db: postgres\n", ""))
+        listed, err = self._listed_by()
+        self.assertRegex(listed, r"(?s)\A  ! theme\n.*\n  ✓ db: postgres  answered\n\Z")
+        self.assertEqual(err, "")
         self.assertNotIn("answers.json", self.store.summary_for_prompt().partition("### Open")[2])
 
     def test_page_is_told_that_the_answers_were_not_read(self) -> None:

@@ -137,7 +137,7 @@ class TestOrchestrator(unittest.TestCase):
             rc = ov.run_repl(input_fn=lambda _p: next(inputs), draw_initial_header=False)
             self.assertEqual(rc, 0)
             self.assertEqual(len(seen), 3)
-            self.assertIn("interrupted — back at prompt", buf.getvalue())
+            self.assertIn("Interrupted: back at the prompt", buf.getvalue())
             self.assertIn("queued follow-up prompt", seen[2])
 
     def test_live_mid_turn_steer_cancels_and_pivots_immediately(self) -> None:
@@ -173,7 +173,7 @@ class TestOrchestrator(unittest.TestCase):
             self.assertEqual(len(seen_prompts), 2)
             self.assertIn("Live mid-turn steer", seen_prompts[1])
             self.assertIn("switch to sqlite instead of json", seen_prompts[1])
-            self.assertIn("restarting turn with live steer instruction", buf.getvalue())
+            self.assertIn("The turn begins again with what you said", buf.getvalue())
 
     def test_live_stop_cancels_active_turn(self) -> None:
         with tempfile.TemporaryDirectory() as td:

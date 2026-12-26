@@ -133,7 +133,7 @@ class TestFailedCommit(TrackingCase):
     def _assert_paused(self, h: LoopHarness, *, turns: int, reviews: int) -> None:
         self.assertEqual((h.impl_turns(), h.review_turns()), (turns, reviews))
         self.assertTrue(h.ov.loop_failed)
-        self.assertIn("pausing for user", h.out.getvalue())
+        self.assertIn("The run stops here", h.out.getvalue())
 
     def test_work_of_a_failed_commit_is_committed_and_reviewed_by_the_next_run(self) -> None:
         h = self.loop(self._step, pre=lambda repo: install_hook(repo, "pre-commit", FAILING_HOOK))
@@ -189,7 +189,7 @@ class TestFailedCommit(TrackingCase):
         h = self.loop(self._step, pre=lambda repo: install_hook(repo, "pre-push", "exec sleep 60"))
         with mock.patch.object(orchestrator, "GIT_PUSH_TIMEOUT_SECONDS", 1):
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("push failed (git push timed out after 1 s", h.out.getvalue())
+        self.assertIn("Not pushed: git push timed out after 1 s", h.out.getvalue())
 
 
 if __name__ == "__main__":

@@ -91,8 +91,8 @@ class TestLoopAfterFixTurn(unittest.TestCase):
             h.ov.run_autonomous_loop("Build feature", max_steps=3, draw_header=False)
             printed = h.out.getvalue()
             self.assertFalse(h.ov.loop_failed, printed)
-            self.assertNotIn("no `OVERSEER_NEXT:` signal", printed)
-            self.assertIn("goal completed", printed)
+            self.assertNotIn("did not say what comes next", printed)
+            self.assertIn("the goal is reached", printed)
 
 
 class TestControlLineAsInThePrompt(unittest.TestCase):

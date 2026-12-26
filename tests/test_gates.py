@@ -50,7 +50,7 @@ class TestReviewGate(unittest.TestCase):
     def _assert_not_pushed(self, h: LoopHarness, main_before: str) -> None:
         self.assertTrue(h.ov.loop_failed)
         self.assertEqual(h.remote_ref("main"), main_before)
-        self.assertIn("not pushed", h.out.getvalue())
+        self.assertIn("Not pushed", h.out.getvalue())
 
     def test_reviewer_crash_is_not_an_approval(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -113,7 +113,7 @@ class TestReviewGate(unittest.TestCase):
             h = LoopHarness(pathlib.Path(td), cross_review=False, verify_command="exit 1")
             main_before = h.remote_ref("main")
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
-            self.assertIn("verify: FAIL", h.out.getvalue())
+            self.assertIn("The checks failed", h.out.getvalue())
             self._assert_not_pushed(h, main_before)
 
     def test_no_review_with_passing_verify_pushes(self) -> None:

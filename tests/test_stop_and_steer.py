@@ -152,7 +152,7 @@ class TestStopAndSteer(unittest.TestCase):
             h.ov.run_autonomous_loop("Build feature", max_steps=2, draw_header=False)
             typist.join(timeout=15)
             self.assertGreaterEqual(len(h.prompts), 3)
-            confirmed = "steering active turn immediately" in h.out.getvalue()
+            confirmed = "Turning the agent around now" in h.out.getvalue()
             delivered = any("use tabs not spaces" in p for p in h.prompts[1:])
             self.assertTrue(
                 delivered or not confirmed,
@@ -187,7 +187,7 @@ class TestStopAndSteer(unittest.TestCase):
             typist = _type_during_verify(root, h.ov, "/stop")
             h.ov.run_autonomous_loop("Build feature", max_steps=3, draw_header=False)
             typist.join(timeout=15)
-            self.assertIn("stopping active worker", h.out.getvalue())
+            self.assertIn("Stopping now", h.out.getvalue())
             self.assertEqual(origin_ref(h.origin), before, _notices(h.out)[-260:])
             self.assertEqual(h.calls, ["codex:implement"])
 
@@ -286,7 +286,7 @@ class TestCommandsAtThePrompt(unittest.TestCase):
 
     def test_continue_is_not_matched_by_prefix(self) -> None:
         sent, out, _ov = self._session(["/continued story about dragons"])
-        self.assertNotIn("autonomous step", out.getvalue(), f"turns: {sent}")
+        self.assertNotIn("Step 1", out.getvalue(), f"turns: {sent}")
 
     def test_role_and_switch_are_not_matched_by_prefix(self) -> None:
         """Neither the pinned role nor the pinned provider changes."""
@@ -314,7 +314,7 @@ class TestAfterStop(unittest.TestCase):
             ov, _repo, out = _chat(pathlib.Path(td), handler)
             holder["ov"] = ov
             run_repl(ov, ["first task", "/exit"])
-            self.assertIn("stopped by user request", out.getvalue())
+            self.assertIn("Stopped, as you asked", out.getvalue())
             self.assertEqual(seen, ["first task"])
 
     def test_work_interrupted_by_stop_is_never_published_without_review(self) -> None:

@@ -201,7 +201,7 @@ class TestNews(unittest.TestCase):
         self.assertEqual(self.titles(self.seen(running=False), self.seen()), [])
 
     def test_what_the_user_did_is_no_news_to_them(self) -> None:
-        for ended in ("paused by user request.", "the wait is over by user request"):
+        for ended in ("Paused, as you asked", "The run ends here, as you asked"):
             self.assertEqual(news(self.seen(), self.seen(running=False, ended=ended)), [], ended)
 
     def test_several_at_once_are_one_alert(self) -> None:

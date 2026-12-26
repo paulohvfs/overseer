@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import dataclasses
 import itertools
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,18 +16,17 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from . import __version__, resets
-from .accounts import account_of
+from . import __version__
+from .board import agent_rows
 from .config import CONFIG_FILENAMES, ConfigError, load_config
 from .live import remember_project
-from .orchestrator import Overseer, TurnOutcome, command_meant
+from .orchestrator import Overseer, TurnOutcome, command_meant, interrupted_notice
 from .panel import DEFAULT_PANEL_PORT, run as run_panel
 from .preflight import find_executable, path_outside_repo
-from .quotas import format_quota_line
 from .state import LockHeldError, StateDirError, git_dir, owner_is_running
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
-KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "quotas", "status", "decisions", "answer", "init"}
+KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "init"}
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, what a shell reports for a command stopped with Ctrl+C
 # More than it takes to stop what is running and release the lock. A process that is still here after
 # this lost the exception that was to end it: Python drops one raised inside a finalizer.
@@ -85,9 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_panel.add_argument("--no-open", action="store_true", help="Print the address and do not open the browser")
 
     sub.add_parser("doctor", help="Check available agent CLIs and Git configuration")
-    sub.add_parser("quotas", help="Show 5h + weekly quotas and current routing")
+    sub.add_parser("quotas", help="Show what each agent has left of its quota, and until when")
+    p_reset = sub.add_parser("reset", help="Show the free resets of the quota, or use one now")
+    p_reset.add_argument("provider", nargs="?", default="", help="codex, to use the one that expires first")
+    p_recap = sub.add_parser("recap", help="Tell what was done while you were away")
+    p_recap.add_argument("all", nargs="?", choices=["all"], help="Also the turns that led to no commit")
     sub.add_parser("status", help="Show session state, cooldowns, and lock")
-    sub.add_parser("decisions", help="List open and answered pending decisions")
+    sub.add_parser("decisions", help="Show the decisions that wait for your answer")
 
     p_ans = sub.add_parser("answer", help="Record an answer for a pending decision")
     p_ans.add_argument("item_id", help="Decision ID")
@@ -309,14 +312,15 @@ def _run(raw_argv: List[str]) -> int:
                 )
             )
         else:
-            for q in quotas.values():
-                print(format_quota_line(dataclasses.replace(q, reason=plain_line(q.reason)), now))
-            free = resets.in_words(account_of(resets.PROVIDER, cfg, pf.provider_env.get(resets.PROVIDER, {})), now)
-            if free and free["count"]:
-                until = f", {'expires' if free['count'] == 1 else 'the first expires'} {time.strftime('%m/%d %H:%M', time.localtime(free['ends'][0]))}" if free["ends"] else ""
-                print(f"{resets.PROVIDER:11s}: {free['count']} free reset{'' if free['count'] == 1 else 's'} of its quota{until}. Its page in `overseer panel` uses it")
-            for label, decision in (("implement", impl), ("review", rev)):
-                print(f"{label:11s}: {decision.provider or 'none'} ({plain_line(decision.reason)})")
+            standing, cols = overseer.standing(quotas, now), shutil.get_terminal_size((100, 30)).columns
+            print("\n".join(agent_rows(quotas, standing, now=now, cols=cols, detail=True, shell=True, color=supports_color())))
+        return 0
+
+    if args.command == "reset":
+        return 0 if overseer.reset_command(args.provider, shell=True, color=supports_color()) else 1
+
+    if args.command == "recap":
+        print(overseer.recap(every=bool(args.all), shell=True, color=supports_color()))
         return 0
 
     if args.command == "status":
@@ -335,16 +339,9 @@ def _run(raw_argv: List[str]) -> int:
         if args.json:
             print(json.dumps(payload, indent=2))
         else:
-            stale = f"no (stale: left by PID {lock.get('pid')}, which has ended; the next run replaces it)" if payload["lock_stale"] else ""
-            for label, value in (
-                ("Lock active", stale or lock or "no"),
-                ("Active provider", payload["active_provider"] or "-"),
-                ("Pinned provider", payload["pinned_provider"] or "auto"),
-                ("Turns", payload["turn_count"]),
-                ("Cooldowns", payload["cooldowns"] or "{}"),
-                *([("Login failed", ", ".join(payload["failed_logins"]))] if payload["failed_logins"] else []),
-            ):
-                print(f"{label:15s} : {plain_line(value)}")
+            color, pid = supports_color(), lock.get("pid") if lock else None
+            left = f". PID {pid} left its lock behind, and the next run replaces it" if payload["lock_stale"] else ""
+            print("\n".join([format_notice(f"Overseer works here now (PID {pid})" if lock and not left else f"Nothing runs here{left}", color=color), *overseer.told_status(color=color)]))
         return 0
 
     if args.command == "decisions":
@@ -355,14 +352,9 @@ def _run(raw_argv: List[str]) -> int:
         if args.json:
             print(json.dumps({"open": open_items, "answered": answered}, indent=2))
         else:
-            for item in open_items:
-                print(plain_line(f"[open] {item.get('id')}: {item.get('title') or item.get('titulo') or ''}"))
-            for pair in answered:
-                ans = pair["answer"]
-                opt = ans.get("option") or ans.get("opcao") or ans.get("escolha")
-                note = ans.get("note") or ans.get("nota") or ans.get("texto") or ""
-                suffix = f" ({note})" if note else ""
-                print(plain_line(f"[answered] {pair['item'].get('id')}: {opt}{suffix}"))
+            color = supports_color()
+            none = [] if unread else [format_notice("No decision waits for you", kind="ok", color=color)]
+            print("\n".join(overseer.told_decisions(open_items, answered, shell=True, color=color) or none))
         return 0
 
     if args.command == "answer":
@@ -379,6 +371,7 @@ def _run(raw_argv: List[str]) -> int:
         return 0
 
     remember_project(repo_root)  # what is left runs agents here
+    overseer.presence.typed(time.time())
     if args.command == "continue":
         goal = " ".join(args.goal).strip()
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
@@ -388,9 +381,7 @@ def _run(raw_argv: List[str]) -> int:
             if not interactive:
                 raise
             # Typed for the loop that was just stopped: the prompt must not run them later.
-            dropped = len(overseer.drain_queued_prompts())
-            detail = f" {dropped} queued prompt(s) discarded." if dropped else ""
-            print("\n" + format_notice(f"interrupted — back at prompt.{detail}", kind="warn", color=supports_color()))
+            print("\n" + interrupted_notice(len(overseer.drain_queued_prompts()), color=supports_color()))
             code = EXIT_INTERRUPTED
         if interactive:
             # The exit code is about the loop this command ran, not about what is typed afterwards.

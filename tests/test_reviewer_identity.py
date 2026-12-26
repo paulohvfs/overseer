@@ -68,7 +68,7 @@ class TestFixTurnDoesNotLaunderAuthorship(unittest.TestCase):
             self.assertEqual(h.calls[0][0], "antigravity")
             self.assertEqual(h.calls[1], ("codex", "implement_strong"))
             self.assertEqual(h.review_calls(), [("antigravity", "review")], h.notices())
-            self.assertIn("approved by antigravity, which wrote part of it", h.notices())
+            self.assertIn("Approved by Antigravity, which wrote part of it", h.notices())
 
     def test_pinning_another_provider_mid_step_does_not_let_the_implementer_re_review(self) -> None:
         """The user pins antigravity during the review; it gets the fix turn and changes nothing."""
@@ -117,7 +117,7 @@ class TestCoAuthorByFailover(unittest.TestCase):
                 [("codex", "implement"), ("antigravity", "implement")],
             )
             self.assertEqual(h.review_calls(), [("codex", "review")], h.notices())
-            self.assertIn("approved by codex, which wrote part of it", h.notices())
+            self.assertIn("Approved by Codex, which wrote part of it", h.notices())
 
 
 if __name__ == "__main__":

@@ -201,6 +201,20 @@ def _option_ids(item: Dict[str, Any]) -> List[str]:
     return [_option_id(o) for o in options] if isinstance(options, list) else []
 
 
+def in_words(item: Dict[str, Any]) -> Dict[str, Any]:
+    """A decision as the user reads it, whatever names the agent gave to its parts."""
+    options = item.get("options") or item.get("opcoes")
+    listed = []
+    for option in options if isinstance(options, list) else []:
+        name = _option_id(option)
+        texts = [option.get(k) for k in ("text", "texto", "label", "name", "description", "descricao")] if isinstance(option, dict) else []
+        listed.append({"id": name, "text": " — ".join(dict.fromkeys(str(t) for t in texts if t and str(t) != name))})
+    return {
+        "id": str(item.get("id", "")), "title": str(item.get("title") or item.get("titulo") or item.get("id") or ""), "context": str(item.get("context") or item.get("contexto") or ""),
+        "why": str(item.get("why") or item.get("porque") or ""), "options": listed, "recommended": str(item.get("recommended") or item.get("recomendada") or ""),
+    }
+
+
 def _question_digest(item: Dict[str, Any]) -> str:
     """Tells a question from another one under the same id: agents use an id again, or rewrite the text."""
     shown = [item.get("id"), *(item.get(en) or item.get(pt) for en, pt in (("title", "titulo"), ("context", "contexto"), ("options", "opcoes")))]
@@ -356,9 +370,9 @@ class DecisionStore:
                 back.append(path.relative_to(self.repo_root).as_posix())
         handed = f"{', '.join(applied)}. The agent had to apply what you answered: if it did not, ask for it again"
         if back and not wiped:
-            notices.append(f"{' and '.join(back)} deleted during the turn: put back{f', without {handed}' if applied else ''}.")
+            notices.append(f"{' and '.join(back)} deleted during the turn, and put back{f', without {handed}' if applied else ''}")
         elif applied:  # nothing was left to put back
-            notices.append(f"{self.items_path.relative_to(self.repo_root).as_posix()} deleted during the turn, with {handed}.")
+            notices.append(f"{self.items_path.relative_to(self.repo_root).as_posix()} deleted during the turn, with {handed}")
         items, understood = self._read_items()
         asked = {_question_digest(item) for item in items}
         answers = self.load_answers()
@@ -367,12 +381,12 @@ class DecisionStore:
             names = ", ".join(sorted(lost))
             try:
                 warning = self._record(lost)
-                notices += [f"your answer to {names}, given during the turn, was erased by the agent: put back.", *filter(None, [warning])]
+                notices += [f"Your answer to {names}, given during the turn, was erased by the agent, and is back", *filter(None, [warning])]
             except (AnswerRefused, OSError) as exc:
-                notices.append(f"your answer to {names}, given during the turn, was lost ({exc}). Answer again.")
+                notices.append(f"Your answer to {names}, given during the turn, was lost ({exc}). Answer again")
         unasked = sorted(_named_answer({"id": item_id}, answer) for item_id, answer in late.items() if answer.get("question") not in asked)
         if unasked and understood:
-            notices.append(f"you answered {', '.join(unasked)} during the turn, in which the agent took the question out. It may not have seen your answer: if it did not apply it, ask for it again.")
+            notices.append(f"You answered {', '.join(unasked)} during the turn, in which the agent took the question out. It may not have seen your answer: if it did not apply it, ask for it again")
         return notices
 
     def _without_applied(self, content: bytes, late: Dict[str, Dict[str, Any]]) -> Tuple[bytes, List[str]]:

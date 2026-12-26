@@ -96,13 +96,13 @@ class TestPushFailure(LoopCase):
 
         h = self.harness(pre=remote_moved_ahead)
         outcomes = h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("push failed", h.out.getvalue())
+        self.assertIn("Not pushed", h.out.getvalue())
         self.assertEqual(h.exit_code(outcomes), 1)
 
     def test_missing_origin_remote_is_not_reported_as_success(self) -> None:
         h = self.harness(pre=lambda repo: git(repo, "remote", "remove", "origin"))
         outcomes = h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("push failed", h.out.getvalue())
+        self.assertIn("Not pushed", h.out.getvalue())
         self.assertEqual(h.exit_code(outcomes), 1)
 
 

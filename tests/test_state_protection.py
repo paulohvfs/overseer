@@ -53,7 +53,7 @@ class TestDamageDuringATurn(PendingCase):
                 self.assertEqual(h.origin_ref(), base)
                 h.run()
                 self.assertEqual(self.ranges(h)[2], f"{base}..{h.head()}")
-                self.assertIn("deleted or changed", h.notices())
+                self.assertIn("were changed or deleted during the turn", h.notices())
                 self.assertNotIn("not known any more", h.notices())
 
     def test_in_a_direct_prompt_too(self) -> None:
@@ -86,7 +86,7 @@ class TestDamageDuringATurn(PendingCase):
     def test_nothing_is_said_when_nothing_was_touched(self) -> None:
         h = self._rejected_then(lambda _repo: None)
         h.run()
-        self.assertNotIn("deleted or changed", h.notices())
+        self.assertNotIn("changed or deleted", h.notices())
 
     def test_the_lock_is_put_back(self) -> None:
         seen = []

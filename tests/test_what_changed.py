@@ -11,7 +11,7 @@ import unittest
 from typing import Any, Dict, List, Tuple
 from unittest import mock
 
-from overseer import live, panel
+from overseer import history, live, panel
 
 from .helpers import Harness, git, implement_then_approve, reply_rejected
 from .test_panel import PanelCase
@@ -108,7 +108,7 @@ class TestWorkThatWasDone(unittest.TestCase):
 
     @staticmethod
     def told(turns: List[Dict[str, Any]], *commits: Tuple[int, str]) -> List[Tuple[float, str, List[str], str]]:
-        found = panel.Project._work(turns, [{"at": at, "subject": subject} for at, subject in commits])
+        found = history.work_of(turns, [{"at": at, "subject": subject} for at, subject in commits])
         return [(w["at"], w["agent"], w["commits"], w["said"]) for w in found]
 
     def test_a_commit_goes_with_the_turn_that_made_it(self) -> None:
@@ -146,7 +146,7 @@ class TestWhatAnAgentSaidOfIt(unittest.TestCase):
             ("", ""), ("Done.", ""),
         ):
             with self.subTest(answer=answer[:60]):
-                self.assertEqual(panel._opening(answer), said)
+                self.assertEqual(history.opening_of(answer), said)
 
 
 class TestWhy(PanelCase):

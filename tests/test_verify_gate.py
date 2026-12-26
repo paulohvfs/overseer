@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import unittest
-from typing import List, Optional
+from typing import Any, List, Optional
 from unittest import mock
 
 from overseer import orchestrator
@@ -28,7 +28,7 @@ class VerifyCase(TrackingCase):
         self.assertEqual(h.calls, [("codex", "implement")], "neither a fix nor a review has anything to work on")
         self.assertTrue(h.ov.loop_failed)
         self.assertEqual(h.remote_ref("main"), before)
-        self.assertIn("pausing for user", h.out.getvalue())
+        self.assertIn("Nothing is approved, and the run stops here", h.out.getvalue())
 
 
 class TestVerifyWithoutResult(VerifyCase):
@@ -40,10 +40,10 @@ class TestVerifyWithoutResult(VerifyCase):
         return h
 
     def test_unknown_plan_pauses_the_loop(self) -> None:
-        self.assertIn("no {plan} detected", self._run("echo {plan}").out.getvalue())
+        self.assertIn("there is no {plan}", self._run("echo {plan}").out.getvalue())
 
     def test_unknown_task_pauses_the_loop(self) -> None:
-        self.assertIn("no {task} detected", self._run("echo {task}").out.getvalue())
+        self.assertIn("there is no {task}", self._run("echo {task}").out.getvalue())
 
     def test_command_that_cannot_start_pauses_the_loop(self) -> None:
         real = subprocess.Popen
@@ -101,6 +101,19 @@ class TestWhereTheValuesComeFrom(VerifyCase):
         git(repo, "commit", "-q", "-m", "plans")
         git(repo, "push", "-q", "origin", "main")
 
+    def _commands_of(self, h: LoopHarness) -> List[str]:
+        """The verify commands that this run starts, as they are filled in."""
+        commands: List[str] = []
+        tell = h.ov.live.tell
+
+        def told(**what: Any) -> None:
+            if "command" in what:
+                commands.append(what["command"])
+            tell(**what)
+
+        h.ov.live.tell = told  # type: ignore[method-assign]
+        return commands
+
     def _run(self, goal: str, reply: str = "", *, command: str = "echo checking {task}", steer: str = "") -> str:
         """Runs one step and returns what was printed."""
 
@@ -112,33 +125,35 @@ class TestWhereTheValuesComeFrom(VerifyCase):
 
         h = self.loop(turn, root=f"run{len(list(self.tmp.iterdir()))}", pre=self._files, verify_command=command)
         self.before = h.remote_ref("main")
+        self.checked = self._commands_of(h)
         h.ov.run_autonomous_loop(goal, max_steps=2 if steer else 1)
         self.pushed = h.remote_ref("main") != self.before
         return h.out.getvalue()
 
     def _assert_paused(self, printed: str, why: str) -> None:
         self.assertIn(why, printed)
-        self.assertNotIn("running verify command", printed)
+        self.assertEqual(self.checked, [])
         self.assertFalse(self.pushed)
 
     def test_task_of_the_goal_wins_over_the_ones_in_the_reply(self) -> None:
         for reply in ("Reused the helper that task 1 added.", "Implemented task 2.", ""):
             with self.subTest(reply=reply):
                 printed = self._run("Implement task 2 of docs/plans/b-plan.md", reply, command="echo checking {task}; test {task} != 2")
-                self.assertIn("running verify command: echo checking 2;", printed)
+                self.assertEqual(set(self.checked), {"echo checking 2; test 2 != 2"})
+                self.assertIn("checking 2", printed)  # what a check that failed printed
                 self.assertFalse(self.pushed)
 
     def test_reply_supplies_the_single_task_it_names_and_that_is_told(self) -> None:
         printed = self._run("Work through docs/plan.md task by task", "Task 3 is done: task 3 needed a helper.")
-        self.assertIn("running verify command: echo checking 3", printed)
+        self.assertEqual(self.checked, ["echo checking 3"])
         self.assertIn("{task} is 3, from the agent's reply", printed)
         self.assertTrue(self.pushed)
 
     def test_reply_that_names_several_or_none_does_not_tell_the_task(self) -> None:
         for reply, why in (
-            ("Implemented task 2 with the helper of task 1.", "the agent's reply names more than one task (2, 1)"),
-            ("Implemented task 2.1 and task 2.2.", "the agent's reply names more than one task (2.1, 2.2)"),
-            ("Implemented the next one.", "no {task} detected"),
+            ("Implemented task 2 with the helper of task 1.", "The agent's reply names more than one task (2, 1)"),
+            ("Implemented task 2.1 and task 2.2.", "The agent's reply names more than one task (2.1, 2.2)"),
+            ("Implemented the next one.", "there is no {task}"),
         ):
             with self.subTest(reply=reply):
                 self._assert_paused(self._run("Work through docs/plan.md task by task", reply), why)
@@ -146,7 +161,7 @@ class TestWhereTheValuesComeFrom(VerifyCase):
     def test_goal_with_several_tasks_does_not_tell_which_one_the_step_did(self) -> None:
         for goal in ("Do task 2 and then task 3", "Do tasks 2 and 3", "Do task 2 and 3", "Faça as tarefas 2 e 3"):
             with self.subTest(goal=goal):
-                self._assert_paused(self._run(goal, "Implemented task 2."), "the goal names more than one task (2, 3)")
+                self._assert_paused(self._run(goal, "Implemented task 2."), "The goal names more than one task (2, 3)")
 
     def test_numbers_that_are_tasks(self) -> None:
         for text, tasks in (
@@ -189,9 +204,8 @@ class TestWhereTheValuesComeFrom(VerifyCase):
                 self.assertEqual(orchestrator._named_tasks(text), tasks)
 
     def test_newer_instruction_of_the_user_wins_over_the_goal(self) -> None:
-        printed = self._run("Implement task 2", "Done.", steer="Now implement task 5")
-        self.assertIn("running verify command: echo checking 2", printed)
-        self.assertIn("running verify command: echo checking 5", printed)
+        self._run("Implement task 2", "Done.", steer="Now implement task 5")
+        self.assertEqual(self.checked, ["echo checking 2", "echo checking 5"])
 
     def test_steer_of_the_turn_wins_over_the_goal(self) -> None:
         turns: List[str] = []
@@ -206,13 +220,13 @@ class TestWhereTheValuesComeFrom(VerifyCase):
             return result("codex", role, out)
 
         h = self.harness(impl=impl, verify_command="echo checking {task}")
+        checked = self._commands_of(h)
         h.ov.run_autonomous_loop("Implement task 2", max_steps=1)
-        self.assertEqual(len(turns), 2)
-        self.assertIn("running verify command: echo checking 5", h.out.getvalue())
+        self.assertEqual((len(turns), checked), (2, ["echo checking 5"]))
 
     def test_plan_of_the_goal_in_the_readme(self) -> None:
-        printed = self._run("Work through docs/plan.md task by task", "See docs/plans/b-plan.md.", command="test -f {plan}")
-        self.assertIn("running verify command: test -f docs/plan.md\n", printed)
+        self._run("Work through docs/plan.md task by task", "See docs/plans/b-plan.md.", command="test -f {plan}")
+        self.assertEqual(self.checked, ["test -f docs/plan.md"])
         self.assertTrue(self.pushed)
 
     def test_plan_is_any_markdown_file_of_the_repository_that_the_goal_names(self) -> None:
@@ -242,7 +256,7 @@ class TestWhereTheValuesComeFrom(VerifyCase):
 
     def test_plan_that_the_goal_does_not_name_pauses_the_loop(self) -> None:
         printed = self._run("Do the next item", "Followed docs/plans/b-plan.md.", command="test -f {plan}")
-        self._assert_paused(printed, "no {plan} detected")
+        self._assert_paused(printed, "there is no {plan}")
 
 
 @unittest.skipUnless(os.name == "posix", "process groups")
@@ -265,7 +279,7 @@ class TestVerifyThatDoesNotEnd(VerifyCase):
         h = self.loop(self.feature, verify_command=f"echo collecting; {self.child}; wait", verify_timeout_seconds=1, max_consecutive_failures=2)
         before = h.remote_ref("main")
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("verify: FAIL (timed out after 1 s and was ended)", h.out.getvalue())
+        self.assertIn("The checks failed: timed out after 1 s and was ended", h.out.getvalue())
         self.assertEqual(h.calls, [("codex", "implement"), ("codex", "implement_strong")])
         self.assertIn("collecting", h.prompts[1][2])
         self.assertIn("timed out after 1 s", h.prompts[1][2])

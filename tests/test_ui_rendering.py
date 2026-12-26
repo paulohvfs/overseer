@@ -11,22 +11,24 @@ import unittest
 from typing import List, Set, Tuple
 from unittest import mock
 
+from overseer.board import Standing, agent_rows
 from overseer.quotas import ProviderQuota
 from overseer.ui import (
     ANSI_RE,
     LogActivityWatcher,
     _LogTail,
+    fit,
     format_activity_line,
+    format_headline,
     format_notice,
-    format_prompt,
     format_response_block,
     format_spinner_line,
     plain_line,
-    render_banner,
     render_markdown_ansi,
     strip_control,
     visible_len,
 )
+from overseer.words import name_of
 
 
 def _shown(md: str, *, color: bool = True) -> str:
@@ -53,7 +55,7 @@ class TestStripControl(unittest.TestCase):
         self.assertEqual(plain_line(None), "None")
 
     def test_notice_text_is_cleaned_and_keeps_its_newlines(self) -> None:
-        self.assertTrue(format_notice("push failed:\nremote: \x1b[2Jno", color=False).endswith("push failed:\nremote: no"))
+        self.assertTrue(format_notice("push failed:\nremote: \x1b[2Jno", color=False).endswith("push failed:\n    remote: no"))
 
 
 class TestMarkdownRendering(unittest.TestCase):
@@ -104,24 +106,22 @@ class TestDisplayWidth(unittest.TestCase):
         for line in format_activity_line("thought", "日本語のファイル" * 20, max_cols=40, color=False).splitlines():
             self.assertLessEqual(visible_len(line), 40)
 
-    def test_row_cut_to_fit_the_banner_keeps_its_colors(self) -> None:
-        quotas = {"antigravity": ProviderQuota("antigravity", "no_data", reason="no answer " * 20)}
-        banner = render_banner(quotas, impl_provider=None, rev_provider=None, now=0.0, max_cols=94, color=True)
-        row = next(line for line in banner.splitlines() if "[no data]" in line)
-        self.assertEqual(visible_len(row), 94)
-        self.assertIn("…\x1b[0m", row)
-        self.assertRegex(row, r"\x1b\[1m\x1b\[38;5;\d+m❖ antigravity")
+    def test_line_cut_to_fit_keeps_its_colors(self) -> None:
+        line = fit(format_headline("antigravity", "is building", more="no answer " * 20), 94)
+        self.assertEqual(visible_len(line), 94)
+        self.assertIn("…\x1b[0m", line)
+        self.assertRegex(line, r"\x1b\[1m\x1b\[38;5;\d+m❖ Antigravity")
 
 
 class TestAgentThatTheUserPluggedIn(unittest.TestCase):
     def test_it_looks_the_same_everywhere_and_like_no_other(self) -> None:
         def looks(name: str) -> Set[Tuple[str, str]]:
             quotas = {name: ProviderQuota(name, "no_data")}
-            screens = [render_banner(quotas, impl_provider=name, rev_provider=name, now=0.0, max_cols=cols) for cols in (50, 120)]
-            screens += [format_prompt(name), format_response_block(name, "hello"), format_spinner_line("⠋", name, "working", 3)]
-            shown = [re.findall(rf"(\x1b\[38;5;\d+m)(?:⠋ )?(\S) (?:{name}|agy)", screen) for screen in screens]
+            screens = ["\n".join(agent_rows(quotas, Standing(), now=0.0, cols=cols)) for cols in (50, 120)]
+            screens += [format_headline(name, "is building"), format_spinner_line("⠋", name, "working", 3)]
+            shown = [re.findall(rf"(\x1b\[38;5;\d+m)(\S) {name_of(name)}", screen) for screen in screens]
             self.assertTrue(all(shown), shown)
-            self.assertIn(shown[0][0][0] + "┃", screens[3])
+            self.assertIn(shown[0][0][0] + "┃", format_response_block(name, "hello"))
             return {look for found in shown for look in found}
 
         own = [looks(name) for name in ("my-agent", "claude", "codex", "antigravity")]
@@ -164,7 +164,7 @@ class TestLogActivityWatcher(unittest.TestCase):
         self.log.write_text("codex\nold\n", encoding="utf-8")
         with self._watch():
             self.log.write_text("codex\nnew thought\ncodex\nanother new thought\n", encoding="utf-8")
-        self.assertEqual(self.recorder.above, ["◦ new thought", "◦ another new thought"])
+        self.assertEqual(self.recorder.above, ["new thought", "another new thought"])
 
     def test_log_rewritten_while_it_is_being_read_is_not_shown_twice(self) -> None:
         self.log.write_text("codex\nold\n", encoding="utf-8")
@@ -196,7 +196,7 @@ class TestLogActivityWatcher(unittest.TestCase):
         with self._watch():
             with self.log.open("a", encoding="utf-8") as fh:
                 fh.write("codex\nnew\n")
-        self.assertEqual(self.recorder.above, ["◦ new"])
+        self.assertEqual(self.recorder.above, ["new"])
 
     def test_log_recreated_while_it_is_watched_is_read_from_the_top(self) -> None:
         with self._watch(poll_interval=0.01):
@@ -205,7 +205,7 @@ class TestLogActivityWatcher(unittest.TestCase):
             self.log.unlink()
             self.log.write_text("not a command\ncodex\nsecond attempt\n", encoding="utf-8")
             self._wait_for("second attempt")
-        self.assertEqual(self.recorder.above, ["◦ first", "◦ second attempt"])
+        self.assertEqual(self.recorder.above, ["first", "second attempt"])
 
     def test_character_split_between_two_reads_is_kept(self) -> None:
         head, tail = "codex\nseen\ncodex\nação\n".encode("utf-8").split(b"\xa7")
@@ -215,12 +215,12 @@ class TestLogActivityWatcher(unittest.TestCase):
                 fh.flush()
                 self._wait_for("seen")
                 fh.write(b"\xa7" + tail)
-        self.assertEqual(self.recorder.above, ["◦ seen", "◦ ação"])
+        self.assertEqual(self.recorder.above, ["seen", "ação"])
 
     def test_last_line_without_newline_is_shown(self) -> None:
         with self._watch():
             self.log.write_text("codex\ncut short", encoding="utf-8")
-        self.assertEqual(self.recorder.above, ["◦ cut short"])
+        self.assertEqual(self.recorder.above, ["cut short"])
 
     def test_answer_copied_to_the_end_of_the_log_is_not_activity(self) -> None:
         answer = "Done.\n▸ Running the suite confirmed it.\n"
@@ -229,7 +229,7 @@ class TestLogActivityWatcher(unittest.TestCase):
         self.log.with_suffix("").write_text(answer, encoding="utf-8")
         self.log.write_text("▸ Reading app.py\n\n" + answer, encoding="utf-8")
         watcher._poll_once(last=True)  # not through `with`: its first read could already find the answer
-        self.assertEqual(self.recorder.above, ["• Reading app.py"])
+        self.assertEqual(self.recorder.above, ["· Reading app.py"])
 
 
 if __name__ == "__main__":

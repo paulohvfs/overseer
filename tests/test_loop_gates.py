@@ -274,7 +274,7 @@ class TestReviewerFailoverSkipsImplementer(unittest.TestCase):
                     h.ov.session.set_pinned_provider(pinned)
                 h.run()
                 self.assertEqual(h.review_calls(), [("antigravity", "review"), ("codex", "review")])
-                self.assertIn("it reviews what it wrote itself", h.notices())
+                self.assertIn("is reviewing its own work", h.notices())
                 self.assertEqual(h.origin_ref(), h.head())
 
 
@@ -312,7 +312,7 @@ class TestSingleProvider(unittest.TestCase):
             h = Harness(pathlib.Path(td), implement_then_approve, verify_command="true", agy=(95.0, 75.0))
             h.run()
             self.assertEqual(h.calls, [("codex", "implement"), ("codex", "review")])
-            self.assertIn("it reviews what it wrote itself", h.notices())
+            self.assertIn("is reviewing its own work", h.notices())
             self.assertEqual(h.origin_ref(), h.head())
 
     def test_single_provider_with_review_off_still_needs_a_green_verify(self) -> None:

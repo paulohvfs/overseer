@@ -6,12 +6,13 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import time
 import unittest
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from tests.helpers import CliCase, agy_json
 from tests.test_preflight import _script
@@ -50,6 +51,14 @@ class ExecutableCase(CliCase):
         _code, out, err = self.sb.run_cli([command], extra_env=self._env(path, home), cwd=cwd)
         self.assertFalse(self.ran.exists(), f"`overseer {command}` ran a file of the repository")
         return out + err
+
+    def usage_of(self, name: str, **where: Any) -> str:
+        """What `overseer quotas` tells about one agent, from its name to the empty line after it."""
+        printed = self.inspect("quotas", **where)
+        found = re.search(rf"^  \S {name}\b.*?(?=\n\n|\Z)", printed, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(found, printed)
+        assert found is not None
+        return found.group()
 
     def _env(self, path: str, home: Optional[pathlib.Path]) -> Dict[str, str]:
         env = {"PATH": path} if path else {}
@@ -115,9 +124,9 @@ class TestInspectionRunsNothingOfTheRepository(ExecutableCase):
                 doctor = self.inspect("doctor")
                 self.assertIn("Overall: READY", doctor, "a turn can use it")
                 self.assertIn(str(wrapper.parent), doctor)
-                quotas = self.inspect("quotas")
-                self.assertRegex(quotas, r"antigravity: no_data \(.*inside the repository")
-                self.assertRegex(quotas, r"implement *: antigravity")
+                usage = self.usage_of("Antigravity")
+                self.assertRegex(usage, r"not known: .*inside\s+the\s+repository")
+                self.assertIn("builds next", usage)
         self.assertIn("from the repository", self.answer())
 
     def test_interpreter_of_an_installed_script(self) -> None:
@@ -129,7 +138,7 @@ class TestInspectionRunsNothingOfTheRepository(ExecutableCase):
             (self.sb.bin / name).chmod(0o755)
         path = self.first_in_path(self.sb.repo / "bin")
         self.assertIn("git repo ok", self.inspect("doctor", path=path))
-        self.assertRegex(self.inspect("quotas", path=path), r"antigravity: 5h +5%  wk  10%")
+        self.assertRegex(self.usage_of("Antigravity", path=path), r"(?s)5h \S+ +5%.*wk \S+ +10%")
 
 
 class TestAntigravityAccount(ExecutableCase):
@@ -155,21 +164,21 @@ class TestAntigravityAccount(ExecutableCase):
                 self.use(self.work, pinned)
                 self.use(self.sb.home, shell)
                 shutil.rmtree(self.sb.repo / ".overseer", ignore_errors=True)
-                self.assertRegex(self.inspect("quotas"), rf"antigravity: 5h +{pinned:.0f}%")
+                self.assertRegex(self.usage_of("Antigravity"), rf"5h \S+ +{pinned:.0f}%")
                 self.assertIn(expected, self.answer())
 
     def test_another_account_within_a_minute_is_asked_for_its_own_usage(self) -> None:
         self.use(self.work, 100.0)
         self.use(self.sb.home, 1.0)
-        self.assertRegex(self.inspect("quotas"), r"antigravity: 5h 100%")
+        self.assertRegex(self.usage_of("Antigravity"), r"5h \S+ +100%")
         self.configure("antigravity")
-        self.assertRegex(self.inspect("quotas"), r"antigravity: 5h +1%")
+        self.assertRegex(self.usage_of("Antigravity"), r"5h \S+ +1%")
 
     def test_home_inside_the_repository_is_not_used_nor_replaced_by_another(self) -> None:
         self.use(self.sb.repo / "account", 1.0)
         self.use(self.sb.home, 1.0)
         self.configure("antigravity", extra_env={"HOME": "account"})
-        self.assertRegex(self.inspect("quotas"), r"antigravity: no_data \(its HOME is inside the repository")
+        self.assertRegex(self.usage_of("Antigravity"), r"not known: its HOME is\s+inside\s+the\s+repository")
 
 
 class TestRepositoryAtHome(ExecutableCase):
@@ -191,7 +200,7 @@ class TestRepositoryAtHome(ExecutableCase):
             with self.subTest(config=config):
                 (self.home / "overseer.json").write_text(json.dumps(config), encoding="utf-8")
                 self.assertIn("Overall: READY", self.inspect("doctor", path=path, cwd=self.notes))
-                self.assertIn("antigravity: 5h   5%", self.inspect("quotas", path=path, cwd=self.notes))
+                self.assertRegex(self.usage_of("Antigravity", path=path, cwd=self.notes), r"5h \S+ +5%")
                 self.assertIn("the installed claude", self.answer(path=path, cwd=self.notes))
 
     def test_relative_entry_in_the_path_does_not_count(self) -> None:

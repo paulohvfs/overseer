@@ -99,7 +99,7 @@ class TestDefaultBranch(RewriteCase):
         _own_commit(h, "user.txt")
         h.run()
         self.assertEqual((h.ov.loop_failed, len(h.review_calls())), (False, 1), h.notices())
-        self.assertNotIn("not in the history of this branch", h.notices())
+        self.assertNotIn("not in this branch any more", h.notices())
         self.assertEqual(h.ov.store.get_pending_reviews(), [])
 
     def test_to_merge_it_does_not_undo_an_approval(self) -> None:
@@ -191,7 +191,7 @@ class TestFileUnderAnotherName(RewriteCase):
         _write(h, "Draft.txt", "of the user\n")
         h.run()
         self.assertTrue(h.ov.loop_failed, h.notices())
-        self.assertIn("you and an agent both changed DRAFT.txt, and", h.notices())
+        self.assertIn("You and an agent both changed DRAFT.txt, and", h.notices())
 
     def test_a_file_that_is_there_is_not_gone(self) -> None:
         """Its name is written in another way than git has it on macOS, or its directory cannot be listed."""
@@ -224,7 +224,7 @@ class TestFileUnderAnotherName(RewriteCase):
                 h = self.loop(turn)
                 _write(h, "draft.txt", "of the user\n")
                 h.run()
-                self.assertIn(f"a commit of codex has files that you had not committed: {there}.", h.notices())
+                self.assertIn(f"A commit of Codex has files that you had not committed: {there}.", h.notices())
 
     def test_a_big_draft_that_the_agent_copied_and_removed(self) -> None:
         def turn(h: Harness, n: int) -> None:
@@ -237,7 +237,7 @@ class TestFileUnderAnotherName(RewriteCase):
         os.utime(h.repo / "draft.bin", (1600000000, 1600000000))
         h.run()
         self.assertTrue(h.ov.loop_failed, h.notices())
-        self.assertIn("you and an agent both changed copy.bin, and", h.notices())
+        self.assertIn("You and an agent both changed copy.bin, and", h.notices())
 
     def test_a_file_with_the_same_name_or_nothing_in_it_is_no_draft(self) -> None:
         def deleted(h: Harness) -> None:
@@ -334,7 +334,7 @@ class TestFileUnderAnotherName(RewriteCase):
         head = h.head()
         h.run()
         self.assertEqual((h.ov.loop_failed, h.head()), (True, head))
-        self.assertIn("you and an agent both changed moved.txt, and", h.notices())
+        self.assertIn("You and an agent both changed moved.txt, and", h.notices())
 
     def test_also_when_the_agent_did_more_than_move_it(self) -> None:
         def committed(h: Harness, there: str) -> None:
@@ -365,7 +365,7 @@ class TestFileUnderAnotherName(RewriteCase):
                 _write(h, "draft.txt", "of the user\n")
                 h.run()
                 self.assertEqual((h.ov.loop_failed, h.origin_ref()), (True, before))
-                told = "a commit of codex has files that you had not committed: {}." if more in (committed, edited_and_committed) else "you and an agent both changed {}, and"
+                told = "A commit of Codex has files that you had not committed: {}." if more in (committed, edited_and_committed) else "You and an agent both changed {}, and"
                 self.assertIn(told.format(there), h.notices())
 
     def test_a_draft_that_is_gone_is_not_every_new_file(self) -> None:
@@ -426,9 +426,9 @@ class TestWhatAFormatterChanged(RewriteCase):
         h.run()
         self.assertFalse(h.ov.loop_failed, h.notices())
         h.run()
-        self.assertIn("1 uncommitted path(s) that no agent touched (1 changed by the verify command or a hook) stay as they are", h.notices())
+        self.assertIn("1 file that changed while the checks or a hook ran stays as it is", h.notices())
         h.ov._tell_taken("codex", ["1.txt"])
-        self.assertIn("has files that you had not committed, or that the verify command or a hook had changed: 1.txt.", h.notices())
+        self.assertIn("has files that you had not committed, or that the checks or a hook had changed: 1.txt.", h.notices())
 
 
 class TestWhatIsRemembered(RewriteCase):
@@ -473,9 +473,9 @@ class TestAfterAPlainPrompt(RewriteCase):
     def test_the_user_is_told_what_is_on_no_commit_and_how_to_go_on(self) -> None:
         h = self.loop(lambda h, n: (_write(h, "work.txt") if n == 1 else None) or REPLY, verify_command="true")
         told = self._typed(h, "write the file")
-        self.assertIn("not committed: work.txt. A prompt is one turn, with nothing after it.", told)
-        self.assertIn("`/continue <goal>` goes on from here and then commits, runs the verify command, has another provider review the commit and pushes it.", told)
-        self.assertNotIn("not committed", self._typed(h, "and what now?"))  # that one changed nothing
+        self.assertIn("Not committed: work.txt", told)
+        self.assertIn("`/continue <goal>` goes on from here: it commits, runs the checks, has another agent review the commit and pushes it", told)
+        self.assertNotIn("Not committed", self._typed(h, "and what now?"))  # that one changed nothing
 
     def test_what_was_put_back_is_not_among_it_and_what_another_agent_left_is(self) -> None:
         def turn(h: Harness, _n: int) -> str:
@@ -488,24 +488,24 @@ class TestAfterAPlainPrompt(RewriteCase):
         _own_commit(h, "a.txt")
         for name in ("a.txt", "earlier.txt"):
             _write(h, name, "edited\n")
-        self.assertIn("not committed: earlier.txt, work.txt. A prompt", self._typed(h, "write the file"))
+        self.assertIn("Not committed: earlier.txt, work.txt", self._typed(h, "write the file"))
 
     def test_only_what_the_settings_do(self) -> None:
         for config, then in (
-            ({"cross_review": False, "auto_push": False}, "and then commits."),
-            ({"cross_review": False}, "and then commits and pushes it."),
+            ({"cross_review": False, "auto_push": False}, "goes on from here: it commits\n"),
+            ({"cross_review": False}, "goes on from here: it commits and pushes it\n"),
             ({"auto_commit": False}, ""),
         ):
             with self.subTest(**config):
                 h = self.loop(lambda h, _n: _write(h, "work.txt") or REPLY, **config)
                 told = self._typed(h, "write the file")
-                self.assertEqual("not committed" in told, bool(then))
+                self.assertEqual("Not committed" in told, bool(then))
                 self.assertIn(then, told)
 
     def test_a_word_that_is_almost_a_command_goes_with_a_hint(self) -> None:
         h = self.loop(lambda _h, _n: REPLY)
         told = self._typed(h, "continuar")
-        self.assertIn("`continuar` goes to the agent as a prompt, for one turn. The command is `/continue`.", told)
+        self.assertIn("`continuar` goes to the agent as a prompt, for one turn. The command is `/continue`", told)
         self.assertEqual(len(h.calls), 1)
         for prompt in ("continuar a tarefa 5", "status now", "yes", "sim", "stop"):
             self.assertNotIn("goes to the agent", self._typed(h, prompt))
@@ -530,5 +530,5 @@ class TestFromTheShell(CliCase):
         with mock.patch.object(Overseer, "ask", left):
             rc, out, _err = self.sb.run_cli(["write the file"])
         self.assertEqual(rc, 0)
-        self.assertIn("not committed: work.txt.", out)
+        self.assertIn("Not committed: work.txt ", out)
         self.assertIn("`overseer continue <goal>`", out)

@@ -15,9 +15,8 @@ from unittest import mock
 from overseer.config import OverseerConfig, ProviderSettings
 from overseer.preflight import PreflightReport, run_preflight
 from overseer.providers import ADAPTER_REGISTRY, ProviderAdapter
-from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas, format_quota_line
+from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas
 from overseer.router import select_provider
-from overseer.ui import format_colored_quota_row, format_compact_quota_row
 
 from tests.helpers import NOW
 
@@ -122,13 +121,6 @@ class TestReaders(unittest.TestCase):
             {"primary": {"used_percent": 97.0, "window_minutes": 43200, "resets_at": NOW + 20 * DAY}, "secondary": None}
         )
         self.assertIn("30-day window at 97%", q.reason)
-
-    def test_usage_is_shown_under_the_real_length_of_each_window(self) -> None:
-        for short, long, labels in ((300, 10080, ("5h", "wk")), (None, None, ("5h", "wk")), (180, 43200, ("3h", "30d"))):
-            q = ProviderQuota("codex", "available", WindowQuota(10.0, NOW + HOUR, short), WindowQuota(20.0, NOW + DAY, long))
-            for row in (format_quota_line(q, NOW), format_colored_quota_row(q, NOW, color=False), format_compact_quota_row(q, NOW, color=False)):
-                with self.subTest(short=short, long=long, row=row):
-                    self.assertRegex(row, rf" {labels[0]} \D*10%.* {labels[1]} \D*20%")
 
 
 class _CustomAdapter(ProviderAdapter):

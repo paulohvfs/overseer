@@ -98,12 +98,12 @@ class TestLostLogin(PanelCase):
         with mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.02):
             thread.start()
             try:
-                self.assertTrue(wait_for(lambda: "need a new login, and nobody else can work now: the next try is at" in h.notices()), h.notices())
-                self.assertNotIn("nobody has quota", h.notices())
+                self.assertTrue(wait_for(lambda: "need a new login, and nobody else can work now. Overseer looks again every" in h.notices()), h.notices())
+                self.assertNotRegex(h.notices(), "out of quota|Paused")
                 before = len(h.calls)
                 h.locked.clear()  # type: ignore[attr-defined]
                 h.ov.handle_live_line("/resume")  # what the button does. The minute after a failed login is not over yet
-                self.assertTrue(wait_for(lambda: len(h.calls) > before and "local commit created" in h.notices()), h.notices())
+                self.assertTrue(wait_for(lambda: len(h.calls) > before and "Committed" in h.notices()), h.notices())
             finally:
                 h.ov.handle_live_line("/stop")
                 thread.join(15)
@@ -114,7 +114,7 @@ class TestLostLogin(PanelCase):
         lost = {**seen, "logins": {"claude": 5.0}}
         self.assertEqual([title for title, _ in alerts.news(seen, lost)], ["Shop: Claude needs you to log in"])
         self.assertEqual([title for title, _ in alerts.news(seen, {**seen, "logins": {"claude": 5.0, "codex": 6.0}})], ["Shop: Claude and Codex need you to log in"])
-        self.assertEqual((alerts.news(lost, lost), alerts.news(lost, seen), alerts.news(seen, {**lost, "running": False, "ended": "paused by user request."})), ([], [], []))
+        self.assertEqual((alerts.news(lost, lost), alerts.news(lost, seen), alerts.news(seen, {**lost, "running": False, "ended": "Paused, as you asked"})), ([], [], []))
 
 
 if __name__ == "__main__":

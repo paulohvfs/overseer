@@ -53,7 +53,7 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
 **In the terminal**, give it a prompt, or `/continue` with a goal. [All commands](docs/terminal.md)
 
 <p align="center">
-  <img src="docs/overseer-demo.png" alt="Overseer in the terminal: the quotas of each agent, a step written by Claude, the checks, the review by Codex, and the push" width="760" />
+  <img src="docs/overseer-demo.png" alt="Overseer in the terminal: the quotas of each agent with the mark of even use, a step written by one agent, the checks, the review by another, and the push" width="760" />
 </p>
 
 **In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, and answer decisions. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)

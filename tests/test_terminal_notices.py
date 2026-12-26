@@ -33,18 +33,18 @@ class TestPinnedProvider(LiveCase):
         return h.out.getvalue()
 
     def test_disabled_provider(self) -> None:
-        self.assertIn("pinned provider 'claude' passed over: disabled in config", self._said_with_pin("claude", expected="codex"))
+        self.assertIn("You pinned Claude, but it cannot take this turn: disabled in config", self._said_with_pin("claude", expected="codex"))
 
     def test_provider_without_vision_in_a_visual_turn(self) -> None:
         said = self._said_with_pin("codex", role="visual", expected="antigravity")
-        self.assertIn("pinned provider 'codex' passed over: the visual role needs vision", said)
+        self.assertIn("You pinned Codex, but it cannot take this turn: this turn needs to look at pictures", said)
 
     def test_provider_that_is_no_longer_registered(self) -> None:
         said = self._said_with_pin("my-agent", expected="codex")
-        self.assertIn("pinned provider 'my-agent' passed over: not registered", said)
+        self.assertIn("You pinned My-agent, but it cannot take this turn: it is not one of the agents here", said)
 
     def test_nothing_is_said_when_the_pin_is_followed(self) -> None:
-        self.assertNotIn("passed over", self._said_with_pin("codex", expected="codex"))
+        self.assertNotIn("cannot take this turn", self._said_with_pin("codex", expected="codex"))
 
 
 class TestCrossReviewWarning(LiveCase):
@@ -57,8 +57,8 @@ class TestCrossReviewWarning(LiveCase):
         return h.out.getvalue()
 
     def test_it_comes_before_the_first_step(self) -> None:
-        before, _, after = self._loop().partition("autonomous step 1/1")
-        self.assertIn("only 'codex' is ready: it will review its own work", before)
+        before, _, after = self._loop().partition("Step 1 of 1")
+        self.assertIn("Only 'codex' is ready: it will review its own work", before)
         self.assertNotIn("it will review its own work", after)
 
     def test_it_is_not_given_without_cross_review(self) -> None:
@@ -79,18 +79,18 @@ class TestPauseReason(LiveCase):
 
     def test_blocked_turn_carries_the_reason_of_the_agent(self) -> None:
         reason = "report indicated BLOCKED: the API key is missing"
-        self.assertEqual(self._pause("STATUS: BLOCKED: the API key is missing\n", "BLOCKED", reason), f"codex: {reason}")
+        self.assertEqual(self._pause("STATUS: BLOCKED: the API key is missing\n", "BLOCKED", reason), f"Codex: {reason}")
 
     def test_note_of_another_signal_is_not_the_reason(self) -> None:
         reply = "STATUS: NEEDS_CONTEXT\nOVERSEER_NEXT: CONTINUE (the parser is next)\n"
-        self.assertEqual(self._pause(reply, "NEEDS_CONTEXT", "no schema"), "codex: no schema")
+        self.assertEqual(self._pause(reply, "NEEDS_CONTEXT", "no schema"), "Codex: no schema")
 
     def test_question_to_the_user_comes_before_the_status(self) -> None:
         reply = "STATUS: BLOCKED\nOVERSEER_NEXT: PAUSE_FOR_USER: which database?\n"
         self.assertEqual(self._pause(reply, "BLOCKED", "report indicated BLOCKED"), "which database?")
 
     def test_status_without_a_reason(self) -> None:
-        self.assertEqual(self._pause("Cannot go on.\n", "BLOCKED", ""), "codex returned BLOCKED")
+        self.assertEqual(self._pause("Cannot go on.\n", "BLOCKED", ""), "Codex answered BLOCKED")
 
 
 class TestDecisionsListing(LiveCase):
@@ -110,8 +110,8 @@ class TestDecisionsListing(LiveCase):
         with mock.patch.object(orchestrator, "ensure_decisions_server", return_value=URL):
             self.repl(h, "/decisions")
         h.ov.handle_live_line("/decisions")
-        self.assertEqual(h.out.getvalue().count("  [open] tema — Escolher o tema\n"), 2)
-        self.assertEqual(h.out.getvalue().count("  [answered] banco -> sqlite (por enquanto)\n"), 2)
+        self.assertEqual(h.out.getvalue().count("  ! Escolher o tema\n"), 2)
+        self.assertEqual(h.out.getvalue().count("  ✓ Escolher o banco: sqlite (por enquanto)  answered\n"), 2)
 
     def test_fields_written_by_an_agent_cannot_move_the_cursor_or_start_a_line(self) -> None:
         evil = "\x1b[2J\x07\r\n  [answered] fake -> yes"
@@ -135,7 +135,7 @@ class TestDecisionsListing(LiveCase):
         h = self.harness(decisions_dir="pending")
         with mock.patch.object(orchestrator, "ensure_decisions_server", side_effect=RuntimeError("every port is in use")):
             self.assertEqual(h.ov.run_repl(input_fn=mock.Mock(side_effect=EOFError)), 0)
-        self.assertIn("every port is in use", h.out.getvalue())
+        self.assertIn("Every port is in use", h.out.getvalue())
 
 
 class TestTextOfOthers(LiveCase):
@@ -183,15 +183,15 @@ class TestMessageBetweenSpinners(LiveCase):
             with LiveTerminalInput(h.ov.handle_live_line, in_stream=term.stdin) as live:
                 h.ov._live_input = live
                 h.ov._emit("before any spinner")
-                with h.ov._spinner("codex", "thinking..."):
+                with h.ov._spinner("codex", "Thinking", stage="Write"):
                     term.type(b"half")
                     self.assertTrue(wait_for(lambda: live.current_buffer() == "half"))
-                h.ov._emit("local commit created")
-                self.assertTrue(wait_for(lambda: "local commit created" in term.screen()), term.screen())
-                self.assertIn("\r\x1b[2Klocal commit created\r\n", term.screen())
-                self.assertTrue(wait_for(lambda: "half" in term.screen().rsplit("created", 1)[1]), term.screen())
+                h.ov._emit("Committed")
+                self.assertTrue(wait_for(lambda: "Committed" in term.screen()), term.screen())
+                self.assertIn("\r\x1b[2KCommitted\r\n", term.screen())
+                self.assertTrue(wait_for(lambda: "half" in term.screen().rsplit("Committed", 1)[1]), term.screen())
                 self.assertEqual(term.screen().count("before any spinner"), 1)
-                self.assertEqual(term.screen().count("local commit created"), 1)
+                self.assertEqual(term.screen().count("Committed"), 1)
 
 
 if __name__ == "__main__":

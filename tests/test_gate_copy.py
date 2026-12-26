@@ -49,7 +49,7 @@ class TestStateThatIsGone(PendingCase):
         h.run()
         self.assertEqual(self.ranges(h)[1], f"{base}..{h.head()}")
         self.assertNotEqual(rejected, h.head())
-        self.assertNotIn("neither Overseer nor an agent", h.notices())
+        self.assertNotIn("that no agent made", h.notices())
         self.assertNotIn("not known any more", h.notices())
         # The approval settled it: nothing is left to remember.
         self.assertFalse(_copy(h).exists())
@@ -106,7 +106,7 @@ class TestStateThatIsGone(PendingCase):
             lose(h)
             h.run()
             self.assertEqual(self.ranges(h)[1], f"{git(h.repo, 'rev-parse', 'HEAD~3')}..{h.head()}")
-            self.assertIn("may be one of the authors", h.notices())
+            self.assertIn("one of the authors may review them", h.notices())
             self.assertEqual(h.origin_ref(), h.head())
 
     def test_without_it_a_first_run_leaves_the_users_commits_alone(self) -> None:
@@ -115,7 +115,7 @@ class TestStateThatIsGone(PendingCase):
         h.run()
         self.assertEqual(self.ranges(h), [f"{users}..{h.head()}"])
         self.assertEqual(h.origin_ref(), h.head())
-        self.assertIn(f"neither Overseer nor an agent made go along with this push: {users[:7]}", h.notices())
+        self.assertIn(f"that no agent made goes along with this push: {users[:7]}", h.notices())
 
     def test_state_of_an_older_version_gets_a_copy(self) -> None:
         self.verdicts = [False]
@@ -144,7 +144,7 @@ class TestCopyDuringATurn(PendingCase):
             base = h.head()
             h.run()
             h.run()
-            self.assertIn("deleted or changed", h.notices())
+            self.assertIn("were changed or deleted during the turn", h.notices())
             git(h.repo, "clean", "-fdxq")
             h.run()
             self.assertEqual(self.ranges(h)[1:], [f"{base}..{git(h.repo, 'rev-parse', 'HEAD~1')}", f"{base}..{h.head()}"])
@@ -153,7 +153,7 @@ class TestCopyDuringATurn(PendingCase):
         h = self.loop(lambda h, _n: git(h.repo, "init", "-q") and None)
         shutil.rmtree(h.repo / ".git")
         h.ov.ask("Set it up", role="implement")
-        self.assertNotIn("deleted or changed", h.notices())
+        self.assertNotIn("changed or deleted", h.notices())
 
 
 class TestWhereTheCopyIs(PendingCase):

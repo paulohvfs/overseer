@@ -233,7 +233,7 @@ class TerminalCase(unittest.TestCase):
 
     def start_at_the_prompt(self) -> Terminal:
         term = self.start()
-        self.wait_for("overseer[codex]> ")
+        self.wait_for("› ")
         return term
 
     def wait_for(self, text: str, times: int = 1) -> None:
@@ -243,11 +243,11 @@ class TerminalCase(unittest.TestCase):
         log = self.sb.agent_dir / "asked.jsonl"
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
-    def assert_asked(self, *instructions: str) -> None:
-        """These turns ran, and no other before Overseer was back at the prompt."""
+    def assert_asked(self, *instructions: str, stopped: int = 0) -> None:
+        """These turns ran, and no other before Overseer was back at the prompt. A `stopped` one has no answer."""
         self.assertTrue(wait_for(lambda: len(self.asked()) >= len(instructions)), self.term.screen()[-1500:])
-        self.wait_for("┃", times=len(instructions))
-        self.assertTrue(wait_for(lambda: self.term.screen().endswith("\x1b[2Koverseer[codex]> ")), self.term.screen()[-1500:])
+        self.wait_for("  ┃ ", times=len(instructions) - stopped)
+        self.assertTrue(wait_for(lambda: self.term.screen().endswith("\x1b[2K› ")), self.term.screen()[-1500:])
         self.term.type("\x04")
         self.assertEqual(self.term.exit_code(), 0, self.term.screen()[-1500:])
         self.assertEqual(self.asked(), list(instructions))
@@ -285,7 +285,7 @@ class TestPrompt(TerminalCase):
                 (self.sb.agent_dir / "asked.jsonl").unlink(missing_ok=True)
                 self.start_at_the_prompt()
                 self.term.type(typed)
-                self.wait_for("will pause after the current step")
+                self.wait_for("Pausing after this step")
                 self.assert_asked(asked)
 
     def test_line_typed_after_enter_is_another_prompt(self) -> None:
@@ -294,7 +294,7 @@ class TestPrompt(TerminalCase):
         self.term.type("one\r")
         self.assertTrue(wait_for(lambda: self.asked() == ["one"]))
         self.term.type("two\r")
-        self.wait_for('queued (#1): "two"')
+        self.wait_for('Queued: it runs after this turn')
         self.hold.unlink()
         self.assert_asked("one", "two")
 
@@ -305,7 +305,7 @@ class TestPrompt(TerminalCase):
         self.assertTrue(wait_for(lambda: self.asked() == ["one"]))
         self.wait_for(MARKS_ON, times=2)
         self.term.type("\x1b[200~" + TRACE.replace("\n", "\r") + "\x1b[201~\r")
-        self.wait_for("queued (#1)")
+        self.wait_for("Queued: it runs after this turn")
         self.hold.unlink()
         self.assert_asked("one", TRACE)
 
@@ -341,9 +341,9 @@ class TestPrompt(TerminalCase):
     def test_paste_without_marks_after_such_lines_is_still_one_prompt(self) -> None:
         self.hold.touch()
         self.type_while_busy("fix the parser, end 0\r", "then add a test, end 1\r")
-        self.wait_for("queued (#1)")
+        self.wait_for("Queued: it runs after this turn")
         self.term.type(TRACE + "\r")
-        self.wait_for("queued (#2)")
+        self.wait_for("number 2")
         self.hold.unlink()
         self.assert_asked("fix the parser, end 0", "then add a test, end 1", TRACE)
 
@@ -368,22 +368,22 @@ class TestPrompt(TerminalCase):
         slow.touch()
         self.forget_the_last_quotas()
         self.term.type("/quotas\r/stop\r")
-        self.wait_for("stopped by user request")
+        self.wait_for("Stopped, as you asked")
         self.wait_for(MARKS_ON, times=3)
         self.term.type("half")
         self.wait_for("half")
         slow.unlink()
-        self.wait_for("implement: codex")
+        self.wait_for("builds next", times=2)  # the first is from the start
         self.term.type(" done\r")
         self.hold.unlink()
-        self.assert_asked("one", "half done")
-        self.assertRegex(self.term.screen(), r"\r\x1b\[2K✦ claude[^\x1b]*implement: codex[^\x1b]*\r\noverseer\[codex\]> half")
+        self.assert_asked("one", "half done", stopped=1)
+        self.assertRegex(self.term.screen(), r"\r\x1b\[2K[^\x1b]*✦ Claude[^\x1b]*builds next[^\x1b]*\r\n› half")
 
     def test_editing_keys(self) -> None:
         self.start_at_the_prompt()
         self.term.type("drop this\x15fix the parzer\x7f\x7f\x7fser wrong word\x17\x17café\x1b[D\x1b[A\r")
         self.assert_asked("fix the parser café")
-        self.assertIn("overseer[codex]> fix the parser café", self.term.screen())
+        self.assertIn("› fix the parser café", self.term.screen())
 
 
 # Prints two lines, then asks again and again. SIGUSR1 stands for a message from another part of Overseer.
@@ -592,7 +592,7 @@ class TestTerminalIsGivenBack(TerminalCase):
                 self.wait_for(MARKS_ON, times=2)
                 os.kill(self.term.pid, signum)
                 if signum == signal.SIGINT:  # back to the prompt
-                    self.wait_for("interrupted")
+                    self.wait_for("Interrupted")
                     self.wait_for(MARKS_ON, times=3)
                     self.term.type("\x04")
                 self.assertEqual(self.term.exit_code(), code)
@@ -650,25 +650,25 @@ class TestJobControl(TerminalCase):
     def test_ctrl_z_gives_the_terminal_to_the_shell_and_fg_takes_it_again(self) -> None:
         self.start_shell()
         self.term.type(self.overseer_command() + "\r")
-        self.wait_for("overseer[codex]> ")
+        self.wait_for("› ")
         self.term.type("half")
         self.wait_for("half")
         shells = self.term.screen().count("shell42> ")
         self.term.type("\x1a")
         self.wait_for("shell42> ", times=shells + 1)
         self.assertGreater(self.term.screen().rfind(MARKS_OFF), self.term.screen().rfind(MARKS_ON))
-        prompts, marks = self.term.screen().count("overseer[codex]> half"), self.term.screen().count(MARKS_ON)
+        prompts, marks = self.term.screen().count("› half"), self.term.screen().count(MARKS_ON)
         self.term.type("fg\r")
-        self.wait_for("overseer[codex]> half", times=prompts + 1)
+        self.wait_for("› half", times=prompts + 1)
         self.wait_for(MARKS_ON, times=marks + 1)
         self.term.type(" done\r")
-        self.wait_for("┃")
+        self.wait_for("  ┃ ")
         self.assertEqual(self.asked(), ["half done"])
 
     def test_what_the_shell_wrote_in_between_is_not_erased(self) -> None:
         self.start_shell()
         self.term.type(self.overseer_command() + "\r")
-        self.wait_for("overseer[codex]> ")
+        self.wait_for("› ")
         self.term.type(SENTENCE)
         self.wait_for("change was needed")
         shells = self.term.screen().count("shell42> ")
@@ -681,7 +681,7 @@ class TestJobControl(TerminalCase):
         display = Display(100, 24)
         display.feed(re.sub(rb"\x1b\[H|\x1b\[2J|\x1b\][^\x07]*\x07", b"", self.term.output()))
         rows = display.rows()
-        typed = "overseer[codex]> " + SENTENCE
+        typed = "› " + SENTENCE
         back = rows.index("shell42> fg")
         self.assertIn(typed, "".join(rows[:back]))
         self.assertEqual(rows[back - 2 : back], ["shell42> echo one$((1+1))", "one2"])

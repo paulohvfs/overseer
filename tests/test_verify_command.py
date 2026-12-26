@@ -86,7 +86,7 @@ class TestPlanPlaceholderQuoting(LoopCase):
                     max_consecutive_failures=1,
                 )
                 h.ov.run_autonomous_loop(f"Work on {plan}", max_steps=1)
-                self.assertIn("verify: PASS", h.out.getvalue())
+                self.assertIn("The checks passed", h.out.getvalue())
                 self.assertFalse((h.repo / marker).exists(), f"o shell executou o trecho injetado e criou {marker}")
 
 
@@ -104,7 +104,7 @@ class TestVerifyGateFailsClosed(LoopCase):
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
         except UnicodeDecodeError as exc:
             self.fail(repr(exc))
-        self.assertIn("verify: PASS", h.out.getvalue())
+        self.assertIn("The checks passed", h.out.getvalue())
 
 
 class TestVerifyCannotHangTheLoop(LoopCase):

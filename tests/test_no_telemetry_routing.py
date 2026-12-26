@@ -122,7 +122,7 @@ class TestProviderWithoutTelemetry(unittest.TestCase):
             if h.providers_called():
                 return  # the provider was used: there is nothing to explain
             reason = outcome.pause_reason.lower()
-            self.assertNotIn("within quota limits", reason)
+            self.assertNotIn("has quota left", reason)
             self.assertRegex(
                 reason,
                 r"telemetry|usage\.json|data|unknown",

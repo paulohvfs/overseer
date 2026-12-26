@@ -558,7 +558,7 @@ class TestOtherWorktrees(RewriteCase):
                 self.verdicts = [True]
                 linked.run()
                 self.assertEqual((linked.ov.loop_failed, linked.origin_ref("feat")), (False, linked.head()))
-                self.assertEqual("neither Overseer nor an agent" in linked.notices(), bring is made_anew)
+                self.assertEqual("that no agent made" in linked.notices(), bring is made_anew)
                 linked.run()  # and it is not asked again
                 self.assertEqual(len(linked.review_calls()), 2)
                 self.assert_reviewed(h, "main", h.head())  # where it was rejected, only an approval there counts
@@ -632,7 +632,7 @@ class TestOtherWorktrees(RewriteCase):
         self.assertEqual([path.name for path in _shared(main)], ["main.json"])
         git(main.repo, "switch", "-q", "feat")
         self.assert_reviewed(main, "feat", main.head())
-        self.assertNotIn("neither Overseer nor an agent", main.notices())
+        self.assertNotIn("that no agent made", main.notices())
 
     def _killed_in_a_worktree(self, turn: Callable[[Harness], None]) -> Dict[str, Harness]:
         """Overseer ended in the middle of the first turn there, on `feat`: nobody recorded what the agent did."""
@@ -691,7 +691,7 @@ class TestOtherWorktrees(RewriteCase):
                 self.assertEqual("that turn has not ended" in main.notices(), bring in (merged, pushed_and_merged, switched))
                 main.run()  # approved now, and what is told of the push knows who made it
                 self.assertEqual((main.ov.loop_failed, main.origin_ref(ref)), (False, main.head()))
-                self.assertEqual("neither Overseer nor an agent" in main.notices(), bring is cherry_picked, main.notices()[-600:])
+                self.assertEqual("that no agent made" in main.notices(), bring is cherry_picked, main.notices()[-600:])
 
     def test_a_turn_that_still_runs_is_no_other_case(self) -> None:
         def turn(h: Harness, n: int) -> None:
@@ -895,7 +895,7 @@ class TestOtherWorktrees(RewriteCase):
         self.assertEqual((linked.ov.loop_failed, linked.review_calls(), linked.ov.store.get_open_turn()), (False, [], None))
         self.assert_reviewed(main, "main", main.head())
         self.assertEqual(main.ov._unapproved_authors(), ["codex"])
-        self.assertNotIn("neither Overseer nor an agent", main.notices())
+        self.assertNotIn("that no agent made", main.notices())
 
     def test_the_detached_head_of_one_that_lost_its_records(self) -> None:
         main = self.loop(lambda h, n: _own_commit(h, "agent.txt") and None if n == 1 else None)
@@ -1036,7 +1036,7 @@ class TestOtherWorktrees(RewriteCase):
         before = _shared(h)[0].read_text(encoding="utf-8")
         h.ov.ask("Tidy up", role="implement")
         self.assertEqual([path.read_text(encoding="utf-8") for path in _shared(h)], [before])
-        self.assertIn("were deleted or changed during the turn: put back", h.notices())
+        self.assertIn("were changed or deleted during the turn, and are back as they were", h.notices())
 
     def test_the_file_goes_when_nothing_waits(self) -> None:
         h = self.rejected()

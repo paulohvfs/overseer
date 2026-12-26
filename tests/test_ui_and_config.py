@@ -5,19 +5,16 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
-import time
 import unittest
 
 from overseer.cli import _normalize_argv
 from overseer.config import load_config
-from overseer.quotas import ProviderQuota, WindowQuota
 from overseer.specialists import infer_role_from_instruction
 from overseer.ui import (
     ANSI_RE,
     format_activity_line,
     format_spinner_line,
     parse_live_activity,
-    render_banner,
     render_markdown_ansi,
     summarize_exec_command,
     visible_len,
@@ -25,24 +22,11 @@ from overseer.ui import (
 
 
 class TestUiAndConfig(unittest.TestCase):
-    def test_responsive_banner_mobile_vs_desktop(self) -> None:
-        now = time.time()
-        quotas = {
-            "claude": ProviderQuota("claude", "limit_reached", WindowQuota(0.0, now + 3600), WindowQuota(100.0, now + 86400)),
-            "codex": ProviderQuota("codex", "available", WindowQuota(40.0, now + 3600), WindowQuota(35.0, now + 86400)),
-            "antigravity": ProviderQuota("antigravity", "available", WindowQuota(10.0, now + 3600), WindowQuota(30.0, now + 86400)),
-        }
-        mobile = render_banner(quotas, project_name="Demo", impl_provider="antigravity", rev_provider="codex", now=now, max_cols=48)
-        for line in mobile.splitlines():
-            self.assertLessEqual(visible_len(line), 48)
-        desktop = render_banner(quotas, project_name="Demo", impl_provider="antigravity", rev_provider="codex", now=now, max_cols=110)
-        self.assertIn("Multi-agent orchestrator · Demo", desktop)
-
     def test_spinner_line_never_wraps_on_narrow_screen(self) -> None:
         for cols in (48, 36, 24):
             line = format_spinner_line("⠋", "codex", "Running test suite and checking diffs...", 120, max_cols=cols, queued=2)
             self.assertLessEqual(visible_len(line), cols)
-            self.assertIn("120s", line)
+            self.assertIn("2 min 0 s", line)
 
     def test_activity_summarizer_and_thought_wrapping(self) -> None:
         self.assertEqual(summarize_exec_command('/bin/zsh -lc "pytest -q" in /tmp/repo'), "Running test suite")
@@ -73,7 +57,7 @@ class TestUiAndConfig(unittest.TestCase):
         self.assertEqual(state.get("agy_app_data_dir"), "/tmp/agy-data")
         self.assertEqual(state.get("agy_conv_id"), "12345678-aaaa-bbbb-cccc-1234567890ab")
         # streamGenerateContent only updates spinner status, never spams tool lines
-        self.assertEqual(ev, [("status", "reasoning (step 1)...")])
+        self.assertEqual(ev, [("status", "Thinking")])
 
         tx_line = json.dumps(
             {
@@ -125,11 +109,11 @@ class TestUiAndConfig(unittest.TestCase):
         self.assertIn("app.py:42", ANSI_RE.sub("", rendered))
 
         block = format_response_block("antigravity", md, color=True, max_cols=46)
-        lines = [ln for ln in block.strip().splitlines() if ln.strip()]
+        lines = [ln for ln in block.splitlines() if ln.strip()]
         self.assertGreater(len(lines), 2)
         for ln in lines:
-            self.assertTrue(ANSI_RE.sub("", ln).startswith("┃"))
-            self.assertLessEqual(visible_len(ln), 48)
+            self.assertTrue(ANSI_RE.sub("", ln).startswith("  ┃ "))
+            self.assertLessEqual(visible_len(ln), 46)
 
     def test_decisions_store_and_html_renderer(self) -> None:
         from overseer.decisions import DecisionStore, render_decisions_html

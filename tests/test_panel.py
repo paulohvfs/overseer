@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ElementTree
 from typing import Any, Dict, Optional, Tuple
 from unittest import mock
 
-from overseer import accounts, live, orchestrator, panel, router, tell
+from overseer import accounts, live, orchestrator, panel, tell, ui
 from overseer.config import OverseerConfig
 from overseer.quotas import ProviderQuota
 from overseer.team import TEAM_NAME, Team, load_team
@@ -243,17 +243,14 @@ class TestItsFiles(unittest.TestCase):
         self.assertEqual(kept, {"/", "/panel.css", "/pro.css", "/panel.js", *(f"/art/{p.name}" for p in art.glob("*.svg")), *(f"/art/pro/{p.name}" for p in (art / "pro").glob("*"))})
         self.assertIn("!PAGE.includes(pathname)) return;", worker)
 
-    def test_the_plain_words_are_for_what_overseer_still_says(self) -> None:
-        """A notice that is worded in another way would show up in the page as in the terminal."""
+    def test_each_kind_of_event_has_its_sign(self) -> None:
         script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
-        said = "".join(pathlib.Path(m.__file__).read_text(encoding="utf-8") for m in (orchestrator, router))
-        forms = re.findall(r"^  \[/\^(.*?)/s?, \(", script.split("const PLAIN = [")[1].split("\n];")[0], re.M)
-        self.assertGreater(len(forms), 15)
-        for form in forms:
-            words = max((w.strip() for w in re.split(r"\(\?:.*?\)\??|\\[a-zS]\+?|[()\[\]\\.*+?$/]+", form)), key=len)
-            with self.subTest(form=form):
-                for part in words.split(": "):  # a notice may be a reason after what it is about
-                    self.assertIn(part, said)
+        signs = dict(re.findall(r"(\w+): '([\w-]+)'", script.split("const SIGNS = {")[1].split("}")[0]))
+        said = "".join(pathlib.Path(m.__file__).read_text(encoding="utf-8") for m in (orchestrator, ui))
+        self.assertEqual(set(signs), set(re.findall(r'\babout="(\w+)"', said)))
+        drawn = (panel.WEB_DIR / "art" / "icons.svg").read_text(encoding="utf-8")
+        for sign in signs.values():
+            self.assertIn(f'id="{sign}"', drawn)
 
 
 class TestWhileItRuns(PanelCase):
@@ -481,7 +478,7 @@ class TestEndedPlan(PanelCase):
         self.assertEqual(self.pay("codex", False), 200)
         outcome = self.h.ov.ask("hello", forced_provider="codex")
         self.assertEqual((outcome.ok, outcome.provider != "codex"), (True, True))
-        self.assertIn("codex cannot take this: you retired it in the panel", self.h.notices())
+        self.assertIn("Codex cannot take this: you retired it in the panel", self.h.notices())
 
     def test_with_one_left_it_does_everything_and_with_none_the_loop_pauses(self) -> None:
         self.assertEqual([self.pay("codex", False), self.pay("antigravity", False)], [200, 200])
@@ -492,7 +489,7 @@ class TestEndedPlan(PanelCase):
         self.h.calls.clear()
         self.h.run(max_steps=1)
         self.assertEqual(self.h.calls, [])
-        self.assertIn("no eligible provider; claude: you retired it in the panel", self.h.notices())
+        self.assertIn("no agent can take the turn now; Claude: you retired it in the panel", self.h.notices())
 
     def test_the_team_cannot_rest_on_the_dead(self) -> None:
         self.assertEqual(self.post("team", jobs={"claude": {"build": False}, "antigravity": {"build": False}})[0], 200)
@@ -571,7 +568,7 @@ class TestTeam(PanelCase):
     def test_only_one_reviews_its_own_work(self) -> None:
         self.assertEqual(self.choose(claude="br", codex="", antigravity="")[0], 200)
         self.assertEqual(self.loop(), {("claude", "implement"), ("claude", "review")})
-        self.assertIn("reviews what it wrote itself", self.h.notices())
+        self.assertIn("is reviewing its own work", self.h.notices())
 
     def test_only_one_and_no_review(self) -> None:
         self.assertEqual(self.choose(claude="br", codex="", antigravity="")[0], 200)

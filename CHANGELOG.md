@@ -2,6 +2,33 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.15.0] - 2026-12-25
+
+The terminal tells as much as the panel, in the same words.
+
+### Added
+
+- A session opens with what was done while you were away, and with the decisions that wait for you.
+- `/recap`, and `overseer recap` from the shell, tell what was done in the words of the agents, each with its commits.
+- The bars of the quotas have the mark of even use, how much is in reserve or in deficit, and when the agent reaches its limit at this pace. Beside them is who builds and who reviews next, who only reviews, and who rests.
+- `/reset` shows the free resets of Codex, and `/reset codex` uses the one that expires first. From the shell: `overseer reset`.
+- While an agent works, the last line tells where the step is: writing, checks, review or push. What you type has a line of its own below it.
+- A run ends with a summary: the steps, the commits, whether all of them are approved and pushed, and who did what.
+- When the checks fail, the end of what they printed is shown.
+
+### Changed
+
+- The terminal uses plain words: "Codex is reviewing Claude's work" in place of "starting review (cross-review) with codex (implementer: claude)". A script that reads this text has to be changed. The output of `--json` is the same.
+- The line at the top of a turn tells why this agent got it.
+- While everyone is out of quota, the run says it once, with who comes back first. It said it again every 10 minutes.
+- The prompt is `›`. Who works next is in the list of the agents.
+- In the panel, an agent at its limit does not repeat when it comes back: the bar of that quota tells it.
+
+### Fixed
+
+- The answer of Codex was shown twice in the terminal: as something said on the way, and as the answer.
+- While Overseer waits for quota, what you type has its own line too.
+
 ## [0.14.2] - 2026-12-25
 
 The work goes to the agent that can afford it, and a free reset of Codex does not expire because you forgot it.

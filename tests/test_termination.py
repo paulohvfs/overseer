@@ -133,7 +133,7 @@ class TestSignalsStopWhatIsRunning(RunningCase):
 class TestAgentOfAnOverseerThatWasKilled(RunningCase):
     """SIGKILL gives Overseer no chance to stop it: the next run does, before a second agent works beside it."""
 
-    NOTICE = "is still working, because Overseer was killed: stopping it"
+    NOTICE = "still worked for an earlier run, which was killed"
 
     def _next_run(self) -> str:
         code, out, err = self.sb.run_cli(["--no-review", "continue", "goal", "--max-steps", "1"])
@@ -154,7 +154,7 @@ class TestAgentOfAnOverseerThatWasKilled(RunningCase):
         self.assertTrue(is_running(agent) and is_running(started))
 
         self.sb.add_bin("codex")
-        self.assertIn(f"codex, PID {agent}) {self.NOTICE}", self._next_run())
+        self.assertIn(f"Codex {self.NOTICE} (PID {agent})", self._next_run())
         self.assertFalse(is_running(agent) or is_running(started))
         committed = subprocess.run(["git", "-C", str(self.sb.repo), "show", "--name-only", "--format=", "HEAD"], capture_output=True, text=True, check=True)
         self.assertIn("half.txt", committed.stdout.split())

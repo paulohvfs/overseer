@@ -193,7 +193,7 @@ class LiveStatus:
             self._on = True
             self._events.clear()
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
-            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "queue", "ended", "pausing", "always", "until"):
+            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "queue", "ended", "pausing", "always", "until", "cause"):
                 self._told.pop(name, None)
             self._write()
 
@@ -208,15 +208,15 @@ class LiveStatus:
     def checks_took(self, seconds: float) -> None:
         self.tell(checks_took=round(seconds, 1))
 
-    def note(self, text: str, kind: str) -> None:
-        """Something that Overseer also said in the terminal."""
+    def note(self, text: str, kind: str, about: str = "") -> None:
+        """Something that Overseer also said in the terminal. Older versions told no `about`, and other words."""
         with self._lock:
-            self._events.append({"at": time.time(), "kind": kind, "text": text[:600]})
+            self._events.append({"at": time.time(), "kind": kind, "about": about, "text": text[:600]})
             self._write()
 
     def end(self) -> None:
         with self._lock:
-            last = self._events[-1] if self._events else None
+            last = next((event for event in reversed(self._events) if event["about"] not in ("agent", "step")), None)
             self._told.update(phase="idle", since=time.time(), ended=last)
             self._write()
             self._on = False

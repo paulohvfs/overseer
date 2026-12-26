@@ -42,8 +42,8 @@ def _agent_commit(h: Harness, name: str) -> str:
 class TestGitStopsAnswering(PendingCase):
     def _assert_failed(self, h: Harness, *, reviews: int = 0) -> None:
         self.assertTrue(h.ov.loop_failed)
-        self.assertIn("git did not answer after the last turn", h.notices())
-        self.assertNotIn("goal completed", h.notices())
+        self.assertIn("Git did not answer after the last turn", h.notices())
+        self.assertNotIn("the goal is reached", h.notices())
         self.assertEqual(len(h.review_calls()), reviews)
 
     def test_after_the_turn_and_the_next_run_takes_its_files(self) -> None:
@@ -96,12 +96,12 @@ class TestGitStopsAnswering(PendingCase):
                 h = self.loop(lambda h, _n: _write(h, "a.txt"), verify_command="echo [garbage >> .git/config", auto_push=auto_push)
                 h.run()
                 self.assertTrue(h.ov.loop_failed)
-                self.assertNotIn("goal completed", h.notices())
+                self.assertNotIn("the goal is reached", h.notices())
         self.verdicts = [False]
         h = self.loop(turn, max_consecutive_failures=2)
         h.run()
         self.assertTrue(h.ov.loop_failed)
-        self.assertNotIn("goal completed", h.notices())
+        self.assertNotIn("the goal is reached", h.notices())
         self.assertEqual(len(h.review_calls()), 1)
 
     def test_branch_without_a_commit_is_an_answer(self) -> None:
@@ -141,7 +141,7 @@ class TestOverseerIsKilled(PendingCase):
         h.run()
         self.assertEqual(self.ranges(h), [f"{base}..{h.head()}"])
         self.assertEqual(h.origin_ref(), h.head())
-        self.assertNotIn("neither Overseer nor an agent", h.notices())
+        self.assertNotIn("that no agent made", h.notices())
 
     def test_also_on_another_branch_and_with_the_state_directory_gone(self) -> None:
         def work(h: Harness) -> None:
@@ -175,8 +175,8 @@ class TestOverseerIsKilled(PendingCase):
         h = self._killed_in_a_turn(lambda h: _write(h, "helper.py"))
         h.run()
         self.assertEqual(sorted(git(h.repo, "show", "--name-only", "--format=", "HEAD").split()), ["helper.py", "next1.txt"])
-        self.assertRegex(h.notices(), r"turn of codex ended without a record .*: helper\.py\.")
-        self.assertNotIn("no agent touched", h.notices())
+        self.assertRegex(h.notices(), r"turn of Codex ended without a record .*: helper\.py")
+        self.assertNotIn("of yours", h.notices())
 
     def test_a_commit_that_took_files_of_the_user_pauses_the_next_run_once(self) -> None:
         def work(h: Harness) -> None:
@@ -234,7 +234,7 @@ class TestOverseerIsKilled(PendingCase):
         self.assertNotEqual(h.head(), base)
         h.run()
         self.assertEqual(self.ranges(h), [f"{base}..{h.head()}"])
-        self.assertNotIn("neither Overseer nor an agent", h.notices())
+        self.assertNotIn("that no agent made", h.notices())
 
     def _develop(self, h: Harness) -> str:
         """Two commits that others published on origin/develop."""
@@ -267,7 +267,7 @@ class TestOverseerIsKilled(PendingCase):
         git(h.repo, "switch", "-q", "-c", "topic", "origin/develop")
         _own_commit(h, "mine.txt")
         h.run()
-        self.assertIn(f"1 local commit(s) since {develop[:7]} have no approval yet", h.notices())
+        self.assertIn(f"1 earlier commit since {develop[:7]} has no approval yet", h.notices())
         self.assertEqual(self.ranges(h), [f"{develop}..{h.head()}"])
 
     def test_what_the_agent_published_itself_is_held(self) -> None:
@@ -345,7 +345,7 @@ class TestSignalsWhileRecording(CliCase):
                 self.assertIn("feature-0.txt", store.get_agent_paths()[0])
                 self.assertIsNone(store.get_open_turn())
                 self.assertIsNone(store.read_lock())
-                self.assertNotIn("local commit created", self.out)
+                self.assertNotIn("Committed", self.out)
 
     def test_the_commit_is_recorded_first(self) -> None:
         for number, (signum, expected) in enumerate(((signal.SIGINT, 130), (signal.SIGTERM, 128 + signal.SIGTERM)), 1):
@@ -375,8 +375,8 @@ class TestSignalsWhileRecording(CliCase):
         self.assertIsNotNone(self._overseer().store.get_open_turn())
         code, out, _err = self.sb.run_cli(["--no-review", "continue", "goal", "--max-steps", "1"])
         self.assertEqual(code, 0)
-        self.assertIn("your own edits included: feature-0.txt.", out)
-        self.assertNotIn("no agent touched", out)
+        self.assertIn("your own edits too: feature-0.txt", out)
+        self.assertNotIn("of yours", out)
 
 
 class TestFullDisk(CliCase):
@@ -388,8 +388,8 @@ class TestFullDisk(CliCase):
         self.assertEqual((code, err), (1, f"[overseer] [Errno {errno.ENOSPC}] No space left on device\n"))
         code, out, _err = self.sb.run_cli(command)
         self.assertEqual(code, 0)
-        self.assertIn("your own edits included: feature-0.txt.", out)
-        self.assertNotIn("no agent touched", out)
+        self.assertIn("your own edits too: feature-0.txt", out)
+        self.assertNotIn("of yours", out)
 
 
 class TestWhenTheRecordCannotBeMade(PendingCase):
@@ -428,7 +428,7 @@ class TestWhenTheRecordCannotBeMade(PendingCase):
         with mock.patch.object(h.ov, "_tree_snapshot", lambda: None if broken["on"] else snapshot()):
             h.run()
             self.assertEqual(h.origin_ref(), base)
-            self.assertIn("git did not answer after the last turn", h.notices())
+            self.assertIn("Git did not answer after the last turn", h.notices())
             broken["on"] = False
             h.run()
         self.assertEqual(h.origin_ref(), h.head())

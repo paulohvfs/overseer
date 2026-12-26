@@ -122,7 +122,7 @@ class TestExitCodes(CliCase):
         self.sb.reply("codex", "I need a decision.\nOVERSEER_NEXT: PAUSE_FOR_USER: choose the database\n")
         rc, out, _err = self.sb.run_cli(["continue", "--max-steps", "3"])
         self.assertEqual(len(self.sb.agent_runs()), 1, out[-300:])
-        self.assertIn("paused", out)
+        self.assertIn("Paused: choose the database", out)
         self.assertNotEqual(rc, 0)
 
     def test_blocked_with_a_reason_and_no_separator_is_not_committed(self) -> None:
@@ -130,13 +130,13 @@ class TestExitCodes(CliCase):
         rc, out, _err = self.sb.run_cli(["continue", "--no-review"])
         self.assertEqual(rc, 1)
         self.assertIn("BLOCKED: needs the production API key", out)
-        self.assertNotIn("local commit created", out)
+        self.assertNotIn("Committed", out)
 
     def test_continue_exits_nonzero_when_the_push_fails(self) -> None:
         """There is no `origin` to push to."""
         self.sb.reply("codex", "Suggested commit: feat: x\nOVERSEER_NEXT: DONE\n", touch=True)
         rc, out, _err = self.sb.run_cli(["--auto-push", "--no-review", "continue", "--max-steps", "1"])
-        self.assertIn("push failed", out)
+        self.assertIn("Not pushed", out)
         self.assertNotEqual(rc, 0)
 
 
@@ -247,7 +247,7 @@ class TestClosedStandardStreams(CliCase):
     def test_prompt_ends_at_once(self) -> None:
         proc = self.run_with("<&-")
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
-        self.assertIn("closed.", proc.stdout)
+        self.assertIn("Closed", proc.stdout)
 
 
 class _Tty(io.StringIO):

@@ -466,8 +466,8 @@ function drawOverview(o) {
   paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, o.running ? null : [o.guide, o.goal]], () => {
     if (!o.running) return starter(o);
     if (live.phase === 'waiting') {
-      const broke = live.detail === 'nobody has quota to work now';
-      const locked = / a new login, and nobody else can work now$/.test(live.detail || '') && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
+      const broke = live.cause === 'quota' || live.detail === 'nobody has quota to work now';
+      const locked = (live.cause === 'login' || / a new login, and nobody else can work now$/.test(live.detail || '')) && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
       if (locked) return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, locked.length ? `Waiting for you: ${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.'), h('p', { class: 'soft' }, `Nobody else can work now. The command is next to ${locked.length === 1 ? 'the agent' : 'each agent'}. Without you, it tries again at ${clock(live.until)}.`))];
       const asks = waitingFor(o);
       return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? GONE[look].all : broke ? 'Everyone is out of quota.' : asks ? `Waiting for you: ${plural(asks, 'decision is', 'decisions are')} open.` : 'Two rounds without a commit, so Overseer is taking a break.'),
@@ -510,7 +510,7 @@ function more(list, key, n) {
 // `sonnet/medium` and `effort=high` are how Overseer notes the model and the effort of a turn
 const effortOf = (detail) => { const [, model, effort] = /^(?:(.*)\/|effort=)(\w+)$/.exec(detail) || []; return effort in EFFORTS ? `${model ? `${model}, ` : ''}${EFFORTS[effort].toLowerCase()} effort` : detail; };
 const waitingFor = (o) => o.decisions.filter((d) => !d.answer).length;
-// What Overseer writes in the terminal, for somebody who does not know its words. What is not here is shown as it is.
+// What Overseer wrote before 0.15, in plain words. It says what it does in such words by now, and `about` picks the sign.
 const PLAIN = [
   [/^switching (\S+) → (\S+)/, (m) => `${nameOf(m[2])} takes over from ${nameOf(m[1])}`, 'i-agent'],
   [/^autonomous step (\d+)(?:\/(\d+))?$/, (m) => `Step ${m[1]}${m[2] ? ` of ${m[2]}` : ''} started`, 'i-play'],
@@ -545,7 +545,9 @@ const PLAIN = [
   [/^approved by (\w+), which wrote (?:it|part of it), and by no other provider/, (m) => `Approved by ${nameOf(m[1])}, which worked on it. No other agent reviewed it`, 'i-ok'],
   [/^the wait is over/, () => 'The run ended', 'i-stop'],
 ];
+const SIGNS = { push: 'i-push', back: 'i-again', wait: 'i-clock', reset: 'i-again', commit: 'i-git', read: 'i-read', agent: 'i-agent', step: 'i-play' };
 function plainly(event) {
+  if (event.about !== undefined) return [event.text.split('\n')[0], SIGNS[event.about] || { ok: 'i-ok', warn: 'i-warn', error: 'i-warn' }[event.kind] || 'i-note'];
   for (const [form, words, sign] of PLAIN) {
     const found = form.exec(event.text);
     if (found) return [words(found), sign];
@@ -713,6 +715,8 @@ const GONE = {
   pro: { sign: 'Retired', rail: 'Retired', all: 'Every agent is retired. Bring one back to go on.', button: 'Bring back', bye: (name) => `${name} is retired`, back: (name) => `${name} is back`, words: (name) => `${nameOf(name)} is retired.` },
   playful: { sign: 'R.I.P.', rail: 'Rest in peace', all: 'Everyone is dead. Insert a coin to bring one back.', button: 'Insert coin', bye: (name) => `Rest in peace, ${name}`, back: (name) => `${name} is back from the dead`, words: (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}` },
 };
+// The bars tell when each window begins again. Only a pause that no bar shows needs its time told apart.
+const backAt = ({ back_at: at, five_hour: hours, weekly }, words) => (at && ![hours, weekly].some((w) => w && Math.abs(w.resets_at - at) < 60) ? `${words} ${clock(at)}` : '');
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
 // Two accounts of the same CLI look the same but for this
 const accountOf = (a) => a.email || `the account in ${a.account}`;
@@ -721,7 +725,7 @@ function plate(o, a) {
   if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, GONE[look].sign)), look === 'pro' ? '' : h('p', { class: 'role small' }, GONE[look].words(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
   const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
-    : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
+    : a.state === 'resting' ? `At its limit${backAt(a.quota, ', back at')}`
       : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
   return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits), a.resets?.count ? h('a', { class: `chip${a.state === 'resting' ? ' hot' : ''}`, href: link(o.id, a.name), title: `Use it on the page of ${nameOf(a.name)}`, 'data-k': `${a.name}-free` }, icon('i-again'), h('b', {}, resetsOf(a.resets)), a.resets.ends[0] ? h('span', {}, `${a.resets.count === 1 ? 'expires' : 'first expires'} ${clock(a.resets.ends[0])}`) : '') : ''];
 }
@@ -832,7 +836,7 @@ function drawAgent(o) {
   stage.classList.toggle('on', agent.state === 'working');
   paint(stage.lastChild, [agent.name, agent.state, wears, Boolean(agent.login)], () => [mascot(agent.name, { role: wears, state: stateOf(agent.state, agent.login) }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
   paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, agent.resets, d.story, turn?.ended, turn?.began, o.limits], () => {
-    const states = { working: 'Working', ready: 'Ready', resting: `Resting${agent.quota.back_at ? ` until ${clock(agent.quota.back_at)}` : ''}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
+    const states = { working: 'Working', ready: 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
     if (agent.state === 'gone') {
       return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, GONE[look].sign)), h('div', { class: 'story' }, h('p', { class: 'lead' }, GONE[look].words(agent.name)), h('p', {}, obituary(agent)),
         h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];

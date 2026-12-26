@@ -12,7 +12,6 @@ import hmac
 import http.server
 import io
 import json
-import math
 import mimetypes
 import os
 import pathlib
@@ -31,15 +30,16 @@ from .accounts import account_of, end_plan, ended_plans, login_answered, login_c
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, watch
 from .config import ConfigError, OverseerConfig, load_config
-from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _option_id, _question_digest
+from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, writing_request
+from .history import REVIEWS, commits_of, done_since, turns_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
-from .orchestrator import Overseer, parse_review_verdict
+from .orchestrator import Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .preflight import build_provider_env
-from .router import select_provider
+from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
@@ -60,17 +60,12 @@ MAX_FOUND = 60
 MAX_ASSET_BYTES = 40 * 1024 * 1024
 MAX_ASSETS = 60
 COMMITS_KEPT = 40
-MOST_MISSED = 1000  # turns and commits that are told to somebody who comes back
-COMMIT_SECONDS = 600.0  # after a turn, for a slow commit hook
 MAX_PATCH_BYTES = 400_000
 MAX_PATCH_LINES = 400  # of one file
 # When to say that a run may be stuck. A command may well take long, such as a build; an agent that says nothing seldom does.
 QUIET_SECONDS = 600.0
 COMMAND_SECONDS = 1800.0
 REJECTIONS = 3
-REVIEWS = ("review", "re_review", "final_review")
-_LOG_RE = re.compile(r"^turn-(\d+)-([\w.-]+)-out\.md\.log$")
-_LABELS = {profile.label: role for role, profile in SPECIALISTS.items()}
 # Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
 _PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
@@ -200,7 +195,7 @@ class Project:
         self._usage = _Kept(self._read_usage, QUOTA_SECONDS, first_wait=6.0)
         self._signed_in: Tuple[Dict[str, str], Optional[_Kept]] = ({}, None)  # for these accounts
         self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
-        self._commits = _Kept(self._read_commits, CHANGES_SECONDS, first_wait=4.0)
+        self._commits = _Kept(lambda: commits_of(self._git, COMMITS_KEPT), CHANGES_SECONDS, first_wait=4.0)
         self._models: Dict[str, _Kept] = {}
         self._served: Dict[str, pathlib.Path] = {}  # what /api/file may answer with
         self._texts: Dict[str, pathlib.Path] = {}
@@ -256,18 +251,8 @@ class Project:
         fields = proc.stdout.decode("utf-8", "replace").split("\0") if proc.returncode == 0 else []
         return [(fields[i][:1], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
 
-    def _read_commits(self, most: int = COMMITS_KEPT) -> List[Dict[str, Any]]:
-        """The last commits of this branch, the newest first."""
-        overseer = self._overseer()
-
-        def lines(*args: str) -> List[str]:
-            proc = overseer._git_bytes("--no-optional-locks", *args)
-            return proc.stdout.decode("utf-8", "replace").split("\n") if proc.returncode == 0 else []
-
-        listed = [line.split("\0", 3) for line in lines("log", f"--max-count={most}", "--format=%H%x00%ct%x00%an%x00%s", "HEAD")]
-        has_remote = any(lines("for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"))
-        here = set(lines("rev-list", f"--max-count={most * 5}", "HEAD", "--not", "--remotes")) if has_remote else set()
-        return [{"sha": c[0], "at": int(c[1]), "by": c[2], "subject": c[3], "pushed": c[0] not in here if has_remote else None} for c in listed if len(c) == 4]
+    def _git(self, *args: str) -> Any:
+        return self._overseer()._git_bytes(*args)
 
     def commits(self) -> List[Dict[str, Any]]:
         waiting = {sha for r in self.state().get("pending_reviews") or [] if isinstance(r, dict) for sha in r.get("commits") or [] if isinstance(sha, str)}
@@ -312,36 +297,9 @@ class Project:
 
     def since(self, at: float) -> Dict[str, Any]:
         """What was done from then until now, for somebody who comes back."""
-        now = time.time()
-        turns = [t for t in self.turns(limit=MOST_MISSED) if (t["ended"] or now) > at]
-        reviews = [t["verdict"] for t in turns if t["role"] in REVIEWS]
-        agents = {name: sum(t["provider"] == name for t in turns) for name in dict.fromkeys(t["provider"] for t in turns)}
-        commits = [c for c in self._read_commits(MOST_MISSED) if c["at"] > at]
         live = self.live()
-        return {
-            "at": at, "built": sum(t["role"] not in REVIEWS for t in turns), "approved": reviews.count("APPROVED"), "rejected": reviews.count("REJECTED"), "agents": agents,
-            "seconds": sum(max(0.0, (t["ended"] or t["began"]) - max(at, t["began"])) for t in turns), "commits": commits, "work": self._work(turns, commits),
-            "ended": live.get("ended") if live["phase"] == "idle" and (live.get("ended") or {}).get("at", 0) > at else None,
-        }
-
-    @staticmethod
-    def _work(turns: List[Dict[str, Any]], commits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """What was done, the newest first: each turn with what its agent said of it and with its commits, why a review
-        sent something back, and the commits that no turn made."""
-        found, left = [], sorted(commits, key=lambda c: c["at"])
-        turns = sorted(turns, key=lambda t: t["began"])
-        for turn, after in zip(turns, [*(t["began"] for t in turns[1:]), math.inf]):
-            mine: List[Dict[str, Any]] = []
-            if turn["role"] not in REVIEWS and turn["ended"]:
-                # Git counts in whole seconds. Overseer commits once, as soon as the turn is over; what comes later is not of the turn.
-                own = [c for c in left if int(turn["began"]) <= c["at"] < after]
-                during = [c for c in own if c["at"] < int(turn["ended"])]
-                mine = during + [c for c in own[len(during) :][:1] if c["at"] - turn["ended"] < COMMIT_SECONDS]
-                left = [c for c in left if c not in mine]
-            if mine or (turn["first"] and (turn["role"] not in REVIEWS or turn["verdict"] == "REJECTED")):
-                found.append({"at": turn["ended"], "agent": turn["provider"], "rejected": turn["verdict"] == "REJECTED", "said": turn["first"], "commits": [c["subject"] for c in mine]})
-        found += [{"at": c["at"], "agent": "", "rejected": False, "said": "", "commits": [c["subject"]]} for c in left]
-        return sorted(found, key=lambda item: item["at"], reverse=True)
+        ended = live.get("ended") if live["phase"] == "idle" and (live.get("ended") or {}).get("at", 0) > at else None
+        return {**done_since(at, self.state_dir, self._git), "ended": ended}
 
     def stuck(self, live: Dict[str, Any], turns: List[Dict[str, Any]], step: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """A sign that this run needs somebody to look at it, or None. Only a sign: the agent may still be fine."""
@@ -457,43 +415,7 @@ class Project:
     # --- Turns
 
     def turns(self, provider: str = "", limit: int = 60) -> List[Dict[str, Any]]:
-        """The turns whose logs are still kept, the last one first."""
-        found: List[Tuple[float, str, int, str]] = []
-        with contextlib.suppress(OSError):
-            for path in (self.state_dir / "runs").iterdir():
-                named = _LOG_RE.match(path.name)
-                if named and (not provider or named.group(2) == provider):
-                    prompt = path.with_name(path.name.replace("-out.md.log", "-prompt.md"))
-                    with contextlib.suppress(OSError):
-                        found.append(((prompt if prompt.exists() else path).stat().st_mtime, path.name, int(named.group(1)), named.group(2)))
-        return [self._turn(*item) for item in sorted(found, reverse=True)[:limit]]
-
-    def _turn(self, began: float, log: str, number: int, provider: str) -> Dict[str, Any]:
-        runs = self.state_dir / "runs"
-        out = runs / log.removesuffix(".log")
-        about = read_json(out.with_suffix(".turn.json"))
-        if not isinstance(about, dict):
-            about = self._guess_role(out)
-        answer = read_text(out).strip()
-        ended = None
-        with contextlib.suppress(OSError):
-            ended = out.stat().st_mtime if answer else None
-        verdict = parse_review_verdict(answer) if about["role"] in REVIEWS else ""
-        return {
-            "turn": number, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": _opening(answer),
-            **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step")},
-        }
-
-    @staticmethod
-    def _guess_role(out: pathlib.Path) -> Dict[str, Any]:
-        """For a turn of an older version: the prompt tells the role to the agent."""
-        stem = out.name.removesuffix(".md")
-        opening = read_text(out.with_name(f"{stem}.role-prompt.md"))[:200]
-        named = re.match(r"^Overseer · (.+) \((?:effort=)?([^)]+)\)\s*$", opening.split("\n", 1)[0])
-        if named and named.group(1) in _LABELS:
-            return {"role": _LABELS[named.group(1)], "detail": named.group(2), "authors": []}
-        prompt = read_text(out.with_name(f"{stem.removesuffix('-out')}-prompt.md"))[:4000]
-        return {"role": "review" if "Overseer Cross-Review" in prompt else "implement", "detail": "", "authors": []}
+        return turns_of(self.state_dir, provider, limit)
 
     def _entries_of(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
         """What the turn did until now. A copy: the page asks for the overview and for a turn at the same time."""
@@ -632,8 +554,7 @@ class Project:
             following = {route["implement"].provider: "implement"}
             if not working and team["review"] and route["review"].provider:
                 following.setdefault(route["review"].provider, "review")
-        builders = chosen.quotas_for("implement", quotas)
-        relieved = any(q.status == "available" and q.reviews_only_until() is None for q in builders.values())
+        held = held_until(chosen.quotas_for("implement", quotas))
         agents = []
         turns = self.turns()
         for name, quota in quotas.items():
@@ -643,7 +564,7 @@ class Project:
             agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, account), "last": last,
                            "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account), "email": "" if quota.status == "unavailable" else emails.get(name, ""),
                            "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None,
-                           "no_builds_until": builders[name].reviews_only_until() if relieved else None,
+                           "no_builds_until": held.get(name),
                            "resets": resets.in_words(account, now) if name == resets.PROVIDER and state not in ("gone", "away") else None})
         step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
@@ -686,15 +607,8 @@ class Project:
     @staticmethod
     def _decisions(store: DecisionStore) -> List[Dict[str, Any]]:
         def shown(item: Dict[str, Any], answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-            options = item.get("options") or item.get("opcoes")
-            listed = []
-            for option in options if isinstance(options, list) else []:
-                name = _option_id(option)
-                texts = [option.get(k) for k in ("text", "texto", "label", "name", "description", "descricao")] if isinstance(option, dict) else []
-                listed.append({"id": name, "text": " — ".join(dict.fromkeys(str(t) for t in texts if t and str(t) != name))})
             return {
-                "id": str(item.get("id", "")), "title": str(item.get("title") or item.get("titulo") or item.get("id") or ""), "context": str(item.get("context") or item.get("contexto") or ""),
-                "why": str(item.get("why") or item.get("porque") or ""), "media": has_media(item), "options": listed, "recommended": str(item.get("recommended") or item.get("recomendada") or ""), "question": _question_digest(item),
+                **in_words(item), "media": has_media(item), "question": _question_digest(item),
                 "answer": " ".join(filter(None, (str(answer.get("option") or ""), str(answer.get("note") or "")))) if answer else "",
             }
 
@@ -935,12 +849,6 @@ class Project:
             raise Refused(str(exc), 409) from exc
 
 
-_STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
-_REPORT_RE = re.compile(r"^\W*status\b\W*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)\b", re.IGNORECASE | re.MULTILINE)
-_LINK_RE = re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)")
-_BLOCK_RE = re.compile(r"\s*(?:[-*+] |\d+[.)] |[#|>]|\*\*|```)")
-
-
 def _minutes(seconds: float) -> str:
     minutes = int(seconds // 60)
     return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
@@ -949,24 +857,6 @@ def _minutes(seconds: float) -> str:
 def _short(path: str) -> str:
     home = str(pathlib.Path.home())
     return f"~{path[len(home):]}" if path == home or path.startswith(home + os.sep) else path
-
-
-def _opening(answer: str) -> str:
-    """The first paragraph of an answer that tells something, whole. The state that some skills ask for on top does not
-    tell anything, but the report begins there: what comes before it was said on the way."""
-    report = _REPORT_RE.search(answer)
-    for text in (answer[report.start() :], answer) if report else (answer,):
-        lines = [re.sub(r"[*#`>]+|(?<!\w)_+|_+(?!\w)", "", _LINK_RE.sub(r"\1", raw)).strip() for raw in text.splitlines()]
-        starts = [bool(_BLOCK_RE.match(raw)) for raw in text.splitlines()]
-        for n, line in enumerate(lines):
-            told = _STATUS_RE.sub("", line).strip()
-            if len(told) > 12 and " " in told:
-                # A line that ends in the middle of a sentence goes on in the next one.
-                while n + 1 < len(lines) and lines[n + 1] and not starts[n + 1] and lines[n][-1:] not in ".!?:;…":
-                    n += 1
-                    told = f"{told} {lines[n]}"
-                return told
-    return ""
 
 
 class Panel:

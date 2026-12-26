@@ -25,8 +25,8 @@ from tests.helpers import (
     run_repl,
 )
 
-SELF_REVIEW = "it reviews what it wrote itself"
-SELF_APPROVAL = "and by no other provider"
+SELF_REVIEW = "is reviewing its own work"
+SELF_APPROVAL = "No other agent reviewed it"
 
 
 class SelfReviewCase(unittest.TestCase):
@@ -105,7 +105,7 @@ class TestOneProviderLeft(SelfReviewCase):
         h.run()
         self.assertEqual(h.calls, [("codex", "implement")])
         self.assertEqual((h.origin_ref(), h.ov.loop_failed), (before, True))
-        self.assertIn("paused:", h.notices())
+        self.assertIn("Paused:", h.notices())
 
 
 class TestSomebodyElseIsPreferred(SelfReviewCase):
@@ -113,7 +113,7 @@ class TestSomebodyElseIsPreferred(SelfReviewCase):
         h = self.harness()
         h.run()
         self.assertEqual(h.calls, [("codex", "implement"), ("antigravity", "review")])
-        self.assertIn("(cross-review) with antigravity (implementer: codex)", h.notices())
+        self.assertIn("Antigravity is reviewing Codex's work", h.notices())
         self.assertNotIn(SELF_REVIEW, h.notices())
         self.assertNotIn(SELF_APPROVAL, h.notices())
 
@@ -173,15 +173,15 @@ class TestNoStepLimit(SelfReviewCase):
         h = self.harness(behaviour)
         h.ov.run_autonomous_loop("work")
         self.assertEqual(len(h.calls), 12)
-        self.assertIn("autonomous step 12", h.notices())
-        self.assertNotIn("autonomous step 12/", h.notices())
+        self.assertIn("Step 12", h.notices())
+        self.assertNotIn("Step 12 of", h.notices())
 
 
 class TestSoloModeIsGone(SelfReviewCase):
     def test_the_command_is_unknown(self) -> None:
         h = self.harness()
         run_repl(h.ov, ["/solo codex"])
-        self.assertIn("unknown command", h.notices())
+        self.assertIn("There is no command `/solo`", h.notices())
         self.assertEqual(h.calls, [])
 
     def test_the_configuration_key_is_unknown(self) -> None:

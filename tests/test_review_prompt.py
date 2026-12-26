@@ -20,7 +20,7 @@ def _write(h: Harness, name: str, text: str = "x\n") -> None:
     (h.repo / name).write_text(text, encoding="utf-8")
 
 
-OWN_WORK = "it reviews what it wrote itself"
+OWN_WORK = "nobody else can right now"
 
 
 class GateCase(LoopCase):
@@ -315,7 +315,8 @@ class TestHandover(GateCase):
         h.ov.ask("Hello", role="chat", forced_provider="antigravity")
         outcome = h.ov.ask("Hello again", role="chat", forced_provider="codex")
         self.assertEqual(outcome.switched_from, "")
-        self.assertIn("switching antigravity → codex", h.notices())
+        self.assertIn("Codex is answering", h.notices())
+        self.assertNotIn("takes over", h.notices())
         self.assertNotIn("handover", h.prompts[-1][2])
 
     def test_a_limit_hands_the_work_over(self) -> None:
@@ -324,4 +325,4 @@ class TestHandover(GateCase):
         outcome = h.ov.ask("Write it", role="implement")
         self.assertEqual((outcome.provider, outcome.switched_from), ("antigravity", "codex"))
         self.assertIn("Previous provider (`codex`) stopped due to: usage limit reached.", h.prompts[-1][2])
-        self.assertIn("handover codex → antigravity (usage limit reached)", h.notices())
+        self.assertIn("Antigravity takes over", h.notices())

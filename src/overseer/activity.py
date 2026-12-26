@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .providers import SAID_MARK, STEP_MARK, TOOL_MARK, EventStream
 from .ui import _LogTail, _unquote_arg, strip_control, summarize_exec_command
+from .words import listed, plural
 
 READ_LIMIT = 8 * 1024 * 1024
 MAX_ENTRIES = 1500
@@ -118,31 +119,31 @@ def _told(command: str) -> Tuple[str, str]:
     """What a command does, and a short label for it."""
     if "*** Begin Patch" in command:
         names = [pathlib.PurePath(n).name for n in _PATCHED_RE.findall(command)]
-        return "edit", f"Editing {_listed(names)}" if names else "Editing files"
+        return "edit", f"Editing {listed(names)}" if names else "Editing files"
     parts = [(_kind_of_part(part), part) for part in parts_of(command[:4000])]
     kind = min((k for k, _ in parts if k), key=_STRENGTH.index, default="run")
     of_kind = [part for k, part in parts if k == kind] or [command.strip()]
     if kind == "read":
         names = dict.fromkeys(pathlib.PurePath(n).name for part in of_kind if _program(part) in _LOOKING for n in re.findall(r"(?<![\w$*])[\w./~-]*[\w-]+\.[A-Za-z]\w{0,7}\b(?![/*])", part))
         git = next((found.group(1) for found in (re.match(r"git\s+(?:-C\s+\S+\s+)?(diff|log|show|status|blame)\b", part) for part in of_kind) if found), "")
-        return kind, f"Reading {_listed(list(names))}" if names else {"log": "Reading the git history", "status": "Looking at what changed", "": "Looking around"}.get(git, "Reading the changes")
+        return kind, f"Reading {listed(list(names))}" if names else {"log": "Reading the git history", "status": "Looking at what changed", "": "Looking around"}.get(git, "Reading the changes")
     if kind == "search":
         wanted = re.search(r"""(['"])(.{2,400}?)\1""", of_kind[0])
         words = [re.sub(r"\\[A-Za-z]|\[[^\]]*\]|[\\^$*?()\[\]{}+]", "", word).strip(" .:\"'/") for word in re.split(r"\\?\|", wanted.group(2) if wanted and "$" not in wanted.group(2)[:2] else "")]
         words = [word for word in words if len(word) > 2]
-        return kind, f"Searching for {_listed(words, 2)}" if words else "Searching the code"
+        return kind, f"Searching for {listed(words, 2)}" if words else "Searching the code"
     if kind == "edit":
         names = [pathlib.PurePath(n).name for n in re.findall(r"[\w./~-]*[\w-]+\.[A-Za-z]\w{0,7}\b", of_kind[0])]
         verb = {"rm": "Removing", "mv": "Moving", "cp": "Copying"}.get(_program(of_kind[0]), "Editing")
-        return kind, f"{verb} {_listed(names, 2)}" if names else f"{verb} files"
+        return kind, f"{verb} {listed(names, 2)}" if names else f"{verb} files"
     words = of_kind[0].split()
     language = _LANGUAGES.get(_program(of_kind[0]))
     if kind == "run" and language and len(words) > 1 and re.match(r"-$|-\w*[ce]$|<<", words[1]):  # the script is in the command itself
         return kind, f"Running a {language} script"
     if len(words) > 1 and re.fullmatch(r"(?:ba|z)?sh|python3?|node", words[0]) and not words[1].startswith("-"):
         words = words[1:]
-    label = summarize_exec_command(of_kind[0]) if kind in ("test", "build") else ""
-    return kind, label if label and not label.startswith("run: ") else f"Running {' '.join([pathlib.PurePath(words[0]).name, *words[1:]])[:110]}" if words else "Running a command"
+    label = summarize_exec_command(of_kind[0], known_only=True) if kind in ("test", "build") else ""
+    return kind, label or f"Running {' '.join([pathlib.PurePath(words[0]).name, *words[1:]])[:110]}" if words else "Running a command"
 
 
 def kind_of(tool: str, command: str) -> str:
@@ -417,21 +418,10 @@ def _times(number: int) -> str:
     return {1: "once", 2: "twice"}.get(number, f"{number} times")
 
 
-def _count(number: int, one: str, many: str = "") -> str:
-    return f"{number} {one if number == 1 else many or one + 's'}"
-
-
-def _listed(names: List[str], limit: int = 3) -> str:
-    shown = names[:limit]
-    if len(names) > limit:
-        return f"{', '.join(shown)} and {len(names) - limit} more"
-    return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
-
-
 def headline(who: str, role: str, *, gate: str = "", authors: Iterable[str] = (), step: Optional[int] = None, done: bool = False) -> str:
     """One sentence on what the turn is for."""
     names = [a for a in authors if a.lower() != who.lower()]
-    whose = f"{_listed([n.capitalize() for n in names])}'s" if names else "the"
+    whose = f"{listed([n.capitalize() for n in names])}'s" if names else "the"
     be = "was" if done else "is"
     what = {
         "chat": "talking with you",
@@ -462,26 +452,26 @@ def summarize(entries: List[Dict[str, Any]], *, running: bool, answer: str = "")
     if looked:
         did.append(f"looked things up {_times(looked)}")
     if files:
-        did.append(f"edited {_listed([pathlib.Path(f).name for f in files])}")
+        did.append(f"edited {listed([pathlib.Path(f).name for f in files])}")
     elif counts["edit"]:
-        did.append(f"made {_count(counts['edit'], 'edit')}")
+        did.append(f"made {plural(counts['edit'], 'edit')}")
     if counts["test"]:
         did.append(f"ran the checks {_times(counts['test'])}")
     if counts["build"]:
         did.append(f"built the project {_times(counts['build'])}")
     if counts["agent"]:
-        did.append(f"called {_count(counts['agent'], 'helper')}")
+        did.append(f"called {plural(counts['agent'], 'helper')}")
     if counts["web"]:
         did.append(f"went to the web {_times(counts['web'])}")
     other = counts["run"] + counts["git"] + counts["skill"]
     if other:
-        did.append(f"ran {_count(other, 'other command')}")
+        did.append(f"ran {plural(other, 'other command')}")
     sentences: List[str] = []
     if did:
-        sentences.append(f"{'So far it' if running else 'It'} {_listed(did, 9)}.")
+        sentences.append(f"{'So far it' if running else 'It'} {listed(did, 9)}.")
     if failed:
         last = failed[-1]
-        sentences.append(f"{_count(len(failed), 'step')} did not work{', the last one' if len(failed) > 1 else ''}: {last['label'][:90]}.")
+        sentences.append(f"{plural(len(failed), 'step')} did not work{', the last one' if len(failed) > 1 else ''}: {last['label'][:90]}.")
     current = next((e for e in reversed(steps) if e.get("running")), None) if running else None
     whole = " ".join(answer.split())
     said = [e["label"] for e in entries if e["kind"] == "say" and not (whole and e["label"][:200] in whole)]

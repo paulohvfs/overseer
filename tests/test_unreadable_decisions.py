@@ -49,7 +49,7 @@ class TestUnreadableFile(DecisionsCase):
                 self.assertIn("decisions.json is not valid", self._cli("decisions", "--json")[2])
                 self.ov._decisions_command(color=False)
                 self.assertIn("decisions.json is not valid", self.out.getvalue())
-                self.assertNotIn("no pending decisions", self.out.getvalue())
+                self.assertNotIn("No decision waits for you", self.out.getvalue())
                 self.assertIn("Repair the file", self.store.summary_for_prompt())
                 self.assertEqual(self.items.read_text(encoding="utf-8"), content)
 
@@ -83,7 +83,7 @@ class TestAnswerInWords(DecisionsCase):
         self.assertEqual(self._saved(), ("", "New York"))
         self.ov._answer_command("city Rio de Janeiro", color=False)
         self.assertEqual(self._saved(), ("", "Rio de Janeiro"))
-        self.assertIn("city -> Rio de Janeiro", self.out.getvalue())
+        self.assertIn("Answered city: Rio de Janeiro", self.out.getvalue())
 
     def test_the_first_word_is_the_option_when_there_are_some(self) -> None:
         self.items.write_text('[{"id": "city", "options": ["rio", "sp"]}]', encoding="utf-8")
@@ -112,7 +112,7 @@ class TestContinueHelp(unittest.TestCase):
                     mock.patch.object(ov, "_draw_header"), mock.patch("overseer.orchestrator.ensure_decisions_server", return_value=""):
                 ov.run_repl(input_fn=mock.Mock(side_effect=["/continue help", "/exit"]))
         loop.assert_not_called()
-        self.assertIn("usage: /continue [goal]", out.getvalue())
+        self.assertIn("Usage: /continue [goal]", out.getvalue())
 
 
 if __name__ == "__main__":

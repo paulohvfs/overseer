@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from typing import Callable, Dict, List, Optional, TextIO, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, TextIO, Tuple
 
 try:
     import termios
@@ -26,13 +26,13 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-from .providers import SAID_MARK, TOOL_MARK, next_fence, parse_control_signal
-from .quotas import ProviderQuota, window_tag
+from .providers import SAID_MARK, TOOL_MARK, next_fence, parse_control_signal, parse_review_verdict
+from .words import name_of, span
 
-APP_NAME = "OVERSEER"
 APP_SLUG = "overseer"
 
 RESET = "\033[0m"
+INVERTED = "\033[7m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
 ITALIC = "\033[3m"
@@ -62,12 +62,8 @@ PROVIDER_ICONS = {
     "antigravity": "❖",
 }
 
-OVERSEER_LOGO = (
-    "   ╱▔▔▔╲   ",
-    " ╱ ╭───╮ ╲ ",
-    " ╲ ╰─◉─╯ ╱ ",
-    "   ╲▁▁▁╱   ",
-)
+MAX_RULE_COLUMNS = 100
+MIN_MESSAGE_COLUMNS = 24  # of what the agent does: shorter says nothing
 
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
@@ -126,7 +122,7 @@ def _take_columns(text: str, width: int) -> str:
     return text
 
 
-def _fold(text: str, width: int) -> List[str]:
+def _rows_of(text: str, width: int) -> List[str]:
     """The rows that one line of `text` (no escapes) takes on a screen of `width` columns. An emoji sign is
     not parted from its character: its row may be one column wider."""
     if text.isascii():
@@ -141,13 +137,26 @@ def _fold(text: str, width: int) -> List[str]:
     return [*rows, text[start:]]
 
 
+def pad(text: str, width: int) -> str:
+    return text + " " * max(0, width - visible_len(text))
+
+
+def _erase(rows: List[str], cols: int) -> str:
+    """What clears these rows, which end where the cursor is, and leaves it at their start.
+
+    A row is more than one where the window became narrower: terminals wrap it again.
+    """
+    drawn = sum(len(_rows_of(row, cols)) for row in rows)
+    return "\r\033[2K" + "\033[A\033[2K" * (drawn - 1)
+
+
 def _screen_size(screen: TextIO) -> Tuple[int, int]:
     """Columns and lines of the terminal itself: an exported COLUMNS does not follow a change of the window."""
     cols, lines = os.get_terminal_size(screen.fileno())
     return cols or 80, lines or 24
 
 
-def _is_tty(stream: TextIO) -> bool:
+def is_tty(stream: TextIO) -> bool:
     try:
         return bool(stream.isatty())
     except Exception:
@@ -157,7 +166,7 @@ def _is_tty(stream: TextIO) -> bool:
 def supports_color(stream: Optional[TextIO] = None) -> bool:
     if os.environ.get("NO_COLOR"):
         return False
-    return _is_tty(stream or sys.stdout)
+    return is_tty(stream or sys.stdout)
 
 
 def style(text: str, *codes: str, enabled: bool = True) -> str:
@@ -189,94 +198,14 @@ def _provider_look(provider: str) -> Tuple[str, str]:
 
 def provider_badge(provider: str, *, color: bool = True) -> str:
     icon, col = _provider_look(provider)
-    return style(f"{icon} {provider}", BOLD, col, enabled=color)
+    return style(f"{icon} {name_of(provider)}", BOLD, col, enabled=color)
 
 
-def _pct_color(used_pct: float) -> str:
-    if used_pct >= 80.0:
-        return FG_RED
-    if used_pct >= 50.0:
-        return FG_YELLOW
-    return FG_GREEN
+def provider_color(provider: str) -> str:
+    return _provider_look(provider)[1]
 
 
-def _mini_bar(used_pct: float, *, width: int = 8, color: bool = True) -> str:
-    clamped = max(0.0, min(100.0, used_pct))
-    filled = int(round((clamped / 100.0) * width))
-    bar = "█" * filled + "░" * (width - filled)
-    return style(bar, _pct_color(clamped), enabled=color)
-
-
-def _short_status(status: str) -> str:
-    return {
-        "limit_reached": "limit",
-        "cooldown": "cooldown",
-        "login_failed": "login failed",
-        "unavailable": "unavail.",
-        "no_data": "no data",
-    }.get(status, status)
-
-
-def format_colored_quota_row(q: ProviderQuota, now: float, *, color: bool = True) -> str:
-    icon, pcol = _provider_look(q.provider)
-    name_col = style(f"{icon} {q.provider:<11s}", BOLD, pcol, enabled=color)
-
-    if q.five_hour is None or q.weekly is None:
-        tag = style(f"[{_short_status(q.status)}]", FG_RED if q.status == "unavailable" else FG_GRAY, enabled=color)
-        reason = style(plain_line(q.reason), DIM, enabled=color)
-        return f"{name_col}  {tag} {reason}"
-
-    bar_5h = _mini_bar(q.five_hour.used_pct, color=color)
-    bar_wk = _mini_bar(q.weekly.used_pct, color=color)
-    when = time.strftime("%m/%d %H:%M", time.localtime(q.weekly.resets_at))
-    headroom = q.headroom_per_hour(now)
-    hr_col = FG_GREEN if q.eligible else FG_GRAY
-
-    parts = [
-        name_col,
-        f"{window_tag(q.five_hour, '5h')} {bar_5h} {q.five_hour.used_pct:3.0f}%",
-        f"{window_tag(q.weekly, 'wk')} {bar_wk} {q.weekly.used_pct:3.0f}%",
-        style(when, FG_GRAY, enabled=color),
-        style(f"{headroom:.2f}%/h", hr_col, enabled=color),
-    ]
-    tags: List[str] = []
-    if q.stale:
-        tags.append(style("stale", DIM, FG_YELLOW, enabled=color))
-    if not q.eligible:
-        tags.append(style(_short_status(q.status), BOLD, FG_RED, enabled=color))
-    if tags:
-        parts.append(" · ".join(tags))
-    return "  ".join(parts)
-
-
-def format_compact_quota_row(q: ProviderQuota, now: float, *, color: bool = True) -> str:
-    icon, pcol = _provider_look(q.provider)
-    short_name = {"antigravity": "agy"}.get(q.provider, q.provider)
-    name_col = style(f"{icon} {short_name:<6s}", BOLD, pcol, enabled=color)
-
-    if q.five_hour is None or q.weekly is None:
-        tag = style(f"[{_short_status(q.status)}]", FG_RED if q.status == "unavailable" else FG_GRAY, enabled=color)
-        return f"{name_col} {tag}"
-
-    p5 = style(f"{q.five_hour.used_pct:3.0f}%", _pct_color(q.five_hour.used_pct), enabled=color)
-    pw = style(f"{q.weekly.used_pct:3.0f}%", _pct_color(q.weekly.used_pct), enabled=color)
-    tail = (
-        style(_short_status(q.status), BOLD, FG_RED, enabled=color)
-        if not q.eligible
-        else style(f"{q.headroom_per_hour(now):.2f}%/h", FG_GREEN, enabled=color)
-    )
-    return f"{name_col} {window_tag(q.five_hour, '5h')} {p5} {window_tag(q.weekly, 'wk')} {pw} {tail}"
-
-
-def _pad_box_line(content: str, inner_width: int, *, color: bool = True, margin: int = 2) -> str:
-    pad = max(0, inner_width - visible_len(content))
-    left = style("│", FG_CYAN, enabled=color)
-    right = style("│", FG_CYAN, enabled=color)
-    sp = " " * margin
-    return f"{left}{sp}{content}{' ' * pad}{sp}{right}"
-
-
-def _truncate_ansi(content: str, max_width: int) -> str:
+def fit(content: str, max_width: int) -> str:
     """Cut `content` to `max_width` columns, marking the cut with an ellipsis and keeping its colors."""
     if visible_len(content) <= max_width:
         return content
@@ -296,97 +225,8 @@ def _truncate_ansi(content: str, max_width: int) -> str:
     return f"{cut}…{RESET}" if "\033" in cut else f"{cut}…"
 
 
-def render_banner(
-    quotas: Dict[str, ProviderQuota],
-    *,
-    project_name: str = "workspace",
-    impl_provider: Optional[str],
-    rev_provider: Optional[str],
-    now: float,
-    color: bool = True,
-    max_cols: Optional[int] = None,
-) -> str:
-    term_cols = max_cols if max_cols is not None else shutil.get_terminal_size((100, 30)).columns
-    project_name = plain_line(project_name)
-
-    if term_cols < 94:
-        inner_width = max(1, term_cols - 4)
-        header_rows = [
-            f"{style('◈ ' + APP_NAME, BOLD, FG_CYAN, enabled=color)} {style('· ' + project_name, FG_GRAY, enabled=color)}",
-        ]
-        quota_rows = [format_compact_quota_row(q, now, color=color) for q in quotas.values()]
-        impl_short = {"antigravity": "agy"}.get(impl_provider or "", impl_provider or "none")
-        rev_short = {"antigravity": "agy"}.get(rev_provider or "", rev_provider or "pause")
-        impl_badge = (
-            style(f"{_provider_look(impl_provider)[0]} {impl_short}", BOLD, _provider_look(impl_provider)[1], enabled=color)
-            if impl_provider
-            else style("none", FG_RED, enabled=color)
-        )
-        rev_badge = (
-            style(f"{_provider_look(rev_provider)[0]} {rev_short}", BOLD, _provider_look(rev_provider)[1], enabled=color)
-            if rev_provider
-            else style("pause", FG_YELLOW, enabled=color)
-        )
-        footer_rows = [
-            f"{style('impl', DIM, FG_GRAY, enabled=color)} {impl_badge} {style('│', FG_GRAY, enabled=color)} {style('rev', DIM, FG_GRAY, enabled=color)} {rev_badge}",
-            style("/continue /quotas /pause /status /exit", DIM, FG_GRAY, enabled=color),
-        ]
-        top = style("╭" + "─" * (inner_width + 2) + "╮", FG_CYAN, enabled=color)
-        mid = style("├" + "─" * (inner_width + 2) + "┤", FG_GRAY, enabled=color)
-        bot = style("╰" + "─" * (inner_width + 2) + "╯", FG_CYAN, enabled=color)
-        lines = [top]
-        lines.extend(_pad_box_line(_truncate_ansi(r, inner_width), inner_width, color=color, margin=1) for r in header_rows)
-        lines.append(mid)
-        lines.extend(_pad_box_line(_truncate_ansi(r, inner_width), inner_width, color=color, margin=1) for r in quota_rows)
-        lines.append(mid)
-        lines.extend(_pad_box_line(_truncate_ansi(r, inner_width), inner_width, color=color, margin=1) for r in footer_rows)
-        lines.append(bot)
-        return "\n".join(lines)
-
-    title = style(APP_NAME, BOLD, FG_WHITE, enabled=color)
-    subtitle = style(f"Multi-agent orchestrator · {project_name}", FG_GRAY, enabled=color)
-    providers_line = "  ".join(provider_badge(name, color=color) for name in quotas.keys())
-    tagline = style("5h+weekly quota routing · specialists · mandatory cross-review", DIM, FG_CYAN, enabled=color)
-
-    header_rows = [
-        f"{style(logo, BOLD, FG_CYAN, enabled=color)}   {info}"
-        for logo, info in zip(OVERSEER_LOGO, (title, subtitle, providers_line, tagline))
-    ]
-    quota_rows = [format_colored_quota_row(q, now, color=color) for q in quotas.values()]
-
-    impl_str = provider_badge(impl_provider, color=color) if impl_provider else style("none", FG_RED, enabled=color)
-    rev_str = provider_badge(rev_provider, color=color) if rev_provider else style("pause for user", FG_YELLOW, enabled=color)
-    footer_rows = [
-        f"{style('Routing:', BOLD, FG_WHITE, enabled=color)}    implement {impl_str}   │   review {rev_str}",
-        f"{style('Commands:', DIM, FG_GRAY, enabled=color)}   "
-        + style("/continue  /quotas  /roles  /role  /switch  /status  /clear  /exit", DIM, FG_WHITE, enabled=color),
-    ]
-
-    all_rows = header_rows + quota_rows + footer_rows
-    max_content = max((visible_len(r) for r in all_rows), default=72)
-    inner_width = min(max(72, max_content), term_cols - 6)
-
-    top = style("╭" + "─" * (inner_width + 4) + "╮", FG_CYAN, enabled=color)
-    mid = style("├" + "─" * (inner_width + 4) + "┤", FG_GRAY, enabled=color)
-    bot = style("╰" + "─" * (inner_width + 4) + "╯", FG_CYAN, enabled=color)
-
-    lines = [top]
-    lines.extend(_pad_box_line(_truncate_ansi(r, inner_width), inner_width, color=color) for r in header_rows)
-    lines.append(mid)
-    lines.extend(_pad_box_line(_truncate_ansi(r, inner_width), inner_width, color=color) for r in quota_rows)
-    lines.append(mid)
-    lines.extend(_pad_box_line(_truncate_ansi(r, inner_width), inner_width, color=color) for r in footer_rows)
-    lines.append(bot)
-    return "\n".join(lines)
-
-
-def format_prompt(active_provider: str, *, color: bool = True) -> str:
-    if not color:
-        tag = f"[{active_provider}]" if active_provider else ""
-        return f"{APP_SLUG}{tag}> "
-    icon, col = _provider_look(active_provider)
-    prov_part = f" {style(f'{icon} {active_provider}', col, enabled=True)}" if active_provider else ""
-    return f"{style(APP_SLUG, BOLD, FG_WHITE, enabled=True)}{prov_part} {style('›', BOLD, FG_CYAN, enabled=True)} "
+def format_prompt(*, color: bool = True) -> str:
+    return f"{style('›', BOLD, FG_CYAN, enabled=color)} "
 
 
 def _bare_name(name: str) -> str:
@@ -488,7 +328,7 @@ def render_markdown_ansi(text: str, *, color: bool = True) -> str:
     while i < len(raw_lines):
         line = raw_lines[i]
         stripped = line.strip()
-        if parse_control_signal(line)[0]:  # meant for Overseer, which says what it does about it
+        if not fence and (parse_control_signal(line)[0] or parse_review_verdict(line)):  # meant for Overseer, which says what it does about it
             i += 1
             continue
         before, fence = fence, next_fence(fence, line)
@@ -526,8 +366,8 @@ def render_markdown_ansi(text: str, *, color: bool = True) -> str:
     return "\n".join(out).rstrip().lstrip("\n")  # not strip(): the first line may be indented like the next ones
 
 
-def _wrap_ansi_line(line: str, width: int) -> List[str]:
-    """Word-wraps a line containing ANSI/OSC8 escapes using visible_len."""
+def fold(line: str, width: int, *, hang: int = 0) -> List[str]:
+    """Word-wraps a line containing ANSI/OSC8 escapes using visible_len. `hang` indents its next rows by that much more."""
     if width < 16 or visible_len(line) <= width:
         return [line]
     plain = ANSI_RE.sub("", line)
@@ -535,7 +375,7 @@ def _wrap_ansi_line(line: str, width: int) -> List[str]:
     if plain.startswith(("┌", "├", "└", "│", "  │ ")):
         return [line]
     m_indent = re.match(r"^(\s*(?:•\s+)?)", plain)
-    cont_indent = " " * len(m_indent.group(1)) if m_indent else ""
+    cont_indent = " " * ((len(m_indent.group(1)) if m_indent else 0) + hang)
     if len(cont_indent) >= width - 8:
         cont_indent = "  "
 
@@ -584,42 +424,71 @@ def format_response_block(
     color: bool = True,
     max_cols: Optional[int] = None,
 ) -> str:
-    badge = provider_badge(provider or APP_SLUG, color=color)
-    col = _provider_look(provider)[1]
-    bar = style("┃", col, enabled=color)
+    """What an agent answered, with a bar of its color at its side: the line above it says whose turn it was."""
+    bar = f"  {style('┃', provider_color(provider), enabled=color)}"
     term_cols = max_cols if max_cols is not None else shutil.get_terminal_size((80, 24)).columns
-    content_width = max(24, term_cols - 3)
-    rendered = render_markdown_ansi(text, color=color)
-    body: List[str] = []
-    for raw_line in rendered.splitlines():
-        if not raw_line:
-            body.append(bar)
-            continue
-        for wrapped in _wrap_ansi_line(raw_line, content_width):
-            body.append(f"{bar} {wrapped}")
-    return "\n" + "\n".join([f"{bar} {badge}", *body]) + "\n"
+    content_width = max(16, term_cols - 5)
+    lines = render_markdown_ansi(text, color=color).splitlines()
+    return "\n".join(f"{bar} {row}" if row else bar for line in lines for row in fold(line, content_width))
 
 
 class Notice(str):
-    """A line of Overseer's own, as it goes to the terminal. The panel gets its text without the colors."""
+    """A line of Overseer's own, as it goes to the terminal. The panel gets its text without the colors, and what it is
+    about, for its icon."""
 
     text: str = ""
     kind: str = "info"
+    about: str = ""
+
+    @classmethod
+    def of(cls, line: str, text: str, *, kind: str = "info", about: str = "") -> "Notice":
+        notice = cls(line)
+        notice.text, notice.kind, notice.about = strip_control(text), kind, about
+        return notice
+
+    def within(self, cols: int) -> str:
+        """The same for a terminal of this width: its next rows begin under the text, and not under the sign."""
+        hang = 0 if self.kind == "info" and not self.about else 2
+        return "\n".join(row for line in self.split("\n") for row in fold(line, cols - 1, hang=hang))
 
 
-def format_notice(text: str, *, kind: str = "info", color: bool = True) -> str:
-    palette = {"info": FG_CYAN, "warn": FG_YELLOW, "error": FG_RED, "ok": FG_GREEN}
-    col = palette.get(kind, FG_CYAN)
-    prefix = style(f"◈ {APP_SLUG}", BOLD, col, enabled=color)
-    notice = Notice(f"{prefix} {style(strip_control(text), col if kind != 'info' else FG_WHITE, enabled=color)}")
-    notice.text, notice.kind = strip_control(text), kind
-    return notice
+_SIGNS = {"ok": "✓", "warn": "!", "error": "!", "push": "↑", "back": "↩", "wait": "◷", "reset": "↻"}
+_NOTICE_COLORS = {"ok": FG_GREEN, "warn": FG_YELLOW, "error": FG_RED}
+
+
+def format_notice(text: str, *, kind: str = "info", about: str = "", more: str = "", color: bool = True) -> str:
+    """`more` is a detail, or what can be done about it, in a softer color."""
+    sign, col = _SIGNS.get(about) or _SIGNS.get(kind, ""), _NOTICE_COLORS.get(kind, FG_GRAY)
+    first, *rest = strip_control(text).split("\n")
+    shown = [f"  {f'{style(sign, BOLD, col, enabled=color)} ' if sign else ''}{style(first, col, enabled=color)}", *(f"    {style(line, FG_GRAY, enabled=color)}" for line in rest if line.strip())]
+    after = f"  {style(plain_line(more), FG_GRAY, enabled=color)}" if more else ""
+    typed = more.startswith(("/", "-", "`"))  # a command to type, which means nothing in the panel
+    return Notice.of("\n".join(shown) + after, f"{text} · {more}" if more and not typed else text, kind=kind, about=about)
+
+
+def format_headline(provider: str, does: str, *, more: str = "", kind: str = "info", color: bool = True) -> str:
+    """Who has the turn, and for what."""
+    after = f"   {style(plain_line(more), FG_GRAY, enabled=color)}" if more else ""
+    tone = _NOTICE_COLORS.get(kind, FG_WHITE)
+    return Notice.of(f"\n  {provider_badge(provider, color=color)} {style(does, tone, enabled=color)}{after}", f"{name_of(provider)} {does}", kind=kind, about="agent")
+
+
+def format_rule(text: str, *, tail: str = "", cols: int, color: bool = True) -> str:
+    """What parts one step from the next: a line with its name, and the time at its end."""
+    room = max(2, min(cols, MAX_RULE_COLUMNS) - 5 - visible_len(text) - (visible_len(tail) + 1 if tail else 0))
+    line = f"{style('──', DIM, FG_GRAY, enabled=color)} {style(text, BOLD, FG_WHITE, enabled=color)} {style('─' * room, DIM, FG_GRAY, enabled=color)}"
+    return f"{line} {style(tail, FG_GRAY, enabled=color)}" if tail else line
 
 
 def _typed_end(text: str, width: int) -> str:
     """Typed text on one line of `width` columns: the end is what is being typed."""
     line = text.replace("\n", "⏎").replace("\t", " ")
     return line if visible_len(line) <= width else "…" + _take_columns(line[::-1], width - 1)[::-1]
+
+
+def format_typed_line(text: str, *, max_cols: int = 80, color: bool = True) -> str:
+    shown = _typed_end(text, max(4, max_cols - 2))
+    return f"{style('›', BOLD, FG_CYAN, enabled=color)} {style(shown, FG_WHITE, enabled=color)}"
 
 
 def format_spinner_line(
@@ -631,36 +500,29 @@ def format_spinner_line(
     max_cols: int = 80,
     color: bool = True,
     queued: int = 0,
-    input_preview: str = "",
+    stages: Sequence[str] = (),
+    stage: str = "",
 ) -> str:
+    """What runs now: where the step is, who works, what it does, and for how long. What does not fit goes away, the
+    least needed first."""
     budget = max(16, max_cols)
-    if input_preview:
-        shown = _typed_end(input_preview, max(4, budget - 2))
-        return f"{style('›', BOLD, FG_CYAN, enabled=color)} {style(shown, FG_WHITE, enabled=color)}"
-
     icon, col = _provider_look(provider)
-    suffix_plain = f" ({elapsed}s)" + (f" [+{queued}]" if queued > 0 else "")
-    head_plain = f"{frame} {icon} {provider}"
-
-    if visible_len(head_plain) + len(suffix_plain) >= budget:
-        compact = _truncate_ansi(f"{frame} {provider}{suffix_plain}", budget)
-        return style(compact, BOLD, col, enabled=color)
-
-    msg_budget = budget - visible_len(head_plain) - len(suffix_plain) - 1
-    if msg_budget <= 2:
-        msg_part = ""
-    else:
-        clean_msg = _truncate_ansi(plain_line(message), msg_budget)
-        msg_part = " " + style(clean_msg, ITALIC, FG_GRAY, enabled=color)
-
-    q_part = " " + style(f"[+{queued}]", BOLD, FG_YELLOW, enabled=color) if queued > 0 else ""
-    return (
-        f"{style(frame, BOLD, col, enabled=color)} "
-        f"{style(f'{icon} {provider}', BOLD, col, enabled=color)}"
-        f"{msg_part} "
-        f"{style(f'({elapsed}s)', DIM, FG_GRAY, enabled=color)}"
-        f"{q_part}"
-    )
+    turning = style(frame, BOLD, col, enabled=color)
+    after = f"  {span(elapsed)}"
+    waiting = f"  +{queued}" if queued > 0 else ""
+    here = (style(f" {stage} ", BOLD, FG_CYAN, INVERTED, enabled=True) if color else f"[{stage}]") if stage else ""
+    path = style(" ─ ", FG_GRAY, enabled=color).join(here if name == stage else style(name, FG_GRAY, enabled=color) for name in stages)
+    who = provider_badge(provider, color=color) if provider not in ("", APP_SLUG) else ""
+    words = plain_line(message)
+    for parts in ((path, who), (path,), (here, who), (here,) if here else (who,)):
+        head = "".join((turning, " " if any(parts) else "", "  ".join(filter(None, parts))))
+        gap = "  " if any(parts) else " "
+        room = budget - visible_len(head) - len(after) - len(waiting) - len(gap)
+        if room >= min(visible_len(words), MIN_MESSAGE_COLUMNS):
+            break
+    said = f"{gap}{style(fit(words, room), FG_WHITE, enabled=color)}" if room > 2 else ""
+    line = f"{head}{said}{style(after, FG_GRAY, enabled=color)}{style(waiting, BOLD, FG_YELLOW, enabled=color) if waiting else ''}"
+    return fit(line, budget)
 
 
 # The live input reading the terminal right now. Spinners need it to take over showing what is typed,
@@ -720,6 +582,8 @@ def _suspend(signum: int, _frame: object) -> None:
     if live is not None and live._screen is not None:
         live._old_attrs = None
         live._drawn = []  # the shell wrote below it
+        if live._spinner is not None:
+            live._spinner._drawn = []
         live._take_terminal(live._screen)
         live._changed = True
 
@@ -750,7 +614,7 @@ def read_prompt(prompt: str) -> str:
     pasted text is one entry, whatever number of lines it has."""
     if (
         termios is None
-        or not (_is_tty(sys.stdin) and _is_tty(sys.stdout))
+        or not (is_tty(sys.stdin) and is_tty(sys.stdout))
         or os.environ.get("TERM") == "dumb"
         or _in_background(sys.stdin.fileno())  # stops, like any program that asks something from there
     ):
@@ -812,7 +676,7 @@ class LiveTerminalInput:
         self._draw_lock = threading.Lock()
         self._screen: Optional[TextIO] = None
         self._drawn: List[str] = []  # the rows of the prompt with its text, as they are on the screen
-        self._spinner_running = False
+        self._spinner: Optional["ThinkingSpinner"] = None  # it draws what is typed under its own line
         self.active = False
 
     def current_buffer(self) -> str:
@@ -839,11 +703,12 @@ class LiveTerminalInput:
         self._thread.start()
         return self
 
-    def _spinner_started(self, screen: TextIO) -> None:
-        """A spinner on `screen` shows the typed text from now on: stop the terminal from echoing it too."""
+    def _spinner_started(self, spinner: "ThinkingSpinner") -> bool:
+        """A spinner shows the typed text from now on: stop the terminal from echoing it too."""
         with self._draw_lock:
-            if self._take_terminal(screen):
-                self._spinner_running = True
+            if self._take_terminal(spinner.stream):
+                self._spinner = spinner
+            return self._spinner is not None
 
     def _take_terminal(self, screen: TextIO) -> bool:
         """Turns off the terminal's own line editing and echo: the typed text is drawn on `screen`."""
@@ -872,7 +737,7 @@ class LiveTerminalInput:
 
     def _spinner_stopped(self) -> None:
         with self._draw_lock:
-            self._spinner_running = False
+            self._spinner = None
             if self._screen is not None and self.current_buffer():
                 self._draw_preview()
 
@@ -888,8 +753,7 @@ class LiveTerminalInput:
             if self.prompt:
                 line = self._lay_out_prompt(preview, cols, lines)
             elif preview:
-                color = supports_color(self._screen)
-                line = format_spinner_line("", "", "", 0, max_cols=max(16, cols - 2), color=color, input_preview=preview)
+                line = format_typed_line(preview, max_cols=max(16, cols - 2), color=supports_color(self._screen))
             self._screen.write(f"{start}{above}{line}")
             self._screen.flush()
         except Exception:
@@ -903,21 +767,16 @@ class LiveTerminalInput:
         """
         prompt = ANSI_RE.sub("", self.prompt)
         text = f"{prompt}{typed}".replace("\t", " ")
-        rows = [row for line in text.split("\n") for row in _fold(line, cols - 1)]
+        rows = [row for line in text.split("\n") for row in _rows_of(line, cols - 1)]
         if len(rows) > lines:
-            first = _fold(f"{prompt}…", cols - 1)
+            first = _rows_of(f"{prompt}…", cols - 1)
             rows = first + rows[len(rows) + len(first) - lines :]
         self._drawn = rows
         shown = "\n".join(rows)
         return self.prompt + shown[len(prompt) :] if shown.startswith(prompt) else shown
 
     def erase_drawing(self, cols: int) -> str:
-        """What clears the last drawing, row by row, and leaves the cursor at its start.
-
-        A row is more than one where the window became narrower: terminals wrap it again.
-        """
-        rows = sum(len(_fold(row, cols)) for row in self._drawn)
-        return "\r\033[2K" + "\033[A\033[2K" * (rows - 1)
+        return _erase(self._drawn, cols)
 
     def write_above(self, text: str) -> bool:
         """Print `text` without gluing it to the typed text shown between spinners.
@@ -925,7 +784,7 @@ class LiveTerminalInput:
         Returns False when this object is not drawing anything; the caller then prints as usual.
         """
         with self._draw_lock:
-            if self._screen is None or self._spinner_running:
+            if self._screen is None or self._spinner is not None:
                 return False
             self._draw_preview(above=f"{text}\n")
             return True
@@ -934,7 +793,10 @@ class LiveTerminalInput:
         with self._draw_lock:
             screen = self._screen or sys.stderr
             notice = format_notice(plain_line(text), kind="error", color=supports_color(screen))
-            if self._screen is not None:  # a running spinner draws itself again under it
+            if self._spinner is not None:
+                self._spinner.write_above(notice)
+                return
+            if self._screen is not None:
                 self._draw_preview(above=f"{notice}\n")
                 return
         try:
@@ -980,7 +842,7 @@ class LiveTerminalInput:
             except Exception:
                 pass
         with self._draw_lock:
-            if self._screen is not None and not self._spinner_running:
+            if self._screen is not None and self._spinner is None:
                 self._draw_preview()
 
     def _ready(self, seconds: float) -> bool:
@@ -1121,7 +983,7 @@ class LiveTerminalInput:
                 screen, self._screen = self._screen, None
         unsent = self.current_buffer().strip()
         if screen is not None and unsent and not self.prompt:
-            notice = format_notice(f'typed but not sent: "{unsent}"', kind="warn", color=supports_color(screen))
+            notice = format_notice(f"Not sent: {unsent}", kind="warn", more="It was typed, and not entered", color=supports_color(screen))
             try:
                 screen.write(f"\r\033[2K{notice}\n")
                 screen.flush()
@@ -1130,32 +992,42 @@ class LiveTerminalInput:
 
 
 class ThinkingSpinner:
-    """Single-line terminal spinner that never wraps on narrow screens and supports live output above it."""
+    """The last line of the terminal while something runs, with what the user types under it. It never wraps, and what
+    is printed meanwhile goes above it."""
 
     def __init__(
         self,
         stream: Optional[TextIO],
         provider: str,
-        message: str = "thinking...",
+        message: str = "Thinking",
         *,
+        stages: Sequence[str] = (),
+        stage: str = "",
         input_preview_fn: Optional[Callable[[], str]] = None,
         queued_count_fn: Optional[Callable[[], int]] = None,
+        waits_since: Optional[float] = None,
     ) -> None:
+        """With `waits_since`, of time.monotonic(), nothing runs: the sign stands still."""
         self.stream = stream or sys.stdout
         self.provider = provider
         self.message = message
+        self.stages, self.stage = tuple(stages), stage
         self.input_preview_fn = input_preview_fn
         self.queued_count_fn = queued_count_fn
         # Drawing needs a terminal, not color: with NO_COLOR this line still shows what is being typed.
-        self.enabled = _is_tty(self.stream)
+        self.enabled = is_tty(self.stream)
         self.color = supports_color(self.stream)
         self._live: Optional[LiveTerminalInput] = None
+        self._typing = False  # what is typed has a line here
+        self._drawn: List[str] = []  # the rows on the screen, without their colors
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._write_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._start = 0.0
         self._idx = 0
+        self._waits_since = waits_since
+        self._frames, self._every = (SPINNER_FRAMES, 0.2) if waits_since is None else (("◷",), 1.0)
 
     def trigger_redraw(self) -> None:
         self._wake.set()
@@ -1167,55 +1039,51 @@ class ThinkingSpinner:
 
     def write_above(self, text: str) -> None:
         with self._write_lock:
-            try:
-                if self.enabled:
-                    self.stream.write(f"\r\033[2K{text}\n")
+            with contextlib.suppress(Exception):
+                if self._drawn:
+                    self._draw(above=f"{text}\n")
                 else:
-                    self.stream.write(f"{text}\n")
-                self.stream.flush()
-            except Exception:
-                pass
+                    self.stream.write(f"\r\033[2K{text}\n" if self.enabled else f"{text}\n")
+                    self.stream.flush()
         self._wake.set()
 
     def __enter__(self) -> "ThinkingSpinner":
-        self._start = time.monotonic()
+        self._start = time.monotonic() if self._waits_since is None else self._waits_since
         if not self.enabled:
             return self
         if self.input_preview_fn is not None and _live_input is not None:
             self._live = _live_input
-            self._live._spinner_started(self.stream)
+            self._typing = self._live._spinner_started(self)
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         return self
 
-    def _render_once(self) -> None:
-        frame = SPINNER_FRAMES[self._idx % len(SPINNER_FRAMES)]
-        elapsed = int(time.monotonic() - self._start)
+    def _draw(self, above: str = "") -> None:
+        """Draws the line again, in one write so that nothing blinks. The caller holds `_write_lock`."""
         cols = shutil.get_terminal_size((80, 24)).columns
-        preview = self.input_preview_fn() if self.input_preview_fn is not None else ""
-        queued = self.queued_count_fn() if self.queued_count_fn is not None else 0
-        rendered = format_spinner_line(
-            frame,
-            self.provider,
-            self.message,
-            elapsed,
-            max_cols=max(16, cols - 2),
-            color=self.color,
-            queued=queued,
-            input_preview=preview,
-        )
-        with self._write_lock:
-            self.stream.write(f"\r\033[2K{rendered}")
-            self.stream.flush()
+        room = max(16, cols - 2)
+        rows = [
+            format_spinner_line(
+                self._frames[self._idx % len(self._frames)], self.provider, self.message, int(time.monotonic() - self._start), max_cols=room, color=self.color,
+                queued=self.queued_count_fn() if self.queued_count_fn is not None else 0, stages=self.stages, stage=self.stage,
+            )
+        ]
+        typed = self.input_preview_fn() if self.input_preview_fn is not None else ""
+        if self._typing or typed:
+            rows.append(format_typed_line(typed, max_cols=room, color=self.color))
+        self.stream.write(f"{_erase(self._drawn, cols)}{above}{chr(10).join(rows)}")
+        self._drawn = [ANSI_RE.sub("", row) for row in rows]
+        self.stream.flush()
 
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                self._render_once()
+                with self._write_lock:
+                    self._draw()
             except Exception:
                 break
             self._idx += 1
-            self._wake.wait(0.2)
+            self._wake.wait(self._every)
             self._wake.clear()
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -1227,11 +1095,10 @@ class ThinkingSpinner:
             if self._thread is not None:
                 self._thread.join(timeout=0.5)
             with self._write_lock:
-                try:
-                    self.stream.write("\r\033[2K")
+                with contextlib.suppress(Exception):
+                    self.stream.write(_erase(self._drawn, shutil.get_terminal_size((80, 24)).columns))
                     self.stream.flush()
-                except Exception:
-                    pass
+                self._drawn = []
         finally:
             if self._live is not None:
                 self._live._spinner_stopped()
@@ -1248,8 +1115,8 @@ def _shorten_exec_command(raw_cmd: str) -> str:
     return " ".join(cmd.split())
 
 
-def summarize_exec_command(raw_cmd: str) -> str:
-    """Converts raw shell invocations into short, human-readable activity labels."""
+def summarize_exec_command(raw_cmd: str, *, known_only: bool = False) -> str:
+    """Converts raw shell invocations into short, human-readable activity labels. `known_only` returns "" for the others."""
     # The start of a command is enough for a label. Without the limit, the searches below take time that
     # grows with the square of the length, holding the GIL against the spinner and the live input.
     cmd = _shorten_exec_command(raw_cmd[:2000])
@@ -1295,7 +1162,7 @@ def summarize_exec_command(raw_cmd: str) -> str:
             return f"Inspecting {shown}"
         return "Inspecting files"
 
-    return f"run: {cmd}"
+    return "" if known_only else f"Running {cmd}"
 
 
 def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> List[tuple[str, str]]:
@@ -1336,7 +1203,7 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
             if expect == "codex_file":
                 m_f = re.match(r"^[MAD]\s+(.+)$", line)
                 if m_f:
-                    events.append(("tool", f"edit: {m_f.group(1).strip()}"))
+                    events.append(("tool", f"Editing {m_f.group(1).strip()}"))
                     continue
                 expect = ""
         elif provider == "antigravity":
@@ -1347,13 +1214,13 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
             if m_conv:
                 state["agy_conv_id"] = m_conv.group(1).strip()
             if "Starting language server" in line:
-                events.append(("status", "starting language server..."))
+                events.append(("status", "Starting"))
             elif "Sending user message" in line:
-                events.append(("status", "sending prompt..."))
+                events.append(("status", "Starting"))
             elif "streamGenerateContent" in line:
                 step = int(state.get("agy_turns", 0)) + 1
                 state["agy_turns"] = step
-                events.append(("status", f"reasoning (step {step})..."))
+                events.append(("status", "Thinking"))
         elif line.startswith(TOOL_MARK):
             label = line.removeprefix(TOOL_MARK)
             events.append(("tool", summarize_exec_command(label[2:]) if label.startswith("$ ") else label))
@@ -1434,21 +1301,16 @@ def parse_antigravity_transcript_chunk(chunk: str, state: Dict[str, object]) -> 
 
 
 def format_activity_line(kind: str, text: str, *, max_cols: int = 80, color: bool = True) -> str:
-    budget = max(24, max_cols)
+    """What the agent did, or what it said on the way, which is easier to read without a sign of its own."""
+    room = max(16, max_cols - 6)
     clean = plain_line(text)
-    if kind == "thought":
-        avail = max(16, budget - 4)
-        wrapped = _wrap_columns(clean, avail)
-        if len(wrapped) > 4:
-            wrapped = wrapped[:4]
-            wrapped[-1] = _take_columns(wrapped[-1], avail - 1).rstrip() + "…"
-        lines = [f"  {style('◦', BOLD, FG_CYAN, enabled=color)} {style(wrapped[0], FG_WHITE, enabled=color)}"]
-        for cont in wrapped[1:]:
-            lines.append(f"    {style(cont, FG_WHITE, enabled=color)}")
-        return "\n".join(lines)
-    avail = max(8, budget - 4)
-    shown = _truncate_ansi(clean, avail)
-    return f"  {style('•', FG_GRAY, enabled=color)} {style(shown, DIM, FG_GRAY, enabled=color)}"
+    if kind != "thought":
+        return f"    {style('·', FG_GRAY, enabled=color)} {style(fit(clean, room), DIM, FG_GRAY, enabled=color)}"
+    rows = _wrap_columns(clean, room)
+    if len(rows) > 4:
+        rows = rows[:4]
+        rows[-1] = _take_columns(rows[-1], room - 1).rstrip() + "…"
+    return "\n".join(f"    {style(row, FG_WHITE, enabled=color)}" for row in rows)
 
 
 class _LogTail:
@@ -1495,7 +1357,10 @@ class _LogTail:
 
 
 class LogActivityWatcher:
-    """Tails a provider's live log file and prints clean activity updates above the spinner."""
+    """Tails a provider's live log file and prints clean activity updates above the spinner. What an agent says last is
+    its answer, which is printed by itself: so what it says waits a moment here, for the end or for what it does next."""
+
+    _HOLD_SECONDS = 3.0
 
     def __init__(
         self,
@@ -1516,6 +1381,7 @@ class LogActivityWatcher:
         self._log: Optional[_LogTail] = None
         self._transcript: Optional[_LogTail] = None
         self._state: Dict[str, object] = {}
+        self._held, self._held_until = "", 0.0
 
     def __enter__(self) -> "LogActivityWatcher":
         # An earlier attempt at the same turn leaves its log here until the adapter starts a new one.
@@ -1546,32 +1412,45 @@ class LogActivityWatcher:
             if tx_text:
                 events.extend(parse_antigravity_transcript_chunk(tx_text, self._state))
 
-        if not events:
-            return
-        cols = shutil.get_terminal_size((80, 24)).columns
-        max_cols = max(24, cols - 2)
         for kind, text in events:
             if kind == "status":
                 self.spinner.set_message(text)
-            elif kind == "tool":
-                if self._state.get("last_tool") != text:
-                    self._state["last_tool"] = text
-                    self.spinner.write_above(format_activity_line(kind, text, max_cols=max_cols, color=self.color))
-                self.spinner.set_message(text)
             elif kind == "thought":
-                self._state["last_tool"] = ""
-                self.spinner.write_above(format_activity_line(kind, text, max_cols=max_cols, color=self.color))
-                self.spinner.set_message("working...")
+                self._tell_held()
+                self.spinner.set_message("Thinking")
+                self._held, self._held_until = text, time.monotonic() + self._HOLD_SECONDS
+            elif kind == "tool":
+                self._tell_held()
+                self.spinner.set_message(text)  # first: the line above draws the spinner again
+                if self._state.get("last_tool") != text:
+                    self._tell(kind, text)
+                self._state["last_tool"] = text
+        if last and self._held.strip() in (line.strip() for line in self._answer().splitlines()):
+            self._held = ""
+        if last or time.monotonic() >= self._held_until:
+            self._tell_held()
+
+    def _tell(self, kind: str, text: str) -> None:
+        cols = shutil.get_terminal_size((80, 24)).columns
+        self.spinner.write_above(format_activity_line(kind, text, max_cols=max(24, cols - 2), color=self.color))
+
+    def _tell_held(self) -> None:
+        if self._held:
+            held, self._held = self._held, ""
+            self._tell("thought", held)
+            self._state["last_tool"] = ""
+
+    def _answer(self) -> str:
+        if self.log_path.suffix != ".log":
+            return ""
+        try:
+            return self.log_path.with_suffix("").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return ""
 
     def _without_answer(self, text: str) -> str:
         """The adapter copies the answer to the end of the log. It is printed by itself; it is not activity."""
-        if self.log_path.suffix != ".log":
-            return text
-        try:
-            answer = self.log_path.with_suffix("").read_text(encoding="utf-8", errors="ignore").strip()
-        except OSError:
-            return text
-        return text.rstrip().removesuffix(answer)
+        return text.rstrip().removesuffix(self._answer())
 
     def _run(self) -> None:
         while not self._stop.is_set():

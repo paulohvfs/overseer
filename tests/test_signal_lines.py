@@ -137,7 +137,7 @@ class TestFixRound(TrackingCase):
             max_consecutive_failures=2,
         )
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
-        self.assertIn("review rejected 1x", h.out.getvalue())
+        self.assertIn("Sent back by Antigravity, so the run stops here", h.out.getvalue())
 
     def test_pause_without_the_colon_is_not_finished_work(self) -> None:
         def turn(h: LoopHarness, n: int) -> Optional[str]:
@@ -149,7 +149,7 @@ class TestFixRound(TrackingCase):
         h.ov.run_autonomous_loop("Build feature", max_steps=2)
         self.assertEqual(git(h.repo, "rev-parse", "HEAD"), head)
         self.assertEqual((h.impl_turns(), h.review_turns()), (1, 0))
-        self.assertIn("paused: which database?", h.out.getvalue())
+        self.assertIn("Paused: which database?", h.out.getvalue())
 
 
 if __name__ == "__main__":
