@@ -149,6 +149,11 @@ class TestInThePanel(PanelCase):
             with self.subTest("an agent that builds has read it"):
                 self.h.ov.live.tell(phase="turn", provider="codex", role="implement")
                 self.assertEqual(self.post("take-back", id="hero")[0], 409)
+            with self.subTest("in a run of stories, it goes to a story of its own later"):
+                self.h.ov.live.tell(stories=True)
+                self.assertEqual(self.post("take-back", id="hero")[0], 200)
+                self.assertEqual(self.post("answer", id="hero", option="a", note="", question=asked["question"])[0], 200)
+                self.h.ov.live.tell(stories=False)
             with self.subTest("a reviewer does not get the answers"):
                 self.h.ov.live.tell(phase="turn", provider="claude", role="review")
                 self.assertEqual(self.post("take-back", id="hero")[0], 200)

@@ -32,6 +32,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 
 - A stop or a pause in the first second of a run was lost, and the run went on.
 - After an update, a page that the browser had kept could stay on the old version.
+- An answer that was pressed twice in the panel was sent twice.
 
 ## [0.15.0] - 2026-12-25
 

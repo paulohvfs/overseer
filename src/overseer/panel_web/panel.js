@@ -154,7 +154,7 @@ async function act(work, done) {
   try {
     const result = await work();
     if (done) toast(typeof done === 'function' ? done(result) : done);
-    await refresh();
+    await refresh(true);
     return result;
   } catch (error) {
     toast(error.message === 'gone' ? 'The panel is closed. Run `overseer panel` to open it again.' : error.message, true);
@@ -274,10 +274,12 @@ function renew() {
 const opened = new Set();
 let ticks = 0;
 let busy = false;
+let late = false; // something was pressed after the panel was asked: what comes back may be from before that
 
-async function refresh() {
-  if (busy) return;
+async function refresh(must) {
+  if (busy) { late ||= must === true; return; }
   busy = true;
+  late = false;
   try {
     if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await call('/api/projects')); renew(); }
     ticks += 1;
@@ -307,6 +309,7 @@ async function refresh() {
     drawTrouble(error);
   } finally {
     busy = false;
+    if (late) refresh(true);
   }
 }
 // What happened since this browser last showed the project
@@ -438,7 +441,7 @@ function stuck(o, sign) {
 const stopNow = (o) => { if (confirm('Stop now? Changes made so far stay in the working tree.')) act(() => call('/api/control', { project: o.id, action: 'stop' }), 'Stopping'); };
 function welcomeBack(o, was) {
   const done = [[was.built, 'turn of work', 'turns of work'], [was.commits.length, 'commit'], [was.approved, 'approval'], [was.rejected, 'time sent back', 'times sent back']].filter(([n]) => n);
-  const asks = o.decisions.filter((d) => !d.answer);
+  const asks = asksOf(o);
   // In the words of the agents, and whole. What led to no commit is there too, one step away.
   const made = was.work.filter((w) => w.commits.length);
   const others = made.length ? was.work.filter((w) => !w.commits.length) : [];
@@ -471,7 +474,7 @@ function drawOverview(o) {
   const live = o.live;
   const was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
-  paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), o.decisions.filter((d) => !d.answer).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
+  paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
   paint(parts.top, [o.name, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
     h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'clip', title: live.goal || '' }, o.stories.base ? [icon('i-branch'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : '')),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
@@ -523,7 +526,7 @@ function drawOverview(o) {
   paint(parts.relay, [o.turns, live.log, live.phase === 'turn', opened.has('relay')], () => [h('header', {}, h('h2', {}, 'Who did what')), o.turns.length ? h('ol', { class: 'relay' }, some(o.turns, 'relay', 6).map((t) => h('li', {}, h('a', { href: link(o.id, t.provider, 'story', t.log), 'data-k': t.log },
     face(t.provider, { role: t.role, tiny: true }), h('span', { class: 'clip' }, h('b', {}, `${nameOf(t.provider)}, ${(ROLES[t.role] || t.role).toLowerCase()}`), h('span', { class: 'soft small clip', vars: { display: 'block' } }, t.log === live.log && live.phase === 'turn' ? 'Working on it' : t.first || 'Stopped before answering')),
     t.verdict ? h('span', { class: `stamp ${t.verdict}` }, t.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : h('span', { class: 'soft small num' }, clock(t.began)))))) : h('p', { class: 'empty' }, 'No turns yet.'), more(o.turns, 'relay', 6)]);
-  paint(parts.asks, [o.decisions, heldFor(o)], () => decisions(o));
+  paint(parts.asks, [asksOf(o), o.decisions, heldFor(o), o.running && o.live.phase !== 'waiting'], () => decisions(o));
   parts.asks.classList.toggle('urgent', waitingFor(o) + heldFor(o).length > 0);
   parts.log.hidden = !live.events?.length;
   const events = [...(live.events || [])].reverse();
@@ -541,7 +544,9 @@ function more(list, key, n) {
 }
 // `sonnet/medium` and `effort=high` are how Overseer notes the model and the effort of a turn
 const effortOf = (detail) => { const [, model, effort] = /^(?:(.*)\/|effort=)(\w+)$/.exec(detail) || []; return effort in EFFORTS ? `${model ? `${model}, ` : ''}${EFFORTS[effort].toLowerCase()} effort` : detail; };
-const waitingFor = (o) => o.decisions.filter((d) => !d.answer).length;
+// What is open for the user to decide, on the branch of the run or only on that of a story
+const asksOf = (o) => [...o.decisions.filter((d) => !d.answer), ...o.stories.stories.filter((s) => s.status === 'waiting').flatMap(kept)];
+const waitingFor = (o) => asksOf(o).length;
 // What Overseer wrote before 0.15, in plain words. It says what it does in such words by now, and `about` picks the sign.
 const PLAIN = [
   [/^switching (\S+) → (\S+)/, (m) => `${nameOf(m[2])} takes over from ${nameOf(m[1])}`, 'i-agent'],
@@ -1342,7 +1347,7 @@ async function showAsset(o, a) {
   openSheet(a.name, h('div', { class: 'stack' }, facts, h('div', { class: 'compare' }, a.before ? h('figure', {}, h('figcaption', {}, 'Before'), filled(o, a, true)) : '', h('figure', {}, a.before ? h('figcaption', {}, 'After') : '', filled(o, a, false)))));
 }
 function decisions(o) {
-  const open = [...o.decisions.filter((d) => !d.answer), ...o.stories.stories.filter((s) => s.status === 'waiting').flatMap(kept)];
+  const open = asksOf(o);
   const done = o.decisions.filter((d) => d.answer);
   const goesOn = o.running && o.live.phase !== 'waiting';
   const held = heldFor(o);
@@ -1374,7 +1379,14 @@ function question(o, d, whole) {
     const both = (name, id) => (name === id || !name ? id : `${name} (${id})`);
     const pieces = [...chosen].map(([id, [name, version, label]]) => `${both(name, id)}: ${both(label, version)}`);
     const said = [note.value.trim(), pieces.length ? `Chosen: ${pieces.join('; ')}.` : ''].filter(Boolean).join('\n');
-    if (await (d.story ? reply(o, d.story, said, option, d) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.'))) { drafts.delete(key); drafts.delete(`${key}/pieces`); hush(); if (sheet.open) sheet.close(); }
+    const all = [own, ...picks].filter((button) => button && !button.disabled);
+    for (const button of all) button.disabled = true; // one press is one answer
+    const saved = await (d.story ? reply(o, d.story, said, option, d) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.'));
+    if (!saved) { for (const button of all) button.disabled = false; return; }
+    drafts.delete(key);
+    drafts.delete(`${key}/pieces`);
+    hush();
+    if (sheet.open) sheet.close();
   };
   const pictures = h('div', { class: 'media' });
   const picks = d.options.map((option) => h('button', { class: d.recommended === option.id ? 'pick best' : 'pick', title: d.recommended === option.id && 'Recommended', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, !option.text ? h('b', {}, option.id) : /^[\p{L}\d]{1,2}$/u.test(option.id) ? h('b', {}, `${option.id}. `) : '', option.text));

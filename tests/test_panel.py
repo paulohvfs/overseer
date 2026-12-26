@@ -202,6 +202,11 @@ class TestWhoMayUseIt(PanelCase):
 
 
 class TestItsFiles(unittest.TestCase):
+    def test_the_list_of_questions_is_drawn_again_when_one_of_a_story_is_answered(self) -> None:
+        script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
+        self.assertIn("paint(parts.asks, [asksOf(o), ", script)
+        self.assertIn("const open = asksOf(o);", script)
+
     def test_everything_that_the_page_names_is_there(self) -> None:
         web = panel.WEB_DIR
         script = (web / "panel.js").read_text(encoding="utf-8")

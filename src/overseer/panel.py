@@ -902,7 +902,8 @@ class Project:
 
     def take_back(self, item_id: str) -> None:
         live = self.live()
-        if live["phase"] == "turn" and live.get("role") not in REVIEWS:
+        # In a run of stories each answer goes to its own story, and one that a story has is not in the list any more
+        if live["phase"] == "turn" and live.get("role") not in REVIEWS and not live.get("stories"):
             raise Refused("The agent that works now was given this answer already. Send it a message instead.", 409)
         try:
             DecisionStore(self.root, decisions_dir=self.config().decisions_dir).withdraw(item_id)
