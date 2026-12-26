@@ -58,7 +58,8 @@ class TestWhileTheUserWasAway(SessionCase):
         first = self.typed(h, "/recap", header=True)
         self.assertRegex(first, r"While you were away  since [^\n]*  \d commits, 1 approval   /recap\n")
         self.assertRegex(first, r"What was done [^\n]*\n[^\n]*\d commits, 1 approval\n")
-        self.assertRegex(first, r"\d\d:\d\d  feat: add feature.txt\n")  # the answer had only lines for Overseer
+        # The answer had only lines for Overseer. Git counts in whole seconds, so the first commit can be in the turn's second.
+        self.assertRegex(first, r"\d\d:\d\d  (init, )?feat: add feature.txt\n")
         again = self.typed(h, "/recap", header=True)
         self.assertNotIn("While you were away", again)
         self.assertIn("feat: add feature.txt", again)
