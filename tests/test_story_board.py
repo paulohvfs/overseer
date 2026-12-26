@@ -83,16 +83,19 @@ class TestRows(BoardCase):
         text = "\n".join(self.rows(doing=doing))
         for said in (
             "  Stories   Epic 2: The bay at night · 1 of 6 done",
-            "  ! 4  The harbor bell   Which bell should ring?\n       /stories reply 4 <answer>",
+            "\n\n  On hold 3 · needs you\n  ! 4  The harbor bell   Which bell should ring?\n       /stories reply 4 <answer>",
             "GitHub asks for a second approval. Pull request 14 waits for you to merge it\n       https://github.com/ada/bay/pull/14",
             "  ! 6  A gull            Its branch waits for you to merge it\n       overseer/a-gull\n       /stories merged 6, once it is",
-            "  ◈ 2  Fishing boats come home at dusk   pull request 14\n       Write ─ Check ─ Codex reviews ─ CI ─ Merge",
-            "  ○ 3  Stars over the bay   after Fishing boats come home at dusk",
-            "  ✓ 1  Windows light up one by one   pull request 13 · merged ",
+            "\n\n  Working 1\n  ◈ 2  Fishing boats come home at dusk   pull request 14\n       Write ─ Check ─ Codex reviews ─ CI ─ Merge",
+            "\n\n  Planned 1 · waits for another story\n  ○ 3  Stars over the bay   after Fishing boats come home at dusk",
+            "\n\n  Done 1\n  ✓ 1  Windows light up one by one   pull request 13 · merged ",
             "  Then comes Epic 3: The fair   /stories epics",
             "  1 idea from the agents: /stories ideas",
         ):
             self.assertIn(said, text)
+        self.assertNotIn("To do", text)
+        self.book.add("Mine")
+        self.assertIn("\n\n  To do 1\n  ○ 8  Mine   next\n", "\n".join(self.rows()))
         self.assertIn("overseer stories reply 4 <answer>", "\n".join(self.rows(shell=True)))
         self.assertIn("It is not finished. The next run goes on with it", "\n".join(self.rows()))
         self.book.update(4, options=[{"text": "The bell of the ship", "media": ""}, {"text": "The bell of the church", "media": ""}], recommended=1)

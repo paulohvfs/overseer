@@ -11,6 +11,15 @@ from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YE
 from .words import clock, listed, name_of, plural
 
 TITLE_COLUMNS = 46
+# The columns of the board in the panel. In the terminal what needs the user comes first, and what is done last.
+COLUMNS: Tuple[Tuple[str, str, str], ...] = (
+    ("hold", "On hold", "needs you"),
+    ("working", "Working", ""),
+    ("todo", "To do", ""),
+    ("planned", "Planned", "waits for another story"),
+    ("backlog", "Backlog", "for later"),
+    ("done", "Done", ""),
+)
 # What each command takes after it, and what it does. `start` and `nonstop` begin a run, so they are not for the shell.
 FORMS: Tuple[Tuple[str, str], ...] = (
     ("", "show them: what needs you, what is being built, and what comes next"),
@@ -72,7 +81,7 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
     rows = fold(f"  {bold('Stories')}   {soft(' · '.join(filter(None, (of, '{} of {} done'.format(count['done'], count['total']) if count['total'] else ''))) or 'none yet')}", cols - 1, hang=2)
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for story in told["stories"]:
-        groups.setdefault("waiting" if story["status"] == "ready" else story["status"], []).append(story)
+        groups.setdefault(story["column"], []).append(story)
     digits = max((len(story_id(s)) for s in told["stories"]), default=1)
     under = " " * (digits + 6)
 
@@ -82,10 +91,10 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
     def elsewhere(story: Mapping[str, Any]) -> str:
         return "" if story["epic"] == told["epic"] or not epics else f"epic {epics[story['epic']]['number']}" if story["epic"] else "no epic"
 
-    for status in ("waiting", "doing", "todo", "done"):
-        group = groups.get(status) or []
+    for column, name, means in COLUMNS:
+        group = sorted(groups.get(column) or [], key=lambda story: not story["next"])
         wide = min(TITLE_COLUMNS, max((visible_len(plain_line(s["title"])) for s in group), default=0))
-        rows += [""] if group else []
+        rows += ["", f"  {bold(name)} {soft(' · '.join(filter(None, (str(len(group)), means))))}"] if group else []
         for story in group:
             title, pull = plain_line(story["title"]), story["pr"]
             number = f"pull request {pull['number']}" if pull and pull["number"] else ""
@@ -102,11 +111,11 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
                 rows += fold(f"{under}{soft(plain_line(pull['url']) if pull and pull['url'] else plain_line(story['branch']))}", cols - 1)
                 if not number:
                     rows += fold(f"{under}{soft(f'{command} merged {story_id(story)}, once it is')}", cols - 1)
-            elif status == "doing":
+            elif column == "working":
                 here = doing is not None and doing.story == story["id"]
                 rows += line(style("◈", provider_color(doing.provider) if here and doing and doing.provider else FG_CYAN, enabled=color), story, bold(title), soft(", ".join(filter(None, (number, elsewhere(story))))), wide)
                 rows += [f"{under}{_path(doing, color=color)}"] if here and doing else [f"{under}{soft('It is not finished. The next run goes on with it')}"]
-            elif status == "todo":
+            elif column != "done":
                 held = f"after {listed([plain_line(name) for name in story['after']])}" if story["after"] else ""
                 rows += line(soft("○"), story, style(title, FG_WHITE, enabled=color), soft(", ".join(filter(None, ("next" if story["next"] else held, elsewhere(story))))), wide)
             else:

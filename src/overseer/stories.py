@@ -806,23 +806,30 @@ def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
     first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
     return [
         {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "epic", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch")},
-         "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), **_offered(s)}
+         "column": _column(s, known, later), "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), **_offered(s)}
         for s in sorted(shown, key=lambda s: (ORDER.index(s["status"]), -s["ended"] if s["status"] == "done" else 0))
     ]
 
 
+def _column(story: Story, known: Dict[int, Story], later: Collection[int]) -> str:
+    """Where it is on the board. What is in the backlog has no turn yet, what is planned waits for another story, and
+    what is to do can begin at once. What is on hold needs the user."""
+    settled = {"proposed": "planned", "doing": "working", "waiting": "hold", "ready": "hold", "done": "done"}.get(story["status"])
+    return settled or ("backlog" if story["epic"] in later else "planned" if _held_by(story, known) else "todo")
+
+
 def _epics(book: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The epics with how far each one is. `open` is one that another came after while a story of it waits."""
-    rows = []
+    rows, known, later = [], {s["id"]: s for s in book["stories"]}, _later(book)
     for number, epic in enumerate((e for e in book["epics"] if e["state"] != "dropped"), 1):
         stories = [s for s in book["stories"] if s["epic"] == epic["id"] and s["status"] not in ("idea", "dropped")]
         mine = [s["status"] for s in stories]
-        done, state = mine.count("done"), epic["state"]
+        done, state, at = mine.count("done"), epic["state"], Counter(_column(s, known, later) for s in stories)
         if state != "later":
             state = "done" if done == len(mine) and not epic["more"] else "now" if state == "now" else "open"
         rows.append({
             "id": epic["id"], "number": number, "title": epic["title"], **{name: epic[name] for name in EPIC_TEXTS}, "by": epic["by"], "state": state, "more": epic["more"],
-            "done": done, "total": len(mine) - mine.count("proposed"), "needs": sum(status in ("waiting", "ready") for status in mine), "doing": mine.count("doing"), "todo": mine.count("todo"),
+            "done": done, "total": len(mine) - mine.count("proposed"), "needs": sum(status in ("waiting", "ready") for status in mine), "doing": mine.count("doing"), "todo": at["todo"], "planned": at["planned"],
             "began": _began(epic, stories), "ended": max((s["ended"] for s in stories if s["status"] == "done"), default=0.0),
         })
     return rows

@@ -10,7 +10,18 @@ Epics are built one at a time, in their order. When the turn of one comes, an ag
 
 ## Start
 
-**In the panel,** choose "Story by story" in the card that starts a run. The Plan page then has the stories in four columns: what needs you, what is being built and how far it is, what comes next, and what is done. Each story says its epic, with a color of its own. The second tab has the epics.
+**In the panel,** choose "Story by story" in the card that starts a run. The Plan page then has the stories on a board, and next to them the epics.
+
+| Column | What is in it |
+| --- | --- |
+| **Backlog** | For later: the epics that are not divided yet, and what the agents noticed on the way |
+| **Planned** | Written, and waits for another story to be done |
+| **To do** | Can start now, the next one on top |
+| **Working** | Being built, with how far it is |
+| **On hold** | Needs you: a question to answer, or a pull request that is yours to merge |
+| **Done** | Merged or finished, the last one on top |
+
+Nothing is moved by hand: a story changes its column when something happens to it. What is on hold does not stop the others. A plan that waits for your approval is above the board until you have read it. A column folds to give the others room, and the page keeps that. On a phone one column fills the screen, and it begins with what needs you. Each story says its epic, with a color of its own, and the board can show only one epic.
 
 ![The Epics tab of the panel: the epic that is built now with its bar, those that come next with the arrows that move them, and one that is done](overseer-epics.png)
 

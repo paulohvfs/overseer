@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import time
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from overseer import stories
@@ -184,6 +184,28 @@ class TestTheBook(BookCase):
         self.assertEqual(self.book.next()["title"], "A")  # type: ignore[index]
         self.book.remove(a["id"])  # nobody waits for a story that will not be built
         self.assertEqual(self.book.next()["title"], "B")  # type: ignore[index]
+
+    def test_the_column_of_each(self) -> None:
+        def board() -> Dict[str, str]:
+            return {s["title"]: s["column"] for s in stories.view(self.book.read())["stories"]}
+
+        def night() -> Tuple[int, int]:
+            told = next(e for e in stories.view(self.book.read())["epics"] if e["title"] == "Night")
+            return told["todo"], told["planned"]
+
+        a, b = (s["id"] for s in self.plan(planned("A", "B", after={"B": [0]}), approved=False))
+        self.assertEqual((board(), night()), ({}, (0, 2)))
+        self.book.approve()
+        self.assertEqual((board(), night()), ({"A": "todo", "B": "planned"}, (1, 1)))
+        later = next(e["id"] for e in self.book.read()["epics"] if e["title"] == "Fair")
+        self.book.add("A tent", epic=later)
+        self.assertEqual([(s["title"], s["column"]) for s in stories.epic_page(self.book.read(), later)["stories"]], [("A tent", "backlog")])
+        for status, column in (("doing", "working"), ("waiting", "hold"), ("ready", "hold"), ("done", "done")):
+            self.book.update(a, status=status)
+            self.assertEqual(board()["A"], column)
+        self.assertEqual(board()["B"], "todo")
+        self.book.update(b, status="doing")
+        self.assertEqual((board(), night()), ({"A": "done", "B": "working"}, (0, 0)))
 
     def test_a_reply_has_an_agent_look_again(self) -> None:
         [story] = self.plan(planned("A"))

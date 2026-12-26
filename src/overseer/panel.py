@@ -36,7 +36,7 @@ from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, r
 from .history import REVIEWS, commits_of, done_since, turns_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
-from .orchestrator import Overseer
+from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
@@ -237,9 +237,12 @@ class Project:
         return kept.get() or {}
 
     def _read_changes(self) -> Dict[str, Any]:
-        """What is in the working tree, or in commits that no review approved yet."""
+        """What is in the working tree, or in commits that no review approved yet. On the branch of a story, all that
+        the story changes. What waits on other branches is no part of it."""
         overseer = self._overseer()
-        base = next((str(r.get("base")) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict) and r.get("base")), "")
+        branch = overseer.current_branch()
+        waiting = [r for r in self.state().get("pending_reviews") or [] if isinstance(r, dict) and r.get("ref") in ("", BRANCH_PREFIX + branch if branch else DETACHED)]
+        base = self._where_it_left(overseer, branch) or next((str(r["base"]) for r in waiting if r.get("base")), "")
         paths: Dict[str, str] = {}
         if base:
             for change, path in self._name_status(overseer, "diff", "--name-status", "-z", "--no-renames", base, "HEAD"):
@@ -248,7 +251,17 @@ class Project:
         for item in status.stdout.decode("utf-8", "replace").split("\0") if status.returncode == 0 else ():
             if len(item) > 3:
                 paths[item[3:]] = "A" if "?" in item[:2] or "A" in item[:2] else "D" if "D" in item[:2] else "M"
-        return {"base": base or "HEAD", "paths": paths, "branch": overseer.current_branch()}
+        return {"base": base or "HEAD", "paths": paths, "branch": branch, "waiting": sum(len(r.get("commits") or []) for r in waiting)}
+
+    def _where_it_left(self, overseer: Overseer, branch: str) -> str:
+        """The last commit that the branch of a story has in common with where the story goes, or nothing."""
+        story = StoryBook(self.root).of_branch(branch)
+        if not story or not story["base"] or story["base"] == branch:
+            return ""
+        found = overseer._git_bytes("--no-optional-locks", "for-each-ref", "--format=%(objectname)", f"{BRANCH_PREFIX}{story['base']}", f"{REMOTE_PREFIX}*/{story['base']}")
+        tips = found.stdout.decode("utf-8", "replace").split() if found.returncode == 0 else []
+        common = overseer._git_bytes("--no-optional-locks", "merge-base", "HEAD", *tips) if tips else found
+        return common.stdout.decode("utf-8", "replace").strip() if tips and common.returncode == 0 else ""
 
     @staticmethod
     def _name_status(overseer: Overseer, *args: str) -> List[Tuple[str, str]]:
@@ -589,7 +602,7 @@ class Project:
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct},
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
-            "changed": len(changes["paths"]), "waiting_commits": sum(len(r.get("commits") or []) for r in self.state().get("pending_reviews") or [] if isinstance(r, dict)), "assets": self.fresh_assets(),
+            "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
             "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root),
         }

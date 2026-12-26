@@ -566,6 +566,44 @@ class TestStories(PanelCase):
         self.assertEqual(self.do("reply", 1, option="white", question=lamp["question"])[0], 200)
         self.assertEqual([q["title"] for q in self.told()["stories"][0]["questions"]], ["Which rope?"])
 
+    def test_only_what_the_story_of_this_branch_changes_is_counted(self) -> None:
+        def commit(name: str) -> str:
+            (self.h.repo / name).write_text("<svg/>", encoding="utf-8")
+            git(self.h.repo, "add", name)
+            next_author_date()
+            git(self.h.repo, "commit", "-q", "-m", name)
+            return git(self.h.repo, "rev-parse", "HEAD")
+
+        def told() -> Tuple[int, int, List[str]]:
+            self.open_panel(self.h.repo)
+            overview = self.get("overview")
+            return overview["waiting_commits"], overview["changed"], [a["name"] for a in overview["assets"]]
+
+        def waits(**commits: List[str]) -> None:
+            path = self.h.repo / ".overseer" / "state.json"
+            path.parent.mkdir(exist_ok=True)
+            records = [{"ref": f"refs/heads/{ref}", "base": start, "commits": shas, "authors": ["claude"]} for ref, shas in commits.items()]
+            path.write_text(json.dumps({"pending_reviews": records}), encoding="utf-8")
+
+        start = git(self.h.repo, "rev-parse", "HEAD")
+        self.plan("A", "B", approved=True)
+        git(self.h.repo, "checkout", "-q", "-b", "waits")
+        aside = commit("aside.svg")
+        git(self.h.repo, "checkout", "-q", "main")
+        commit("merged.svg")
+        git(self.h.repo, "checkout", "-q", "-b", "lamp")
+        mine = commit("lamp.svg")
+        self.book.update(1, status="waiting", branch="waits", base="main")
+        self.book.update(2, status="doing", branch="lamp", base="main")
+        waits(waits=[aside], lamp=[mine])
+        self.assertEqual(told(), (1, 1, ["lamp.svg"]))
+        waits(waits=[aside])  # a review approved the lamp
+        self.assertEqual(told(), (0, 1, ["lamp.svg"]))
+        self.book.update(2, base="gone")
+        self.assertEqual(told(), (0, 0, []))
+        git(self.h.repo, "checkout", "-q", "main")
+        self.assertEqual(told(), (0, 0, []))
+
     def test_an_answer_that_a_story_has_waits_for_no_agent(self) -> None:
         store = DecisionStore(self.h.repo)
         store.items_path.parent.mkdir(exist_ok=True)

@@ -35,7 +35,17 @@
     <symbol id="i-hourglass" viewBox="0 0 20 20"><path d="M5 3H15M5 17H15M6 3C6 8 9 8.500 9 10C9 11.500 6 12 6 17M14 3C14 8 11 8.500 11 10C11 11.500 14 12 14 17"/></symbol>
     <symbol id="i-install" viewBox="0 0 20 20"><path d="M10 3V12M6.500 8.800L10 12.300L13.500 8.800M3.500 13V17H16.500V13"/></symbol>
     <symbol id="i-plan" viewBox="0 0 20 20"><path d="M8 5H17M8 10H17M8 15H17M3 5L4 6L5.800 4M3 10L4 11L5.800 9M3.500 15H5"/></symbol>
+    <symbol id="i-backlog" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" stroke-dasharray="2.4 2.8"/></symbol>
+    <symbol id="i-planned" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6.200V10L12.400 11.600"/></symbol>
+    <symbol id="i-todo" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/></symbol>
+    <symbol id="i-working" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6.500A3.500 3.500 0 0 1 10 13.500Z" fill="currentColor"/></symbol>
+    <symbol id="i-hold" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M8 7.500V12.500M12 7.500V12.500"/></symbol>
+    <symbol id="i-done" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M6.800 10.200L9.100 12.500L13.300 7.900"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 20 20"><path d="M3 5.500H17M5.800 10H14.200M8.500 14.500H11.500"/></symbol>
+    <symbol id="i-fold" viewBox="0 0 20 20"><path d="M9 5L4 10L9 15M16 5L11 10L16 15"/></symbol>
     <symbol id="i-epic" viewBox="0 0 20 20"><path d="M5 17.500V3M5 3.500H15.500L12.800 7.500L15.500 11.500H5"/></symbol>
+    <symbol id="i-onward" viewBox="0 0 20 20"><path d="M7.500 5L12.500 10L7.500 15"/></symbol>
+    <symbol id="i-out" viewBox="0 0 20 20"><path d="M6 14L14 6M7.500 5.500H14.500V12.500"/></symbol>
     <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 16V4.500M5 9.500L10 4.500L15 9.500"/></symbol>
     <symbol id="i-down" viewBox="0 0 20 20"><path d="M10 4V15.500M5 10.500L10 15.500L15 10.500"/></symbol>
     <symbol id="i-checks" viewBox="0 0 20 20"><path d="M1.800 11L5.300 14.500L12.500 6.500M9.300 13.700L10.200 14.500L18 6.500"/></symbol>
