@@ -29,7 +29,7 @@ STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dr
 CLOSED = ("done", "dropped")
 MAX_KEPT = 400  # stories; the oldest that are done go first
 MAX_IDEAS = 20
-MAX_PLANNED = 12
+MAX_PLANNED = 20
 MAX_TITLE = 140
 MAX_TEXT = 4000
 MAX_OPTIONS = 6
@@ -468,7 +468,8 @@ def rules_of(story: Story, *, nonstop: bool) -> List[str]:
     ]
 
 
-REVIEWER_RULE = "Something else that is worth doing, and that is no defect of this work, goes into a line of its own before the verdict: `OVERSEER_IDEA: <one sentence>`."
+REVIEWER_RULE = "The change has the scope of the story. Work in it that the story does not need, and that is of use without it, is a finding: it belongs to a story of its own. " \
+    "Something else that is worth doing, and that is no defect of this work, goes into a line of its own before the verdict: `OVERSEER_IDEA: <one sentence>`."
 
 
 def ci_problem(name: str, log: str, url: str) -> str:
@@ -508,6 +509,9 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         "### What a story is",
         "",
         f"- Something that works for whoever uses the project, built and checked by itself in one to three turns of an agent. A phase has between 2 and {MAX_PLANNED} of them.",
+        "- It has one scope: one result, which can be reviewed, merged and undone without the others. If its title needs an `and` or a list, or if one part of it would be of use without the rest, it is more than one story. "
+        "Never put things together because they are small, alike or in the same file: the same change in four places that do not need each other is four stories.",
+        "- When a phase has more of them than that, plan the first ones: the rest is planned after these are done.",
         "- Its title says what is there afterwards, in a few words, and not how it is made.",
         "- `about` is the story itself, in Markdown, for the user who reads it and for the agent who builds it without having seen this conversation. It has these parts, with their headings in the language of the guide:",
         "    - `## Context`: why it is worth doing now and what is there today, with the paths and the documents that matter.",

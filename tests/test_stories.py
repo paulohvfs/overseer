@@ -82,7 +82,7 @@ class TestThePlanOfAnAgent(unittest.TestCase):
             (self.answer(stories=["A"]), "story 1 needs"),
             (self.answer(stories=[{"title": "A", "done_when": "a", "after": [1]}]), "`after` of story 1"),
             (self.answer(stories=[{"title": "A", "done_when": "a", "after": [True]}]), "`after` of story 1"),
-            (self.answer(stories=[{"title": str(n), "done_when": "a"} for n in range(13)]), "13 stories"),
+            (self.answer(stories=[{"title": str(n), "done_when": "a"} for n in range(21)]), "21 stories"),
         ):
             with self.subTest(said=said, text=text[:60]):
                 self.assertRaisesRegex(PlanProblem, said, read_plan, text)

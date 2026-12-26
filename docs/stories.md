@@ -28,6 +28,8 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 
 ## What a story says
 
+A story has one scope: one result that can be reviewed, merged or undone without the others. The planner is told to split what would need an "and" in its title, and the reviewer sends back work that belongs to another story.
+
 Open one to read it: why it is worth doing and what is there today, what there will be, what is not part of it, and a list of what has to be true when it is done. Later it also has who built and reviewed it, and its pull request.
 
 You can edit all of it until an agent begins with it. The agent that builds a story and the one that reviews it both get your version.
