@@ -17,8 +17,7 @@ import threading
 import urllib.parse
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from .live import project_dir, read_json
-from .state import atomic_write_json, private_dir
+from .live import keep_json, project_dir, read_json
 
 PREFIX = "/page/"
 _HTML = "text/html; charset=utf-8"
@@ -56,10 +55,7 @@ def _kept(root: pathlib.Path) -> Dict[str, str]:
 
 def _keep(root: pathlib.Path, pages: Dict[str, str]) -> None:
     folder = project_dir(root)
-    if folder is None:
-        raise PageRefused("there is no home directory to keep this in")
-    private_dir(folder)
-    atomic_write_json(folder / "pages.json", [{"path": path, "secret": secret} for path, secret in pages.items()])
+    keep_json(folder / "pages.json" if folder else None, [{"path": path, "secret": secret} for path, secret in pages.items()])
 
 
 def _inside(root: pathlib.Path, told: str) -> str:

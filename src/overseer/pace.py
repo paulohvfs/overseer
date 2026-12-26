@@ -14,8 +14,8 @@ import pathlib
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .live import read_json, user_state_dir
-from .state import atomic_write_json, finite_number, private_dir
+from .live import keep_json, read_json, user_state_dir
+from .state import finite_number
 
 HOUR = 3600.0
 # Two readings of one window may tell its end with a few seconds between them.
@@ -82,9 +82,7 @@ def note(account: str, windows: Mapping[str, Tuple[float, float]], *, now: Optio
         changed = True
     if changed:
         with contextlib.suppress(OSError):  # a forecast is no reason to stop anything
-            private_dir(path.parent.parent)
-            private_dir(path.parent)
-            atomic_write_json(path, told)
+            keep_json(path, told)
 
 
 def even_use(resets_at: float, length: float, limit: float, *, now: Optional[float] = None) -> Optional[float]:

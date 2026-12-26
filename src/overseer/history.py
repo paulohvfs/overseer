@@ -13,10 +13,10 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .about import read_text
-from .live import project_dir, read_json
+from .live import keep_json, project_dir, read_json
 from .providers import parse_review_verdict
 from .specialists import SPECIALISTS
-from .state import atomic_write_json, finite_number, private_dir
+from .state import finite_number
 
 MOST_MISSED = 1000  # turns and commits that are told to somebody who comes back
 COMMIT_SECONDS = 600.0  # after a turn, for a slow commit hook
@@ -157,10 +157,8 @@ class Presence:
 
     def typed(self, now: float) -> None:
         away = self.away_since(now)
-        if self._path:
-            with contextlib.suppress(OSError):  # only for what is told later
-                private_dir(self._path.parent)
-                atomic_write_json(self._path, {"typed_at": now, "away_since": away})
+        with contextlib.suppress(OSError):  # only for what is told later
+            keep_json(self._path, {"typed_at": now, "away_since": away})
 
     def gone_since(self, now: float) -> Optional[float]:
         """When the user left, if they were gone for a while and typed nothing since."""

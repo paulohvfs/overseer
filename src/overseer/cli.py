@@ -10,12 +10,10 @@ import os
 import pathlib
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
-import threading
 import time
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from . import __version__
 from .board import agent_rows
@@ -24,15 +22,13 @@ from .live import remember_project
 from .orchestrator import Overseer, TurnOutcome, command_meant, interrupted_notice
 from .panel import DEFAULT_PANEL_PORT, run as run_panel
 from .preflight import find_executable, path_outside_repo
+from .providers import exit_on_termination
 from .state import LockHeldError, StateDirError, git_dir, owner_is_running
 from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, pass_on, view as view_stories
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
 KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "connections", "init"}
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, what a shell reports for a command stopped with Ctrl+C
-# More than it takes to stop what is running and release the lock. A process that is still here after
-# this lost the exception that was to end it: Python drops one raised inside a finalizer.
-TERMINATION_GRACE_SECONDS = 15.0
 
 
 def _find_repo_root() -> pathlib.Path:
@@ -165,43 +161,9 @@ def _loop_exit_code(overseer: Overseer, outcomes: List[TurnOutcome]) -> int:
     return 1 if overseer.loop_failed or overseer._pause_requested or overseer._stop_requested else 0
 
 
-@contextlib.contextmanager
-def _exit_on_termination() -> Iterator[None]:
-    """Makes SIGTERM, SIGHUP (the terminal was closed) and SIGQUIT (Ctrl+\\) end Overseer with an exception.
-
-    Agents, git and the verify command run in sessions of their own, which these signals do not reach.
-    They are stopped, and the lock released, only by unwinding. While that happens other signals are
-    ignored, Ctrl+C included: one more exception could cut it short.
-    """
-    previous: Dict[int, Any] = {}
-    leaving_since: Optional[float] = None
-
-    def leave(signum: int, _frame: object) -> None:
-        nonlocal leaving_since
-        now = time.monotonic()
-        if leaving_since is not None and now - leaving_since < TERMINATION_GRACE_SECONDS:
-            return
-        leaving_since = now
-        if signal.SIGINT not in previous:
-            previous[signal.SIGINT] = signal.signal(signal.SIGINT, leave)
-        restore_terminal()
-        raise SystemExit(128 + signum)
-
-    if threading.current_thread() is threading.main_thread():  # the only one that may set handlers
-        for name in ("SIGTERM", "SIGHUP", "SIGQUIT"):  # Windows has only the first
-            signum = getattr(signal, name, None)
-            if signum is not None and signal.getsignal(signum) is signal.SIG_DFL:  # `nohup` stays in charge
-                previous[signum] = signal.signal(signum, leave)
-    try:
-        yield
-    finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     try:
-        with _exit_on_termination():
+        with exit_on_termination(restore_terminal):
             return _run(list(sys.argv[1:] if argv is None else argv))
     except LockHeldError as exc:
         print(f"[overseer] {plain_line(exc)}", file=sys.stderr)

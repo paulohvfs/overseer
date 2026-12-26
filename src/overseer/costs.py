@@ -14,8 +14,8 @@ import pathlib
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .accounts import kept_usage_path
-from .live import read_json
-from .state import atomic_write_json, finite_number, private_dir
+from .live import keep_json, read_json
+from .state import finite_number
 
 WINDOWS = ("five_hour", "weekly")
 KEPT_TURNS = 20  # of each job: a new model or effort shows in the average within a day
@@ -75,9 +75,7 @@ def learn(account: str, turn: Turn, after: Windows) -> None:
     turns = [*_turns(account), {"job": turn.job, "at": round(turn.ended), **taken}]
     same = [t for t in turns if t.get("job") == turn.job][-KEPT_TURNS:]
     with contextlib.suppress(OSError):  # no reason to stop the agent
-        private_dir(path.parent.parent)
-        private_dir(path.parent)
-        atomic_write_json(path, {"turns": [t for t in turns if t.get("job") != turn.job or t in same]})
+        keep_json(path, {"turns": [t for t in turns if t.get("job") != turn.job or t in same]})
 
 
 def usual(account: str) -> Dict[str, Cost]:

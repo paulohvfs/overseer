@@ -7,7 +7,8 @@ import pathlib
 import tempfile
 import unittest
 
-from overseer.activity import TurnLog, assets_of, chapters_of, files_of, headline, kind_of, label_of, parts_of, summarize
+from overseer.activity import TurnLog, assets_of, chapters_of, files_of, headline, summarize
+from overseer.commands import kind_of, label_of, parts_of, unwrap_command
 
 CODEX = """OpenAI Codex v0.179.0
 session id: 01a2adb9-31c1-7a30-9f58-c4e93bb48480
@@ -74,9 +75,28 @@ class TestKinds(unittest.TestCase):
             ("python3 - <<'E' import re def sub(p):", "Running a Python script"),
             ("node -e 'x()'", "Running a Node script"),
             ("python3 -m http.server", "Running python3 -m http.server"),
+            ("venv/bin/python -B tests/test_fog.py > \"$d/fog.log\" 2>&1", "Running test_fog.py"),
+            ("python3 -B - <<'E'", "Running a Python script"),
+            ("./draw 'a > b'", "Running draw 'a > b'"),
+            ("pytest -q", "Running test suite"),
+            ("make test", "Running test suite"),
+            ("make", "Building project"),
+            ("cat *.test.js", "Looking around"),
+            ("", "Running a command"),
         ):
             with self.subTest(command=command):
                 self.assertEqual(label_of(command), label)
+
+    def test_the_command_that_a_shell_was_given(self) -> None:
+        for raw, command in (
+            ('/bin/zsh -lc "rg -n \\"a b\\" src" in /tmp/repo', 'rg -n "a b" src'),
+            ('/bin/zsh -lc "echo \\"one\\" \\$HOME', 'echo "one" $HOME'),  # the first line of more
+            ("/bin/bash -lc 'echo one", "echo one"),
+            ("/bin/bash -lc ls in /tmp/repo", "ls"),
+            ("git status", "git status"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(unwrap_command(raw), command)
 
 
 class LogCase(unittest.TestCase):

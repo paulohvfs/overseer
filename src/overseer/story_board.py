@@ -8,7 +8,7 @@ from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, S
 
 from .comments import HANDED, REVIEW, WAITS, Comment, how_many
 from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
-from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, pad, plain_line, provider_color, style, visible_len
+from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
 
 TITLE_COLUMNS = 46
@@ -71,9 +71,7 @@ def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool,
 def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, cols: int, doing: Optional[Doing] = None, shell: bool = False, color: bool = True) -> List[str]:
     """`told` is what `stories.view` makes of them, and `opened` has the decisions without an answer."""
     command = f"{APP_SLUG} stories" if shell else "/stories"
-
-    def soft(text: str) -> str:
-        return style(text, FG_GRAY, enabled=color)
+    soft = in_gray(color)
 
     def bold(text: str, tone: str = FG_WHITE) -> str:
         return style(text, BOLD, tone, enabled=color)
@@ -154,9 +152,7 @@ def far(epic: Mapping[str, Any]) -> str:
 def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -> List[str]:
     command = f"{APP_SLUG} stories" if shell else "/stories"
     epics = told["epics"]
-
-    def soft(text: str) -> str:
-        return style(text, FG_GRAY, enabled=color)
+    soft = in_gray(color)
 
     rows = [f"  {style('Epics', BOLD, FG_WHITE, enabled=color)}   {soft('{} of {} done'.format(sum(e['state'] == 'done' for e in epics), len(epics)) if epics else 'none yet')}"]
     wide, digits = min(TITLE_COLUMNS, max((visible_len(plain_line(e["title"])) for e in epics), default=0)), len(str(len(epics)))
@@ -262,9 +258,7 @@ def comment_rows(story: Mapping[str, Any], comments: Sequence[Comment], *, cols:
     if not comments:
         return []
     now = time.time()
-
-    def soft(text: str) -> str:
-        return style(text, FG_GRAY, enabled=color)
+    soft = in_gray(color)
 
     def said(text: str, indent: str = "    ") -> List[str]:
         return [row for line in text.splitlines() for row in (fold(indent + _markdown(line, color=color), cols - 1) if line.strip() else [""])]
@@ -297,9 +291,7 @@ def one_story(told: Mapping[str, Any], number: int, *, comments: Sequence[Commen
     story = next((s for s in (*told["stories"], *told["proposed"], *told["ideas"]) if s["id"] == number), None)
     if story is None:
         return []
-
-    def soft(text: str) -> str:
-        return style(text, FG_GRAY, enabled=color)
+    soft = in_gray(color)
 
     status = "proposed" if number in proposed else story["status"]
     after = [story_id(told["proposed"][n - 1]) for n in story["after"]] if number in proposed else [plain_line(name) for name in story["after"]]

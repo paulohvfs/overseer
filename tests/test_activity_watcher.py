@@ -114,9 +114,9 @@ class TestActivityWatcher(unittest.TestCase):
             sp = ThinkingSpinner(out, "codex", "thinking...")
             with sp, LogActivityWatcher(log, "codex", sp, color=False, poll_interval=0.02):
                 log.write_text("codex\nI read the plan first.\nexec\n/bin/zsh -lc 'make test' in /x\n succeeded in 9ms:\ncodex\nThe lamp is lit.\nIt goes out at sunrise.\n", encoding="utf-8")
-                self.assertTrue(wait_for(lambda: "Building project" in out.getvalue()), out.getvalue())
+                self.assertTrue(wait_for(lambda: "Running test suite" in out.getvalue()), out.getvalue())
                 log.with_suffix("").write_text("The lamp is lit.\nIt goes out at sunrise.\n", encoding="utf-8")
-            self.assertEqual(out.getvalue(), "    I read the plan first.\n    · Building project\n")
+            self.assertEqual(out.getvalue(), "    I read the plan first.\n    · Running test suite\n")
 
     def test_what_is_said_before_a_long_silence_is_shown(self) -> None:
         with tempfile.TemporaryDirectory() as td, mock.patch.object(LogActivityWatcher, "_HOLD_SECONDS", 0.1):

@@ -9,10 +9,9 @@ import dataclasses
 import pathlib
 from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional
 
-from .live import project_dir, read_json
+from .live import keep_json, project_dir, read_json
 from .quotas import ProviderQuota
 from .specialists import get_specialist
-from .state import atomic_write_json, private_dir
 
 JOBS = ("build", "review")
 TEAM_NAME = "team.json"
@@ -88,7 +87,4 @@ def load_team(repo_root: pathlib.Path) -> Team:
 
 def save_team(repo_root: pathlib.Path, team: Team) -> None:
     directory = project_dir(repo_root)
-    if directory is None:
-        raise OSError("there is no home directory to keep this in")
-    private_dir(directory)
-    atomic_write_json(directory / TEAM_NAME, {"review": team.review, "spared": {name: sorted(given) for name, given in team.spared.items()}})
+    keep_json(directory / TEAM_NAME if directory else None, {"review": team.review, "spared": {name: sorted(given) for name, given in team.spared.items()}})

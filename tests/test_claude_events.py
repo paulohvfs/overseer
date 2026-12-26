@@ -80,7 +80,7 @@ class TestClaudeEvents(EventsCase):
         self.assertEqual((outcome.status, outcome.session_id), ("DONE", SESSION))
         self.assertEqual(self.out.read_text(encoding="utf-8"), "Done: the código works.\n\nSTATUS: DONE")
         self.assertEqual(self.shown(), [
-            ("thought", "I look at the code first."), ("tool", "Reading app.py"), ("tool", "Run the tests"), ("tool", "Checking git diff"),
+            ("thought", "I look at the code first."), ("tool", "Reading app.py"), ("tool", "Run the tests"), ("tool", "Reading the changes"),
         ])
         self.assertNotIn("xxxx", self.log())
 

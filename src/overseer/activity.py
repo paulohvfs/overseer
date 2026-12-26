@@ -12,12 +12,12 @@ import io
 import json
 import pathlib
 import re
-import shlex
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional
 
+from .commands import PATCHED_RE, TOOL_KINDS, kind_of, label_of, unwrap_command
 from .events import LIVE_LINE
 from .providers import SAID_MARK, STEP_MARK, STORY_LINE_RE, TOOL_MARK, EventStream, parse_control_signal
-from .ui import _LogTail, _unquote_arg, strip_control, summarize_exec_command
+from .ui import _LogTail, _unquote_arg, strip_control
 from .words import listed, plural
 
 READ_LIMIT = 8 * 1024 * 1024
@@ -39,140 +39,8 @@ ASSET_SUFFIXES = {
     ".mov": "video/quicktime",
 }
 _ASSET_RE = re.compile(rf"[\w./~@+-]+(?:{'|'.join(re.escape(s) for s in ASSET_SUFFIXES)})(?![\w])", re.IGNORECASE)
-_PATCHED_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)
 _CODEX_MARKS = {"codex", "exec", "user", "thinking", "tokens used"}
 _CODEX_END_RE = re.compile(r"^ (succeeded|failed|declined|timed out|exited (-?\d+))\b.*? in (\d+(?:\.\d+)?)(ms|s|m)\b")
-
-# What a command is, by the first of these that it matches. A chain of commands is the strongest of its parts.
-_KINDS = tuple(
-    (kind, re.compile(pattern, re.IGNORECASE))
-    for kind, pattern in (
-        ("edit", r"\*\*\* (?:Begin Patch|Add File|Update File)|^apply_patch\b|^sed\s+(?:-\w+\s+)*-i|^perl\s+-\w*i|^tee\s|^cat\s*>|^(?:rm|mv|cp|patch)\s"),
-        ("git", r"^git\s+(?:-\S+\s+(?:/\S+\s+)?)*(?!diff|show|log|status|grep|blame|branch|rev-parse|ls-files|worktree\s+list)[a-z]"),
-        ("read", r"^git\s"),
-        ("test", r"\b(pytest|unittest|jest|vitest|rspec|gut|gdunit4?|smoke\w*|(?:npm|pnpm|yarn|cargo|go|make)\s+(?:run\s+)?test\w*|run_tests?\w*|verificar|verify)\b|\btest_\w+\.py\b"),
-        ("build", r"\b((?:npm|pnpm|yarn)\s+(?:run\s+)?build|cargo\s+build|go\s+build|xcodebuild|gradle|--export\S*)\b|^make\b"),
-        ("web", r"^(?:curl|wget)\b"),
-    )
-)
-_STRENGTH = ("edit", "test", "build", "git", "web", "run", "search", "read")
-_TOOL_KINDS = {
-    "Read": "read", "Grep": "search", "Glob": "search", "Edit": "edit", "Write": "edit", "NotebookEdit": "edit", "WebFetch": "web",
-    "WebSearch": "web", "Agent": "agent", "Task": "agent", "Skill": "skill", "read_file": "read", "edit_file": "edit",
-    "write_file": "edit", "search_web": "web", "grep_search": "search", "find_by_name": "search", "list_dir": "read",
-}
-
-
-# Programs that only look. What they look for may be the name of a test, or `make`.
-_LOOKING = {**dict.fromkeys(("rg", "grep", "ag", "fd", "find"), "search"), **dict.fromkeys(("cat", "sed", "head", "tail", "ls", "wc", "tree", "jq", "awk", "stat", "file", "less", "sort", "uniq", "cut", "diff", "nl", "sips", "identify", "cmp", "du"), "read")}
-# They only prepare or tie together the others.
-_GLUE = {"", ":", "cd", "pwd", "echo", "printf", "set", "export", "true", "false", "test", "[", "[[", "for", "do", "done", "if", "then", "else", "fi", "while", "sleep", "mkdir", "local", "source", "{", "}", "(", ")"}
-_LEADING_RE = re.compile(r"^(?:\s|[({]\s|(?:do|then|else|if|time|nohup|env|sudo|exec|command)\s|timeout\s+\S+\s|\w+=(?:\"[^\"]*\"|'[^']*'|\$\([^)]*\)|[^\s;]*)(?=\s|$))+")
-
-
-# A file there is a note of the agent to itself, and no edit of the project. A variable almost always names such a place.
-_SCRATCH_RE = re.compile(r"""["']?(?:\$|/tmp/|/private/tmp/|/var/folders/)""")
-
-
-_LANGUAGES = {"python": "Python", "python3": "Python", "node": "Node", "ruby": "Ruby", "perl": "Perl", "sh": "shell", "bash": "shell", "zsh": "shell"}
-
-
-def parts_of(command: str) -> List[str]:
-    """The commands of a chain or a script, up to its first here-document: the text of that is not a command."""
-    parts, part, quote, i = [], "", "", 0
-    while i < len(command):
-        char = command[i]
-        if char == "\\" and quote != "'":
-            part, i = part + command[i : i + 2], i + 2
-            continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif command.startswith("<<", i) and not command.startswith("<<<", i):
-            part += command[i:].split("\n", 1)[0]
-            break
-        elif char in ";\n|" or command.startswith("&&", i):
-            parts.append(part)
-            part, i = "", i + (2 if command[i : i + 2] in ("&&", "||") else 1)
-            continue
-        part += char
-        i += 1
-    return [found for found in (_LEADING_RE.sub("", p).strip() for p in [*parts, part]) if found]
-
-
-def _program(part: str) -> str:
-    return pathlib.PurePosixPath((part.split() or [""])[0]).name
-
-
-def _kind_of_part(part: str) -> str:
-    """What one command of a chain does. Empty when it only ties the others together."""
-    program = _program(part)
-    if program in _GLUE:
-        return ""
-    found = next((kind for kind, pattern in _KINDS if pattern.search(part)), "run")
-    if found == "edit" and not part.startswith("apply_patch"):
-        into = re.search(r">\s*(\S+)", part)
-        target = into.group(1) if into else part.split()[-1]
-        if _SCRATCH_RE.match(target) and not (program in ("sed", "perl") and "$" in target[:2]):  # `sed -i … $file` in a loop
-            return ""
-    return found if found == "edit" else _LOOKING.get(program, found)
-
-
-def _told(command: str) -> Tuple[str, str]:
-    """What a command does, and a short label for it."""
-    if "*** Begin Patch" in command:
-        names = [pathlib.PurePath(n).name for n in _PATCHED_RE.findall(command)]
-        return "edit", f"Editing {listed(names)}" if names else "Editing files"
-    parts = [(_kind_of_part(part), part) for part in parts_of(command[:4000])]
-    kind = min((k for k, _ in parts if k), key=_STRENGTH.index, default="run")
-    of_kind = [part for k, part in parts if k == kind] or [command.strip()]
-    if kind == "read":
-        names = dict.fromkeys(pathlib.PurePath(n).name for part in of_kind if _program(part) in _LOOKING for n in re.findall(r"(?<![\w$*])[\w./~-]*[\w-]+\.[A-Za-z]\w{0,7}\b(?![/*])", part))
-        git = next((found.group(1) for found in (re.match(r"git\s+(?:-C\s+\S+\s+)?(diff|log|show|status|blame)\b", part) for part in of_kind) if found), "")
-        return kind, f"Reading {listed(list(names))}" if names else {"log": "Reading the git history", "status": "Looking at what changed", "": "Looking around"}.get(git, "Reading the changes")
-    if kind == "search":
-        wanted = re.search(r"""(['"])(.{2,400}?)\1""", of_kind[0])
-        words = [re.sub(r"\\[A-Za-z]|\[[^\]]*\]|[\\^$*?()\[\]{}+]", "", word).strip(" .:\"'/") for word in re.split(r"\\?\|", wanted.group(2) if wanted and "$" not in wanted.group(2)[:2] else "")]
-        words = [word for word in words if len(word) > 2]
-        return kind, f"Searching for {listed(words, 2)}" if words else "Searching the code"
-    if kind == "edit":
-        names = [pathlib.PurePath(n).name for n in re.findall(r"[\w./~-]*[\w-]+\.[A-Za-z]\w{0,7}\b", of_kind[0])]
-        verb = {"rm": "Removing", "mv": "Moving", "cp": "Copying"}.get(_program(of_kind[0]), "Editing")
-        return kind, f"{verb} {listed(names, 2)}" if names else f"{verb} files"
-    words = of_kind[0].split()
-    language = _LANGUAGES.get(_program(of_kind[0]))
-    if kind == "run" and language and len(words) > 1 and re.match(r"-$|-\w*[ce]$|<<", words[1]):  # the script is in the command itself
-        return kind, f"Running a {language} script"
-    if len(words) > 1 and re.fullmatch(r"(?:ba|z)?sh|python3?|node", words[0]) and not words[1].startswith("-"):
-        words = words[1:]
-    label = summarize_exec_command(of_kind[0], known_only=True) if kind in ("test", "build") else ""
-    return kind, label or f"Running {_whole_words(' '.join([pathlib.PurePath(words[0]).name, *words[1:]]))}" if words else "Running a command"
-
-
-def kind_of(tool: str, command: str) -> str:
-    return _told(command)[0] if command else _TOOL_KINDS.get(tool, "run")
-
-
-def _whole_words(text: str, limit: int = 110) -> str:
-    """As much of it as fits, with no word in halves. The panel shows the command next to it."""
-    return text if len(text) <= limit else text[: limit + 1].rsplit(" ", 1)[0][:limit]
-
-
-def label_of(command: str) -> str:
-    return _told(command)[1]
-
-
-def unwrap_command(raw: str) -> str:
-    """The script itself: codex logs `/bin/zsh -lc "<script>" in <directory>`."""
-    found = re.match(r"^/(?:usr/)?bin/(?:ba|z|da)?sh\s+-\w*c\s+(.*?)(?:\s+in\s+/[^\n'\"]*)?$", raw.strip(), re.DOTALL)
-    if not found:
-        return raw.strip()
-    try:
-        words = shlex.split(found.group(1))
-    except ValueError:
-        words = []
-    return words[0] if len(words) == 1 else found.group(1).strip("'\" ")
 
 
 def _epoch(raw: Any) -> Optional[float]:
@@ -388,7 +256,7 @@ class TurnLog:
                 continue
             name, args = str(call.get("name") or "a tool"), call.get("args") if isinstance(call.get("args"), dict) else {}
             command, path = _unquote_arg(args.get("CommandLine")), _unquote_arg(args.get("Path"))
-            verb = {"read": "Reading", "edit": "Editing"}.get(_TOOL_KINDS.get(name, ""), "")
+            verb = {"read": "Reading", "edit": "Editing"}.get(TOOL_KINDS.get(name, ""), "")
             label = _unquote_arg(args.get("toolSummary")) or (label_of(command) if command else "")
             label = label or (f"{verb} {pathlib.Path(path).name}" if verb and path else f"Running {name.replace('_', ' ')}")
             self._step(label, tool=name, command=command, path=path, at=at)["running"] = True
@@ -417,7 +285,7 @@ def files_of(entries: Iterable[Dict[str, Any]]) -> List[str]:
     found: Dict[str, None] = {}
     for entry in entries:
         if entry["kind"] == "edit":
-            for path in ([entry["path"]] if entry.get("path") else []) + _PATCHED_RE.findall(entry.get("command", "")):
+            for path in ([entry["path"]] if entry.get("path") else []) + PATCHED_RE.findall(entry.get("command", "")):
                 found.pop(path, None)
                 found[path] = None
     return list(reversed(found))

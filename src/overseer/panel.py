@@ -7,7 +7,6 @@ opening, closing or losing it changes nothing in the work.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import hmac
 import http.server
 import io
@@ -22,20 +21,20 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import __version__, connections, resets, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
 from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
-from .alerts import Alerts, CannotAlert, Seen, watch
+from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
 from .forge import home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
-from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
+from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, keep_json, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
 from .messages import ANSWERED, HANDED, TAKEN, WAITS, MessageGone, Messages
 from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
@@ -46,7 +45,7 @@ from .preflight import build_provider_env
 from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
-from .state import atomic_write_json, owner_is_running, private_dir, process_start
+from .state import owner_is_running, process_start
 from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
 from .ui import plain_line
@@ -111,20 +110,18 @@ class _Keys:
         return [*self._own, *self._listed("keys"), *self._listed("browsers")]
 
     def _save(self, **changed: Any) -> None:
-        if self._path:
-            with contextlib.suppress(OSError):  # then this key lasts as long as this panel
-                private_dir(self._path.parent)
-                atomic_write_json(self._path, {**self._kept(), **changed})
+        with contextlib.suppress(OSError):  # then this key lasts as long as this panel
+            keep_json(self._path, {**self._kept(), **changed})
 
     def new(self) -> str:
         key = secrets.token_urlsafe(24)
-        digest = _digest(key)
+        digest = digest_of(key)
         self._save(keys=list(dict.fromkeys([digest, *self._own, *self._listed("keys")]))[:KEYS_KEPT])
         self._own = [digest]
         return key
 
     def opens(self, key: str) -> bool:
-        given = _digest(key)
+        given = digest_of(key)
         fits = any([hmac.compare_digest(given.encode("ascii"), digest.encode("utf-8", "replace")) for digest in self._digests()])
         if fits:
             self._used(given)
@@ -149,10 +146,6 @@ class _Keys:
         found = self._kept().get("panel")
         port = found.get("port") if isinstance(found, dict) else None
         return port if isinstance(port, int) and owner_is_running(found) else 0
-
-
-def _digest(key: str) -> str:
-    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
 
 
 class _Kept:

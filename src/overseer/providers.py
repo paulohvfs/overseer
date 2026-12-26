@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
-import json
 import os
 import pathlib
 import re
@@ -451,6 +450,9 @@ _BASE_ROLES = {"implement_strong": "implement", "re_review": "review", "final_re
 _STOP_GRACE_SECONDS = 3.0
 _KILL_WAIT_SECONDS = 2.0
 SIGNAL_HOLD_SECONDS = 5  # how long the records of a turn, which take a moment, may keep a Ctrl+C waiting
+# More than it takes to stop what is running and release the lock. A process that is still here after
+# this lost the exception that was to end it: Python drops one raised inside a finalizer.
+TERMINATION_GRACE_SECONDS = 15.0
 _PS = "/bin/ps"  # not whatever has that name in PATH
 _PS_TIMEOUT_SECONDS = 2.0
 
@@ -634,18 +636,31 @@ def start_process(command: Union[str, List[str]], **options: Any) -> "subprocess
 
 
 @contextlib.contextmanager
-def _exit_on_termination() -> Iterator[None]:
-    """The CLI runs in its own session, so closing the terminal does not reach it. While it runs, the
-    signals that would kill Overseer on the spot raise SystemExit instead, and the CLI is stopped on
-    the way out."""
-    previous = {}
-    if os.name == "posix" and threading.current_thread() is threading.main_thread():
+def exit_on_termination(before: Callable[[], None] = lambda: None) -> Iterator[None]:
+    """Makes SIGTERM, SIGHUP (the terminal was closed) and SIGQUIT (Ctrl+\\) end Overseer with an exception, after `before`.
 
-        def leave(signum: int, _frame: object) -> None:
-            raise SystemExit(128 + signum)
+    Agents, git and the verify command run in sessions of their own, which these signals do not reach.
+    They are stopped, and the lock released, only by unwinding. While that happens other signals are
+    ignored, Ctrl+C included: one more exception could cut it short.
+    """
+    previous: Dict[int, Any] = {}
+    leaving_since: Optional[float] = None
 
-        for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT):
-            if signal.getsignal(signum) is signal.SIG_DFL:  # `nohup` and custom handlers stay in charge
+    def leave(signum: int, _frame: object) -> None:
+        nonlocal leaving_since
+        now = time.monotonic()
+        if leaving_since is not None and now - leaving_since < TERMINATION_GRACE_SECONDS:
+            return
+        leaving_since = now
+        if signal.SIGINT not in previous:
+            previous[signal.SIGINT] = signal.signal(signal.SIGINT, leave)
+        before()
+        raise SystemExit(128 + signum)
+
+    if threading.current_thread() is threading.main_thread():  # the only one that may set handlers
+        for name in ("SIGTERM", "SIGHUP", "SIGQUIT"):  # Windows has only the first
+            signum = getattr(signal, name, None)
+            if signum is not None and signal.getsignal(signum) is signal.SIG_DFL:  # `nohup` and custom handlers stay in charge
                 previous[signum] = signal.signal(signum, leave)
     try:
         yield
@@ -771,7 +786,7 @@ class ProviderAdapter:
         deadline = time.monotonic() + timeout
 
         with (
-            _exit_on_termination(),
+            exit_on_termination(),
             _removed_on_exit(*temporaries),
             _open_private(stderr_path) as err_fh,
             _open_private(stdout_path) as out_fh,

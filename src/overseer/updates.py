@@ -20,8 +20,8 @@ from importlib import metadata
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from . import __version__
-from .live import LIVE_NAME, read_json, user_state_dir
-from .state import _ps, atomic_write_json, private_dir
+from .live import LIVE_NAME, keep_json, read_json, user_state_dir
+from .state import _ps
 
 PACKAGE = pathlib.Path(__file__).resolve().parent
 DISTRIBUTION = "overseer-cli"
@@ -156,10 +156,8 @@ class Updates:
     def _keep(self, **changed: Any) -> None:
         with self._lock:
             self._kept.update(changed)
-            if self._path:
-                with contextlib.suppress(OSError):
-                    private_dir(self._path.parent)
-                    atomic_write_json(self._path, self._kept)
+            with contextlib.suppress(OSError):
+                keep_json(self._path, self._kept)
 
     # --- What there is
 

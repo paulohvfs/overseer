@@ -698,7 +698,7 @@ class TestTerminalUi(_Base):
             deadline = time.monotonic() + 3
             while not recorder.above and time.monotonic() < deadline:
                 time.sleep(0.02)
-        self.assertTrue(any("Checking git diff" in line for line in recorder.above), recorder.above)
+        self.assertTrue(any("Reading the changes" in line for line in recorder.above), recorder.above)
 
 
 if __name__ == "__main__":

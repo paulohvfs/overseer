@@ -12,8 +12,8 @@ import secrets
 import time
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from .live import MAX_PROMPT_CHARS, QueuedPrompt, project_dir, read_json
-from .state import atomic_write_json, encodable, guard_for, private_dir
+from .live import MAX_PROMPT_CHARS, QueuedPrompt, keep_json, project_dir, read_json
+from .state import encodable, guard_for
 
 MESSAGES_NAME = "messages.json"
 MAX_KEPT = 40  # with an answer, or that nobody got. Those that wait are all kept.
@@ -41,7 +41,34 @@ def _message(data: Any) -> Optional[Message]:
     }
 
 
-class Messages:
+class Told:
+    """What the user told the agents, wherever it is kept: here, or with a story as its comments. It waits, the agent that works
+    has it, the agent reads it, and there is an answer."""
+
+    @contextlib.contextmanager
+    def _change(self) -> Iterator[List[Message]]:
+        """All of them, oldest first. What is different after the block is kept."""
+        raise NotImplementedError
+        yield
+
+    def _set(self, ids: Iterable[str], **what: Any) -> None:
+        wanted = set(ids)
+        if wanted:
+            with self._change() as found:
+                for one in found:
+                    if one["id"] in wanted:
+                        one.update(what)
+
+    def hand(self, one_id: str) -> bool:
+        """It goes to the agent that works now. False when the user took it back at the last moment."""
+        with self._change() as found:
+            one = next((m for m in found if m["id"] == one_id and m["state"] in (WAITS, HANDED)), None)
+            if one is not None:
+                one["state"] = HANDED
+        return one is not None
+
+
+class Messages(Told):
     def __init__(self, repo_root: pathlib.Path) -> None:
         self._directory = project_dir(repo_root)
         self._path = self._directory / MESSAGES_NAME if self._directory else None
@@ -70,10 +97,9 @@ class Messages:
             yield found
             old = [m["id"] for m in found if m["state"] in (ANSWERED, DROPPED)][:-MAX_KEPT]
             found = [m for m in found if m["id"] not in old]
-            if self._path is not None and self._directory is not None:
+            if self._path is not None:
                 try:
-                    private_dir(self._directory)
-                    atomic_write_json(self._path, {"schema": 1, "messages": found})
+                    keep_json(self._path, {"schema": 1, "messages": found})
                     return
                 except OSError:
                     self._path = None  # they go on in memory: a message is not worth a run
@@ -122,29 +148,12 @@ class Messages:
                 taken.append(one)
         return [_prompt(m) for m in taken]
 
-    def _set(self, ids: Iterable[str], **what: Any) -> None:
-        wanted = set(ids)
-        if wanted:
-            with self._change() as found:
-                for one in found:
-                    if one["id"] in wanted:
-                        one.update(what)
-
-    def given(self, ids: Sequence[str], turn: Mapping[str, Any]) -> None:
-        """An agent begins a turn with them."""
-        if ids:
-            with self._change() as found:
-                for one in found:
-                    if one["id"] in ids:
-                        one.update(state=TAKEN, why="", turns=[*one["turns"], {**turn, "at": time.time()}][-20:])
-
-    def hand(self, message_id: str) -> bool:
-        """It goes to the agent that works now. False when the user took it back at the last moment."""
+    def given(self, message_id: str, turn: Mapping[str, Any]) -> None:
+        """An agent begins a turn with it, or reads it in the middle of one."""
         with self._change() as found:
-            one = next((m for m in found if m["id"] == message_id and m["state"] == WAITS), None)
-            if one is not None:
-                one["state"] = HANDED
-        return one is not None
+            for one in found:
+                if one["id"] == message_id:
+                    one.update(state=TAKEN, why="", turns=[*one["turns"], {**turn, "at": time.time()}][-20:])
 
     def wait_again(self, ids: Iterable[str], why: str = "") -> None:
         """Nobody could do what they ask, so the next step gets them. `why` is what the agent that had it says."""
@@ -153,13 +162,9 @@ class Messages:
     def drop(self, ids: Iterable[str], why: str) -> None:
         self._set(ids, state=DROPPED, why=why, ended=time.time())
 
-    def answered(self, ids: Sequence[str], replies: Mapping[int, str]) -> None:
-        """`replies` are by the place of the message, from 1. What has no number is for all that got none of their own."""
-        with self._change() as found:
-            for place, message_id in enumerate(ids, 1):
-                for one in found:
-                    if one["id"] == message_id:
-                        one.update(state=ANSWERED, reply=(replies.get(place) or replies.get(0) or "")[:MAX_REPLY_CHARS], ended=time.time())
+    def answered(self, message_id: str, said: str) -> None:
+        """Its turn is over, also when the agent said nothing about it."""
+        self._set([message_id], state=ANSWERED, reply=said[:MAX_REPLY_CHARS], ended=time.time())
 
     def run_begins(self, but: Iterable[str] = ()) -> None:
         """What an earlier run had taken when it died goes to this one."""

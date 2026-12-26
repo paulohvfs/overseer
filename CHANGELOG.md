@@ -21,12 +21,15 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - In the terminal too, what you type while Claude or Codex works is read during its turn. `/steer` still stops it at once.
 - A reviewer is told what you said to the author of the work while it was done, so that it does not send back what you asked for.
 - When a run is stopped, the messages that nobody got stay in the list as not answered, and "Send again" puts one back.
+- The terminal says what a command of an agent does in the same words as the panel: `Reading a.py and b.py`, `Searching for login`, `Looking at what changed`.
 
 ### Fixed
 
 - A message that waited was lost when the run ended, or began again with a new version. It stays for the next run now.
 - A message was lost when nobody could work in the step that took it, or when the agent failed in it. The next step gets it.
 - The text of a red notice was hard to read in the light colors.
+- The page stood still for up to a minute when an agent ran a command with a very long word in it, such as a line of thousands of dashes.
+- A script that an agent ran in a virtual environment, or with a flag of Python, has its name in the list of commands, and `make test` is no longer called a build.
 
 ## [0.16.0] - 2026-12-26
 

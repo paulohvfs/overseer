@@ -442,9 +442,9 @@ class TestWithoutALoop(PanelCase):
         self.open_panel(repo)
         kept = Messages(repo)
         one = kept.add("When does it ring?", to="claude")
-        kept.given([one.id], {"provider": "claude", "role": "implement", "log": "a.log"})
+        kept.given(one.id, {"provider": "claude", "role": "implement", "log": "a.log"})
         self.assertEqual(self.get("overview")["messages"][0]["state"], "waits")  # no run has it
-        kept.answered([one.id], {0: "At\nmidnight."})
+        kept.answered(one.id, "At\nmidnight.")
         project = panel.Project(repo)
         self.addCleanup(project.close)
         self.assertEqual(project.seen()["replies"], {one.id: ("Claude", "At midnight.")})

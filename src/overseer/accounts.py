@@ -17,9 +17,9 @@ import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from .config import OverseerConfig
-from .live import read_json, user_state_dir
+from .live import keep_json, read_json, user_state_dir
 from .pace import note
-from .state import atomic_write_json, finite_number, private_dir
+from .state import finite_number
 
 ACCOUNTS_NAME = "accounts.json"
 # What a CLI says may be a payment that is late by a day: then it is asked again. What the user says holds.
@@ -71,13 +71,14 @@ def _load() -> List[EndedPlan]:
     return plans
 
 
-def _save(plans: List[EndedPlan]) -> None:
+def _keep(**changed: Any) -> None:
     base = user_state_dir()
-    if base is None:
-        raise OSError("there is no home directory to keep this in")
-    private_dir(base)
-    kept = read_json(base / ACCOUNTS_NAME)
-    atomic_write_json(base / ACCOUNTS_NAME, {**(kept if isinstance(kept, dict) else {}), "ended": [{"provider": p.provider, "account": p.account, "since": p.since, "by": "user" if p.by_user else "cli"} for p in plans]})
+    kept = read_json(base / ACCOUNTS_NAME if base else None)
+    keep_json(base / ACCOUNTS_NAME if base else None, {**(kept if isinstance(kept, dict) else {}), **changed})
+
+
+def _save(plans: List[EndedPlan]) -> None:
+    _keep(ended=[{"provider": p.provider, "account": p.account, "since": p.since, "by": "user" if p.by_user else "cli"} for p in plans])
 
 
 def ended_plans(config: OverseerConfig, envs: Mapping[str, Mapping[str, str]], *, home_dir: Optional[pathlib.Path] = None, now: Optional[float] = None) -> Dict[str, EndedPlan]:
@@ -114,14 +115,12 @@ def _lost() -> Dict[str, float]:
 
 def login_answered(provider: str, account: str, ok: bool, *, now: Optional[float] = None) -> None:
     """Keeps whether the CLI took its login in the last turn, in any repository. Only the user can log in again."""
-    lost, key, base = _lost(), f"{provider} {account}", user_state_dir()
-    if base is None or ok == (key not in lost):
+    lost, key = _lost(), f"{provider} {account}"
+    if ok == (key not in lost):
         return
     after = {k: at for k, at in lost.items() if k != key} if ok else {**lost, key: time.time() if now is None else now}
-    kept = read_json(base / ACCOUNTS_NAME)
     with contextlib.suppress(OSError):  # no reason to stop the others
-        private_dir(base)
-        atomic_write_json(base / ACCOUNTS_NAME, {**(kept if isinstance(kept, dict) else {}), "logged_out": after})
+        _keep(logged_out=after)
 
 
 def lost_logins(config: OverseerConfig, envs: Mapping[str, Mapping[str, str]], *, home_dir: Optional[pathlib.Path] = None) -> Dict[str, float]:
@@ -160,12 +159,8 @@ def told_usage(account: str) -> Dict[str, Any]:
 
 def keep_told(account: str, **told: Any) -> None:
     """Adds this to what is kept for the account."""
-    path = kept_usage_path(account)
-    if path:
-        with contextlib.suppress(OSError):  # no reason to stop the agent
-            private_dir(path.parent.parent)
-            private_dir(path.parent)
-            atomic_write_json(path, {**told_usage(account), **told})
+    with contextlib.suppress(OSError):  # no reason to stop the agent
+        keep_json(kept_usage_path(account), {**told_usage(account), **told})
 
 
 def keep_usage(account: str, windows: Mapping[str, Any], *, now: Optional[float] = None) -> None:

@@ -4,7 +4,7 @@ among them."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
 from .comments import Comments
 from .events import Hooks
@@ -53,7 +53,7 @@ class Talk:
         for one in self.unanswered:
             # Without a number it may be about the message that came with a comment
             said = replies.get(self.places.index(one) + 1) or ("" if one in self._commented and len(self.ids) > 1 else replies.get(0))
-            self._of(one).answered([one], {0: said or ""})
+            self._of(one).answered(one, said or "")
         return [replies[number] for number in sorted(replies)]
 
     def drop(self, why: str) -> None:
@@ -73,7 +73,7 @@ class Talk:
         """An agent begins with what is here. It may be another one after the first, which could not go on."""
         self._turn, self._listens, self._writes = turn, listens, writes
         for one in self.unanswered:
-            self._of(one).given([one], turn)
+            self._of(one).given(one, turn)
         return Hooks(said=self._said, heard=self._heard, refused=self._refused, replied=self._replied)
 
     def ends(self) -> None:
@@ -88,27 +88,31 @@ class Talk:
         for_it = prompt.to == self._turn.get("provider") or (not prompt.to and self._writes)
         return self._listens and for_it and prompt.role in ("", self._turn.get("role")) and prompt.id not in self._not_here
 
+    def _new(self) -> Iterator[Tuple[Union[Messages, Comments], QueuedPrompt]]:
+        """What waits for the agent that works, with where it is kept."""
+        for one in self._messages.waiting():
+            if self.takes(one):
+                yield self._messages, one
+        if self._comments and self._listens:
+            for one in self._comments.waiting():
+                if one.id not in self.places and one.id not in self._not_here:
+                    yield self._comments, one
+
     def _said(self) -> List[Tuple[str, str]]:
         found: List[Tuple[str, str]] = []
-        for one in self._messages.waiting():
-            if self.takes(one) and self._messages.hand(one.id):
+        for kept, one in self._new():
+            if kept.hand(one.id):
                 self.places.append(one.id)
                 self._on_the_way[one.id] = str(one)
-                found.append((one.id, meanwhile(one, len(self.places), reads_only=not self._writes)))
-        for one in self._comments.waiting() if self._comments and self._listens else ():
-            if one.id not in self.places and one.id not in self._not_here and self._comments and self._comments.hand(one.id):
-                self.places.append(one.id)
-                self._on_the_way[one.id] = self._commented[one.id] = str(one)
-                found.append((one.id, meanwhile(one, len(self.places), reads_only=not self._writes, comment=True)))
+                if kept is self._comments:
+                    self._commented[one.id] = str(one)
+                found.append((one.id, meanwhile(one, len(self.places), reads_only=not self._writes, comment=kept is self._comments)))
         return found
 
     def _heard(self, message_id: str) -> None:
         text = self._on_the_way.pop(message_id, "")
         if text:
-            if self._comments and message_id in self._commented:
-                self._comments.given([message_id], self._turn, meanwhile=True)
-            else:
-                self._messages.given([message_id], self._turn)
+            self._of(message_id).given(message_id, {**self._turn, "meanwhile": True})
             self.added.append(text)
             self._remember(text)
             self._tell(f"{name_of(str(self._turn.get('provider')))} reads your {'comment' if message_id in self._commented else 'message'} now", "")
@@ -134,6 +138,6 @@ class Talk:
                 self.added.remove(text)
             self._leave(message_id, said)
             return
-        self._of(message_id).answered([message_id], {0: said})
+        self._of(message_id).answered(message_id, said)
         self._answered.add(message_id)
         self._tell(f"{name_of(str(self._turn.get('provider')))} answered you: {said}", "reply")

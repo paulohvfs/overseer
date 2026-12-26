@@ -57,6 +57,16 @@ def read_json(path: Optional[pathlib.Path]) -> Any:
         return None
 
 
+def keep_json(path: Optional[pathlib.Path], data: Any) -> None:
+    """Writes a file of the user where nobody else can read it. Without a home directory there is no `path`, and nothing to keep it in."""
+    if path is None:
+        raise OSError("there is no home directory to keep this in")
+    base = user_state_dir()
+    for folder in reversed([p for p in path.parents if base in (p, *p.parents)] or [path.parent]):
+        private_dir(folder)
+    atomic_write_json(path, data)
+
+
 # --- The projects that the panel lists ---------------------------------------------------------------------------
 
 
@@ -70,10 +80,8 @@ def known_projects() -> List[pathlib.Path]:
 
 def _save_projects(paths: Iterable[pathlib.Path]) -> None:
     base = user_state_dir()
-    if base is None:
-        return
-    private_dir(base)
-    atomic_write_json(base / "projects.json", [str(p) for p in paths][:MAX_PROJECTS])
+    if base:
+        keep_json(base / "projects.json", [str(p) for p in paths][:MAX_PROJECTS])
 
 
 def remember_project(repo_root: pathlib.Path) -> None:
@@ -111,15 +119,12 @@ def load_tuning(repo_root: pathlib.Path) -> Tuning:
 def save_tuning(repo_root: pathlib.Path, provider: str, role: str, choice: Dict[str, str]) -> Tuning:
     """Records the choice for one role, or for every role with "*". An empty value goes back to the default."""
     directory = project_dir(repo_root)
-    if directory is None:
-        raise OSError("there is no home directory to keep this in")
     tuning = load_tuning(repo_root)
     roles = tuning.setdefault(provider, {})
     for name in SPECIALISTS if role == "*" else (role,):
         roles[name] = {k: v for k, v in {**roles.get(name, {}), **choice}.items() if v}
     kept = {p: {r: c for r, c in given.items() if c} for p, given in tuning.items()}
-    private_dir(directory)
-    atomic_write_json(directory / "tuning.json", {p: given for p, given in kept.items() if given})
+    keep_json(directory / "tuning.json" if directory else None, {p: given for p, given in kept.items() if given})
     return load_tuning(repo_root)
 
 
@@ -131,12 +136,9 @@ def send_request(repo_root: pathlib.Path, kind: str, *, text: str = "", to: str 
     directory = project_dir(repo_root)
     if kind not in REQUESTS or directory is None:
         raise ValueError(f"unknown request: {kind}")
-    inbox = directory / "inbox"
-    private_dir(directory)
-    private_dir(inbox)
     # By name they are in the order in which they were made.
     name = f"{time.time_ns():020d}-{secrets.token_hex(4)}"
-    atomic_write_json(inbox / f"{name}.json", {"id": name, "kind": kind, "text": encodable(text)[:MAX_PROMPT_CHARS], "to": to, "role": role, "about": about, "at": time.time()})
+    keep_json(directory / "inbox" / f"{name}.json", {"id": name, "kind": kind, "text": encodable(text)[:MAX_PROMPT_CHARS], "to": to, "role": role, "about": about, "at": time.time()})
     return name
 
 

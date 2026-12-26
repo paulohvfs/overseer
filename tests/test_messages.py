@@ -45,7 +45,8 @@ class TestTheList(StateCase):
         kept = Messages(self.repo)
         waits = kept.add("waits")
         done = [kept.add(str(n)).id for n in range(messages.MAX_KEPT + 3)]
-        kept.answered(done, {0: "ok"})
+        for one in done:
+            kept.answered(one, "ok")
         self.assertEqual([m["id"] for m in kept.all()], [waits.id, *done[3:]])
 
     def test_without_a_home_they_last_as_long_as_the_program(self) -> None:

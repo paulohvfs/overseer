@@ -20,7 +20,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 
-from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_user, told_to_builder, unread
+from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_user, text_of, told_to_builder
 from .decisions import DecisionStore, _question_digest, answer_of, in_words
 from .live import project_dir, read_json
 from .media import has_media
@@ -97,7 +97,7 @@ def one_line(value: Any, limit: int) -> str:
 
 
 def _long(value: Any, limit: int = MAX_TEXT) -> str:
-    return encodable(str(value or "")).replace("\0", "").strip()[:limit]
+    return text_of(value, limit)
 
 
 def slug(title: str) -> str:

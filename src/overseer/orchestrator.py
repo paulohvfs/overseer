@@ -335,6 +335,11 @@ def _fill_placeholders(command: str, values: Dict[str, str]) -> str:
     return "".join(filled)
 
 
+class Fixed(NamedTuple):
+    outcome: TurnOutcome
+    sha: str  # of its commit, or "" when nothing is committed by itself
+
+
 class Overseer:
     """Core multi-agent orchestrator: quota routing, failover, mandatory cross-review, and live chat."""
 
@@ -3134,6 +3139,18 @@ class Overseer:
         self._emit(format_notice("\n".join([f"The checks failed: {failure}", *said]) if failure else "The checks passed", kind="error" if failure else "ok", more="" if failure or took < 1 else span(took), color=color))
         return "FAILED" if failure else "PASSED", tail[-2000:]
 
+    def _fix(self, request: str, role: str, step: int, *, by: List[str], color: bool) -> Optional[Fixed]:
+        """Has an agent fix what the checks or the review found, and commits it. None when the run cannot go on with it."""
+        outcome = self.ask(request, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
+        self._tell_answer(outcome, color=color)
+        if not outcome.ok or outcome.status != "DONE" or self._stop_is_requested():
+            self._emit(format_notice(f"The fix was not finished ({outcome.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
+            return None
+        self._emit("")
+        sha = self._commit_tree(outcome.response_text, step, color=color)
+        # Without a commit the last one is the one that was not approved: it must not pass for the fix.
+        return None if sha is None else Fixed(outcome, sha)
+
     def run_autonomous_loop(
         self,
         goal: str = "",
@@ -3530,26 +3547,17 @@ class Overseer:
                                         failures = review_round - rejections
                                         self._emit(format_notice(f"The checks failed{f' {failures} times' if failures > 1 else ''}, so the run stops here", kind="error", color=color))
                                         break
-                                    fix_out = self.ask(
+                                    fixed = self._fix(
                                         f"Verification command `{self.config.verify_command}` failed:\n```\n{ver_tail}\n```\nFix the root cause, leave edits in the working tree (do NOT run git commit/push), and return with `Suggested commit: <message>`.",
-                                        role="implement_strong",
-                                        record_user_turn=False,
-                                        prefer_providers=writers(),
-                                        gate_turn="fix",
+                                        "implement_strong", step, by=writers(), color=color,
                                     )
-                                    self._tell_answer(fix_out, color=color)
-                                    if not fix_out.ok or fix_out.status != "DONE" or self._stop_is_requested():
-                                        self._emit(format_notice(f"The fix was not finished ({fix_out.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
+                                    if fixed is None:
                                         break
                                     # `outcome` stays the step's own turn: its control signal says whether the
                                     # loop goes on, and a fix turn is not asked for one.
-                                    impl_provider = fix_out.provider or impl_provider
-                                    said_meanwhile += fix_out.steers
-                                    self._emit("")
-                                    new_sha = self._commit_tree(fix_out.response_text, step, color=color)
-                                    if new_sha is None:
-                                        break  # the last commit is the one that was not approved: it must not pass for the fix
-                                    committed_sha = new_sha or committed_sha
+                                    impl_provider = fixed.outcome.provider or impl_provider
+                                    said_meanwhile += fixed.outcome.steers
+                                    committed_sha = fixed.sha or committed_sha
                                     continue
 
                                 cross_review = review_wanted()  # the checks may have taken long
@@ -3617,26 +3625,17 @@ class Overseer:
                                 fix_role = "implement_strong" if review_round >= 2 else "implement"
                                 self._emit(format_notice(f"Sent back by {name_of(rev_out.provider)}", kind="warn", about="back", color=color))
                                 each = self._story.to_resolve() if self._story else ""
-                                fix_out = self.ask(
+                                fixed = self._fix(
                                     f"The cross-review did not approve your commit. Its findings:\n\n{rev_out.response_text.strip()}\n\n"
                                     "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`."
                                     + (f"\n\nThe same findings by number:\n\n{each}" if each else ""),
-                                    role=fix_role,
-                                    record_user_turn=False,
-                                    prefer_providers=writers(),
-                                    gate_turn="fix",
+                                    fix_role, step, by=writers(), color=color,
                                 )
-                                self._tell_answer(fix_out, color=color)
-                                if not fix_out.ok or fix_out.status != "DONE" or self._stop_is_requested():
-                                    self._emit(format_notice(f"The fix was not finished ({fix_out.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
+                                if fixed is None:
                                     break
-                                impl_provider = fix_out.provider or impl_provider
-                                said_meanwhile += fix_out.steers
-                                self._emit("")
-                                new_sha = self._commit_tree(fix_out.response_text, step, color=color)
-                                if new_sha is None:
-                                    break  # the last commit is the one that was not approved: it must not pass for the fix
-                                committed_sha = new_sha or committed_sha
+                                impl_provider = fixed.outcome.provider or impl_provider
+                                said_meanwhile += fixed.outcome.steers
+                                committed_sha = fixed.sha or committed_sha
 
                     if gate_ran and gate_ok and self._git_is_silent(color=color):
                         gate_ok = False

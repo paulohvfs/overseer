@@ -55,7 +55,7 @@ class TestTheBook(BookCase):
         with self.assertRaisesRegex(StoryRefused, "an agent has this comment already"):
             self.book.change_comment(self.first, number, "Later")
         self.book.change_comment(self.first, number, "It died before it read this", running=False)
-        comments.given([number], {"provider": "claude"})
+        comments.given(number, {"provider": "claude"})
         with self.assertRaisesRegex(StoryRefused, "has read this comment already"):
             self.book.change_comment(self.first, number, "", running=False)
         self.assertEqual(comments.waiting(), [])
@@ -116,8 +116,8 @@ class TestTheReview(BookCase):
         self.book.comment(self.second, "Is it cold there?")
         first, second = self.said(self.second)[1:]
         comments = Comments(self.book, self.second)
-        comments.given([first["id"]], {"provider": "codex"})
-        comments.answered([first["id"]], {1: "The fog ends before it."})
+        comments.given(first["id"], {"provider": "codex"})
+        comments.answered(first["id"], "The fog ends before it.")
         comments.reviewed("antigravity", REJECTED, approved=False)
         comments.resolved("codex", "OVERSEER_FIXED: 1 | They fade.")
         book, story = self.book.read(), self.story(self.second)

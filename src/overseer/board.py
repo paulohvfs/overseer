@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, WindowQuota, window_tag
 from .ui import (
-    APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, pad, plain_line, provider_badge, provider_color, style, visible_len,
+    APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, in_gray, pad, plain_line, provider_badge, provider_color, style, visible_len,
 )
 from .words import clock, listed, name_of, plural, span, when
 
@@ -105,9 +105,7 @@ def _usual(q: ProviderQuota) -> str:
 
 def _more(q: ProviderQuota, at: Standing, now: float, *, wide: bool, detail: bool, shell: bool, color: bool) -> List[str]:
     """What the bars do not tell."""
-    def soft(text: str) -> str:
-        return style(text, FG_GRAY, enabled=color)
-
+    soft = in_gray(color)
     said = []
     back = q.back_at(now)
     if not q.eligible and q.status not in ("limit_reached", "cooldown"):

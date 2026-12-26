@@ -27,8 +27,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from .live import read_json, user_state_dir
-from .state import atomic_write_json, finite_number, private_dir
+from .live import keep_json, read_json, user_state_dir
+from .state import finite_number, private_dir
 
 ALERTS_NAME = "alerts.json"
 KEY_NAME = "alerts-key.pem"
@@ -72,7 +72,8 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _digest(secret: str) -> str:
+def digest_of(secret: str) -> str:
+    """What is kept of a key or a secret: whoever reads the file cannot use it."""
     return hashlib.sha256(secret.encode("utf-8", "replace")).hexdigest()
 
 
@@ -197,10 +198,7 @@ class Alerts:
         return [d for d in (found if isinstance(found, list) else ()) if isinstance(d, dict) and isinstance(d.get("endpoint"), str) and isinstance(d.get("secret"), str)]
 
     def _save(self, devices: List[Dict[str, Any]]) -> None:
-        if self._path is None:
-            raise CannotAlert("there is no home directory to keep this in")
-        private_dir(self._path.parent)
-        atomic_write_json(self._path, {"devices": devices[:MAX_DEVICES]})
+        keep_json(self._path, {"devices": devices[:MAX_DEVICES]})
 
     def add(self, endpoint: str, secret: str) -> None:
         """`secret` is known to the browser and to this panel. Only its digest is kept."""
@@ -209,7 +207,7 @@ class Alerts:
         if len(secret) < 16:
             raise CannotAlert("the browser gave no secret for its alerts")
         with self._lock:
-            self._save([{"endpoint": endpoint, "secret": _digest(secret), "since": time.time()}, *(d for d in self._devices() if d["endpoint"] != endpoint)])
+            self._save([{"endpoint": endpoint, "secret": digest_of(secret), "since": time.time()}, *(d for d in self._devices() if d["endpoint"] != endpoint)])
 
     def remove(self, endpoint: str) -> None:
         with self._lock:
@@ -219,14 +217,14 @@ class Alerts:
                 self._save(after)
 
     def knows(self, secret: str) -> bool:
-        given = _digest(secret)
+        given = digest_of(secret)
         return any([hmac.compare_digest(given, d["secret"].encode("ascii", "replace").decode()) for d in self._devices()])
 
     def ask(self, secret: str) -> Optional[Dict[str, Any]]:
         """What a device that was woken gets to show, or None when it is not one of ours. That it asked says that it woke up."""
         if not self.knows(secret):
             return None
-        now, device = time.time(), _digest(secret)
+        now, device = time.time(), digest_of(secret)
         if self._asked.get(device, 0.0) < self._said.get("at", 0.0):
             self._took[device] = now - self._said["at"]
         self._asked[device] = now

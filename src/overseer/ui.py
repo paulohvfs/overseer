@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
+from .commands import label_of, unwrap_command
 from .events import LIVE_LINE
 from .providers import SAID_MARK, STORY_LINE_RE, TOOL_MARK, next_fence, parse_control_signal, parse_review_verdict
 from .words import name_of, span
@@ -174,6 +175,11 @@ def style(text: str, *codes: str, enabled: bool = True) -> str:
     if not enabled or not codes:
         return text
     return f"{''.join(codes)}{text}{RESET}"
+
+
+def in_gray(color: bool) -> Callable[[str], str]:
+    """For what is told next to something else, and matters less."""
+    return lambda text: style(text, FG_GRAY, enabled=color)
 
 
 def clear_screen(stream: Optional[TextIO] = None) -> None:
@@ -1105,67 +1111,6 @@ class ThinkingSpinner:
                 self._live._spinner_stopped()
 
 
-def _shorten_exec_command(raw_cmd: str) -> str:
-    cmd = raw_cmd.strip()
-    m = re.match(r'^/(?:bin|usr/bin)/(?:zsh|bash|sh)\s+-[a-z]*c\s+["\'](.*?)["\']\s+in\s+\S+$', cmd)
-    if m:
-        cmd = m.group(1)
-    else:
-        cmd = re.sub(r'^/(?:bin|usr/bin)/(?:zsh|bash|sh)\s+-[a-z]*c\s+["\']?', "", cmd)
-        cmd = re.sub(r"\s+in\s+/\S+$", "", cmd)
-    return " ".join(cmd.split())
-
-
-def summarize_exec_command(raw_cmd: str, *, known_only: bool = False) -> str:
-    """Converts raw shell invocations into short, human-readable activity labels. `known_only` returns "" for the others."""
-    # The start of a command is enough for a label. Without the limit, the searches below take time that
-    # grows with the square of the length, holding the GIL against the spinner and the live input.
-    cmd = _shorten_exec_command(raw_cmd[:2000])
-    if not cmd:
-        return ""
-    lower = cmd.lower()
-
-    if re.search(r"\b(pytest|unittest|npm\s+test|pnpm\s+test|cargo\s+test|go\s+test|jest|vitest)\b", lower):
-        return "Running test suite"
-    if re.search(r"\b(npm\s+run\s+build|pnpm\s+build|cargo\s+build|go\s+build|make)\b", lower):
-        return "Building project"
-
-    m_write = re.search(r"(?:cat\s*>\s*|tee\s+)([^\s;<>'\"&|]+)", cmd)
-    if m_write:
-        return f"Writing {pathlib.Path(m_write.group(1)).name}"
-
-    if "python" in lower:
-        m_py = re.search(r"([A-Za-z0-9_./-]+\.py)\b", cmd)
-        if m_py:
-            return f"Running {pathlib.Path(m_py.group(1)).name}"
-        return "Running Python script"
-
-    if re.search(r"\bgit\s+diff\b", lower):
-        return "Checking git diff"
-    if re.search(r"\bgit\s+log\b", lower):
-        return "Checking git history"
-    if re.search(r"\bgit\s+status\b", lower):
-        return "Checking git status"
-
-    if re.search(r"\b(rg|grep)\b", lower):
-        m_pat = re.search(r"\b(?:rg|grep)\b[^'\"]*['\"]([^'\"]{2,28})['\"]", cmd)
-        return f"Searching '{m_pat.group(1)}'" if m_pat else "Searching codebase"
-
-    if re.search(r"\b(cat|sed|head|tail|ls|wc)\b", lower):
-        paths = re.findall(r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.*-]+)+)", cmd)
-        names: List[str] = []
-        for p in paths:
-            base = pathlib.Path(p.rstrip(";,:'\"")).name
-            if base and base not in names and base not in ("bin", "zsh", "bash"):
-                names.append(base)
-        if names:
-            shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
-            return f"Inspecting {shown}"
-        return "Inspecting files"
-
-    return "" if known_only else f"Running {cmd}"
-
-
 def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> List[tuple[str, str]]:
     events: List[tuple[str, str]] = []
     carry = str(state.get("carry", ""))
@@ -1199,9 +1144,7 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
                 continue
             if expect == "codex_exec":
                 expect = ""
-                summary = summarize_exec_command(line)
-                if summary:
-                    events.append(("tool", summary))
+                events.append(("tool", label_of(unwrap_command(line))))
                 continue
             if expect == "codex_file":
                 m_f = re.match(r"^[MAD]\s+(.+)$", line)
@@ -1226,7 +1169,7 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
                 events.append(("status", "Thinking"))
         elif line.startswith(TOOL_MARK):
             label = line.removeprefix(TOOL_MARK)
-            events.append(("tool", summarize_exec_command(label[2:]) if label.startswith("$ ") else label))
+            events.append(("tool", label_of(label[2:]) if label.startswith("$ ") else label))
         elif line.startswith(SAID_MARK):
             events.append(("thought", line.removeprefix(SAID_MARK)))
 
@@ -1278,9 +1221,8 @@ def parse_antigravity_transcript_chunk(chunk: str, state: Dict[str, object]) -> 
             name = str(tc.get("name") or "").strip()
             args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
             if name == "run_command":
-                summary = _unquote_arg(args.get("toolSummary"))
-                if not summary:
-                    summary = summarize_exec_command(_unquote_arg(args.get("CommandLine")))
+                command = _unquote_arg(args.get("CommandLine"))
+                summary = _unquote_arg(args.get("toolSummary")) or (label_of(command) if command else "")
                 if summary:
                     events.append(("tool", summary))
             elif name == "read_file":

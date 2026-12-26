@@ -16,7 +16,6 @@ from overseer.ui import (
     format_spinner_line,
     parse_live_activity,
     render_markdown_ansi,
-    summarize_exec_command,
     visible_len,
 )
 
@@ -29,8 +28,6 @@ class TestUiAndConfig(unittest.TestCase):
             self.assertIn("2 min 0 s", line)
 
     def test_activity_summarizer_and_thought_wrapping(self) -> None:
-        self.assertEqual(summarize_exec_command('/bin/zsh -lc "pytest -q" in /tmp/repo'), "Running test suite")
-        self.assertEqual(summarize_exec_command('/bin/zsh -lc "cat > app.py <<\'PY\'"'), "Writing app.py")
         state = {}
         events = parse_live_activity(
             "codex",
@@ -38,7 +35,7 @@ class TestUiAndConfig(unittest.TestCase):
             state,
         )
         self.assertEqual(events[0][0], "thought")
-        self.assertEqual(events[1], ("tool", "Checking git diff"))
+        self.assertEqual(events[1], ("tool", "Reading the changes"))
         wrapped = format_activity_line("thought", events[0][1], max_cols=40, color=False)
         self.assertGreater(len(wrapped.splitlines()), 1)
         for line in wrapped.splitlines():

@@ -17,7 +17,7 @@ from typing import List, Tuple
 from unittest import mock
 
 import overseer
-from overseer import cli
+from overseer import cli, providers
 from overseer.state import OverseerStore
 
 from tests.helpers import Sandbox, alive, is_running, wait_for
@@ -185,8 +185,9 @@ class TestTerminationHandlers(unittest.TestCase):
 
     def test_terminal_is_restored_and_the_previous_handlers_come_back(self) -> None:
         before = self._handlers()
-        with mock.patch.object(cli, "restore_terminal") as restore, self.assertRaises(SystemExit) as ctx:
-            with cli._exit_on_termination():
+        restore = mock.Mock()
+        with self.assertRaises(SystemExit) as ctx:
+            with providers.exit_on_termination(restore):
                 os.kill(os.getpid(), signal.SIGTERM)
                 time.sleep(1)
         self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
@@ -195,7 +196,7 @@ class TestTerminationHandlers(unittest.TestCase):
 
     def test_signals_ignored_by_whoever_started_overseer_stay_ignored(self) -> None:
         signal.signal(signal.SIGHUP, signal.SIG_IGN)  # nohup
-        with cli._exit_on_termination():
+        with providers.exit_on_termination():
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
             self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
@@ -205,11 +206,11 @@ class TestTerminationHandlers(unittest.TestCase):
             os.kill(os.getpid(), signal.SIGTERM)
             time.sleep(0.05)
 
-        with cli._exit_on_termination():
+        with providers.exit_on_termination():
             with self.assertRaises(SystemExit):
                 send()
             send()  # ignored: the cleanup may be running
-            with mock.patch.object(cli, "TERMINATION_GRACE_SECONDS", 0.0), self.assertRaises(SystemExit):
+            with mock.patch.object(providers, "TERMINATION_GRACE_SECONDS", 0.0), self.assertRaises(SystemExit):
                 send()
 
     def test_waiting_at_the_prompt(self) -> None:

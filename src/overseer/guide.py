@@ -13,8 +13,8 @@ import re
 from typing import List, Optional
 
 from .config import OverseerConfig
-from .live import project_dir, read_json
-from .state import atomic_write_json, encodable, private_dir
+from .live import keep_json, project_dir, read_json
+from .state import encodable
 
 DEFAULT_GOAL = "Continue the project following the current plan."
 NEW_GUIDE = "PLAN.md"
@@ -110,11 +110,9 @@ def load_goal(repo_root: pathlib.Path) -> str:
 def save_goal(repo_root: pathlib.Path, goal: str) -> None:
     """Keeps it for the next runs that are started without one. An empty goal forgets the one that was kept."""
     directory = project_dir(repo_root)
-    if directory is None:
-        raise OSError("there is no home directory to keep this in")
-    if goal.strip() or (directory / "goal.json").is_file():
-        private_dir(directory)
-        atomic_write_json(directory / "goal.json", {"goal": encodable(goal.strip())})
+    path = directory / "goal.json" if directory else None
+    if goal.strip() or path is None or path.is_file():
+        keep_json(path, {"goal": encodable(goal.strip())})
 
 
 def writing_request(about: str) -> str:

@@ -17,7 +17,9 @@ from typing import List, Optional
 from .config import ConfigError, load_config
 from .live import QueuedPrompt
 from .orchestrator import Overseer
+from .providers import exit_on_termination
 from .state import LockHeldError, StateDirError
+from .ui import restore_terminal
 
 
 def start(repo_root: pathlib.Path, provider: str, role: str, prompt: str, *, message: str = "") -> None:
@@ -67,7 +69,5 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    from .cli import _exit_on_termination
-
-    with _exit_on_termination():
+    with exit_on_termination(restore_terminal):
         raise SystemExit(main())

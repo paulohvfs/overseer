@@ -5,12 +5,14 @@ They are kept with the story. A comment of the user is part of it, so it is not 
 
 from __future__ import annotations
 
+import contextlib
 import re
 import secrets
 import time
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from .live import QueuedPrompt
+from .messages import HANDED, WAITS, Told
 from .state import encodable
 from .words import name_of
 
@@ -19,7 +21,7 @@ if TYPE_CHECKING:
 
 USER = "user"
 COMMENT, NOTE, REVIEW = "comment", "note", "review"
-WAITS, HANDED, READ = "waits", "handed", "read"  # of the user's. HANDED: the agent that works has it, and reads it when its present step ends.
+READ = "read"  # of the user's, after WAITS and HANDED. Those of an agent are nothing else.
 FIXED, LEFT = "fixed", "left"  # what the author did about a finding
 MAX_COMMENTS = 100
 MAX_COMMENT = 4000  # of the user
@@ -32,8 +34,8 @@ _NUMBER_RE = re.compile(r"#?(\d{1,6})(?:[ \t]*\|[ \t]*|[:.,]?[ \t]+)(?=\S)")
 Comment = Dict[str, Any]
 
 
-def _text(value: Any) -> str:
-    return encodable(str(value or "")).replace("\0", "").strip()[:MAX_SAID]
+def text_of(value: Any, limit: int = MAX_SAID) -> str:
+    return encodable(str(value or "")).replace("\0", "").strip()[:limit]
 
 
 def _comment(raw: Any) -> Optional[Comment]:
@@ -42,12 +44,12 @@ def _comment(raw: Any) -> Optional[Comment]:
     found = [one for one in raw["found"] if isinstance(one, dict) and one.get("text")] if isinstance(raw.get("found"), list) else []
     return {
         "id": raw["id"], "by": raw["by"], "kind": raw["kind"] if raw.get("kind") in (NOTE, REVIEW) else COMMENT, "state": raw["state"] if raw.get("state") in (WAITS, HANDED) else READ,
-        **{name: _text(raw.get(name)) for name in ("text", "reader", "reply", "why")},
+        **{name: text_of(raw.get(name)) for name in ("text", "reader", "reply", "why")},
         **{name: float(raw[name]) if isinstance(raw.get(name), (int, float)) else 0.0 for name in ("at", "replied")},
         "from": raw["from"] if type(raw.get("from")) is int else 0,  # of a note: the story that its agent was building
         "meanwhile": raw.get("meanwhile") is True,  # it was read in the middle of a turn, and not before it
         "over": raw.get("over") is True,  # of a review: a later one approved the story
-        "found": [{"text": _text(one["text"]), "did": one["did"] if one.get("did") in (FIXED, LEFT) else "", "said": _text(one.get("said")), "by": str(one.get("by") or "")} for one in found[:MAX_FINDINGS]],
+        "found": [{"text": text_of(one["text"]), "did": one["did"] if one.get("did") in (FIXED, LEFT) else "", "said": text_of(one.get("said")), "by": str(one.get("by") or "")} for one in found[:MAX_FINDINGS]],
     }
 
 
@@ -76,12 +78,17 @@ def last_review(story: Mapping[str, Any]) -> Optional[Comment]:
     return found if found and not found["over"] else None
 
 
-class Comments:
-    """Those of one story, for the agents that work on it. The first five are what `Talk` needs of its messages too."""
+class Comments(Told):
+    """Those of one story, for the agents that work on it."""
 
     def __init__(self, book: "StoryBook", number: int) -> None:
         self._book, self._number = book, number
         self._seen: Tuple[Any, List[QueuedPrompt]] = (None, [])
+
+    @contextlib.contextmanager
+    def _change(self) -> Iterator[List[Comment]]:
+        with self._book.on(self._number) as story:
+            yield story["comments"]
 
     def waiting(self) -> List[QueuedPrompt]:
         stamp = self._book.stamp()
@@ -90,31 +97,15 @@ class Comments:
             self._seen = stamp, [QueuedPrompt.of(one["text"], id=one["id"]) for one in unread(story)] if story else []
         return self._seen[1]
 
-    def _set(self, ids: Iterable[str], **what: Any) -> None:
-        with self._book.on(self._number) as story:
-            for one in story["comments"]:
-                if one["id"] in set(ids):
-                    one.update(what)
-
-    def given(self, ids: Sequence[str], turn: Mapping[str, Any], *, meanwhile: bool = False) -> None:
-        self._set(ids, state=READ, reader=str(turn.get("provider") or ""), meanwhile=meanwhile, why="")
-
-    def hand(self, comment_id: str) -> bool:
-        """It goes to the agent that works now. False when the user took it back at the last moment."""
-        with self._book.on(self._number) as story:
-            one = next((c for c in unread(story) if c["id"] == comment_id), None)
-            if one is not None:
-                one["state"] = HANDED
-        return one is not None
+    def given(self, comment_id: str, turn: Mapping[str, Any]) -> None:
+        self._set([comment_id], state=READ, reader=str(turn.get("provider") or ""), meanwhile=turn.get("meanwhile") is True, why="")
 
     def wait_again(self, ids: Iterable[str], why: str = "") -> None:
-        self._set(ids, state=WAITS, reader="", why=_text(why), reply="", replied=0.0)
+        self._set(ids, state=WAITS, reader="", why=text_of(why), reply="", replied=0.0)
 
-    def answered(self, ids: Sequence[str], replies: Mapping[int, str]) -> None:
-        for place, comment_id in enumerate(ids, 1):
-            said = _text(replies.get(place) or replies.get(0))
-            if said:
-                self._set([comment_id], reply=said, replied=time.time())
+    def answered(self, comment_id: str, said: str) -> None:
+        if text_of(said):
+            self._set([comment_id], reply=text_of(said), replied=time.time())
 
     def reviewed(self, provider: str, answer: str, *, approved: bool, otherwise: str = "") -> None:
         """A review is over. One that sends the story back becomes a comment, with `otherwise` when it has no line for each finding."""

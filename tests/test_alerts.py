@@ -267,7 +267,7 @@ class TestNews(unittest.TestCase):
         self.assertEqual(self.look(decisions={"a": "Which?"}), [("Bay: your call", "Which?", "p")])
 
     def test_a_phone_that_wakes_late_hears_how_it_is_by_then(self) -> None:
-        self.alerts._devices = lambda: [{"endpoint": HERE, "secret": alerts._digest(SECRET)}]  # type: ignore[method-assign]
+        self.alerts._devices = lambda: [{"endpoint": HERE, "secret": alerts.digest_of(SECRET)}]  # type: ignore[method-assign]
         self.awake = False
         self.look()
         self.look(decisions={"a": "Which?", "b": "How?"})
