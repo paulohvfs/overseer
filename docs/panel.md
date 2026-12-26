@@ -45,12 +45,14 @@ When you come back after 20 minutes or more, a card tells what was done since yo
 
 ## Decide
 
-A decision that is about an image, a video or a sound shows it, with its versions side by side. Enlarge one and go from version to version in the same place, watch a clip, listen to each sound, choose a version of each piece, and answer. Until an agent has read an answer you can take it back.
+A decision that is about an image, a video or a sound shows it, with its versions side by side. Enlarge one and go from version to version in the same place, listen to each sound, choose a version of each piece, and answer. Until an agent has read an answer you can take it back.
+
+A clip has a picture from inside it, its length, and a mark when it was made without sound. It begins to play before all of it is loaded. Next to it are the clips of the other answers, and the button that chooses this one.
 
 <details>
 <summary>How an agent writes a decision with pictures, clips or sounds</summary>
 
-An agent leaves a decision for you in `.overseer/decisions.json`. To show what it is about, it adds `media`: the path of a file in the repository, a list of versions, or several pieces with their versions. An option may have `media` of its own. Images, `.mp4`, `.webm` and `.mov` clips, and `.mp3`, `.ogg` and `.wav` sounds are shown, up to 40 MB each.
+An agent leaves a decision for you in `.overseer/decisions.json`. To show what it is about, it adds `media`: the path of a file in the repository, a list of versions, or several pieces with their versions. An option may have `media` of its own. Images, `.mp4`, `.webm` and `.mov` clips, and `.mp3`, `.ogg` and `.wav` sounds are shown. Images and sounds may have up to 40 MB each.
 
 ```json
 [{

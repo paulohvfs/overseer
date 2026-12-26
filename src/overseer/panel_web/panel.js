@@ -930,7 +930,7 @@ function readStory(o, s) {
   const mayChange = ['proposed', 'waiting', 'todo', 'idea'].includes(status);
   openSheet(inline(s.title), h('div', { class: 'read' },
     h('p', { class: 'soft small' }, [says, by].filter(Boolean).join(' · ')),
-    asks ? h('div', { class: 'note' }, h('p', {}, d ? d.title : asks), proposed ? (s.options.length ? h('ul', {}, s.options.map((option) => h('li', option.id === s.recommended ? { class: 'best', title: 'Recommended' } : {}, option.text))) : '') : h('button', { class: 'btn main of-overseer', onclick: answer }, d || s.options.length ? 'Choose' : 'Answer')) : '',
+    asks ? h('div', { class: 'note' }, h('p', {}, d ? d.title : asks), proposed ? (s.options.length ? h('ul', {}, s.options.map((option) => h('li', option.id === s.recommended ? { class: 'best', title: 'Recommended' } : {}, option.text))) : '') : d || s.options.length ? h('button', { class: 'btn main of-overseer', onclick: answer }, 'Choose') : replyForm(o, s)) : '',
     s.about ? h('div', { class: 'prose' }, prose(s.about)) : h('p', { class: 'soft' }, 'It has no description.'),
     h('h3', {}, 'Done when'), doneWhen(s).length ? h('ul', { class: 'checks' }, doneWhen(s).map((line) => h('li', { class: status === 'done' ? 'yes' : '' }, status === 'done' ? icon('i-ok') : h('i'), h('span', {}, inline(line))))) : h('p', { class: 'soft' }, 'The agent that builds it decides that first.'),
     s.said ? [h('h3', {}, 'What you said'), h('div', { class: 'prose' }, prose(s.said))] : '',
@@ -972,13 +972,16 @@ const reply = (o, id, text, option = '', d = {}) => change(o, 'reply', { id, tex
 // What a story waits for is a question of the plan, or something that did not work
 function replyTo(o, s) {
   if (s.options.length) { openSheet(s.title, h('div', { class: 'whole' }, question(o, { ...s, id: `story-${s.id}`, story: s.id, context: s.why, why: '', question: s.why }, true))); return; }
+  openSheet(s.title, [h('p', {}, s.why), replyForm(o, s)]);
+  sheet.querySelector('textarea').focus();
+}
+function replyForm(o, s) {
   const key = `${o.id}/reply-${s.id}`;
   const text = h('textarea', { placeholder: 'Your answer', 'aria-label': 'Your answer', maxLength: 4000, oninput: () => { drafts.set(key, text.value); send.disabled = !text.value.trim(); } });
   text.value = drafts.get(key) || '';
   const go = async (said) => { if (await reply(o, s.id, said)) { drafts.delete(key); sheet.close(); } };
   const send = h('button', { class: 'btn main of-overseer', disabled: !text.value.trim() }, icon('i-send'), 'Send');
-  openSheet(s.title, h('form', { class: 'stack say plain write', onsubmit: (event) => { event.preventDefault(); go(text.value); } }, h('p', {}, s.why), text, h('div', { class: 'acts' }, s.began ? h('button', { class: 'btn', type: 'button', onclick: () => go('') }, icon('i-again'), 'Try again as it is') : '', send)));
-  text.focus();
+  return h('form', { class: 'stack say plain write', onsubmit: (event) => { event.preventDefault(); go(text.value); } }, text, h('div', { class: 'acts' }, s.began ? h('button', { class: 'btn', type: 'button', onclick: () => go('') }, icon('i-again'), 'Try again as it is') : '', send));
 }
 // One of a few. The arrows go from one to the next, as in any group of radio buttons.
 function choice(label, cls, options, value, pick) {
@@ -1342,7 +1345,7 @@ function asset(o, a) {
 }
 async function showAsset(o, a) {
   const facts = h('p', { class: 'soft small' }, `${a.folder} · ${size(a.bytes)} · ${clock(a.at)}`);
-  if (a.type.startsWith('video/')) { watch(o, a, a.name); return; }
+  if (a.type.startsWith('video/')) { const clip = { ref: a.path, name: a.name }; watch(o, [clip], clip); return; }
   if (!a.type.startsWith('image/')) { const url = await picture(o, a); openSheet(a.name, h('div', { class: 'stack' }, facts, h('audio', { controls: true, src: url }))); return; }
   openSheet(a.name, h('div', { class: 'stack' }, facts, h('div', { class: 'compare' }, a.before ? h('figure', {}, h('figcaption', {}, 'Before'), filled(o, a, true)) : '', h('figure', {}, a.before ? h('figcaption', {}, 'After') : '', filled(o, a, false)))));
 }
@@ -1407,7 +1410,12 @@ function question(o, d, whole) {
         pictures.replaceChildren(some.length ? h('div', { class: 'strip', 'data-scroll': key }, some.map((p) => h('button', { class: 'asset', onclick: look }, still(o, p.versions.findLast((v) => v.image).image, p.name), h('b', {}, p.name)))) : group(o, { ...g, pieces: g.pieces.slice(0, 1) }, gone, chosen, pick),
           h('button', { class: 'btn', 'data-k': `${key}-look`, onclick: look }, icon(some.length ? 'i-search' : clips ? 'i-play' : 'i-sound'), some.length ? `Look at all ${count}, side by side` : `${clips ? 'Watch' : 'Hear'} all ${count}`));
       }
-      picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) { choices.classList.add('pictured'); button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone)); } });
+      // From the clip of one answer you go to that of another, and choose there
+      const clips = d.options.flatMap((option) => (got.options[option.id] || []).filter((v) => v.video && !gone.has(v.video)).map((v) => {
+        const short = /^[\p{L}\d]{1,2}$/u.test(option.id) || !option.text ? option.id : '';
+        return { shown: v, ref: v.video, name: [short && option.text ? `${short}. ${option.text}` : option.text || short, v.label].filter(Boolean).join(' · '), mark: short || option.text, take: () => ({ text: short ? `Choose ${short}` : 'Choose this', press: () => { zoom.close(); send(option.id); } }) };
+      }));
+      picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) { choices.classList.add('pictured'); button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone, null, null, clips)); } });
     }).catch((error) => pictures.replaceChildren(h('p', { class: 'bad small' }, error.message === 'gone' ? 'The panel is closed.' : error.message)));
   }
   return [d.context ? h('p', { class: 'small' }, d.context) : '', pictures, h('div', { class: whole ? 'verdict' : '' }, d.why ? h('p', { class: 'small' }, `Why the recommendation: ${d.why}`) : '', h('div', { class: 'say plain' }, note), choices, own)].filter(Boolean);
@@ -1427,16 +1435,20 @@ function group(o, g, gone, chosen, pick) {
     g.pieces.map((p) => h('div', { class: 'piece' }, p.name ? h('h4', {}, p.name) : '', p.text ? h('p', { class: 'small soft' }, p.text) : '', versions(o, p, gone, chosen, pick))));
 }
 // The versions of one thing next to each other, to compare them and, when it is a choice, to pick one
-function versions(o, piece, gone, chosen, pick) {
+function versions(o, piece, gone, chosen, pick, clips) {
   const row = h('div', { class: 'versions' });
   const marks = [];
+  clips ||= piece.versions.filter((v) => v.video && !gone.has(v.video)).map((v) => ({
+    shown: v, ref: v.video, name: [piece.name, v.label].filter(Boolean).join(' · '), mark: v.label || v.id,
+    take: piece.choose && pick && (() => { const on = chosen.get(piece.id)?.[1] === v.id; return { text: on ? 'Chosen' : 'Choose', on, press: () => { pick(piece, v.id, v.label); mark(); } }; }),
+  }));
   const mark = () => marks.forEach(([button, id]) => { const on = chosen.get(piece.id)?.[1] === id; button.setAttribute('aria-pressed', String(on)); button.lastChild.textContent = on ? 'Chosen' : id === piece.suggested ? 'Choose (suggested)' : 'Choose'; });
   for (const v of piece.versions) {
     const name = [piece.name, v.label].filter(Boolean).join(', ');
     const choose = piece.choose && pick ? h('button', { class: 'btn', 'aria-label': `Choose ${name}`, onclick: () => { pick(piece, v.id, v.label); mark(); } }, h('span', {}, '')) : '';
     if (choose) marks.push([choose, v.id]);
     row.append(h('figure', { class: v.image || v.video ? '' : 'heard' }, v.label ? h('figcaption', { class: 'small soft' }, v.label) : '', v.image ? (gone.has(v.image) ? h('p', { class: 'empty small' }, 'The file is gone') : h('button', { class: 'zoomer', 'aria-label': `Enlarge: ${name}`, onclick: () => enlarge(o, piece, v) }, still(o, v.image, name))) : '',
-      v.video ? (gone.has(v.video) ? h('p', { class: 'empty small' }, 'The file is gone') : h('button', { class: 'zoomer', 'aria-label': `Watch: ${name}`, onclick: () => watch(o, { path: v.video, at: 0, bytes: 0 }, name) }, h('div', { class: 'pic clip' }, icon('i-play')))) : '',
+      v.video ? (gone.has(v.video) ? h('p', { class: 'empty small' }, 'The file is gone') : clipTile(o, clips, clips.find((c) => c.shown === v))) : '',
       v.sounds.map(([label, ref]) => (gone.has(ref) ? h('p', { class: 'empty small' }, 'The file is gone') : player(o, ref, label || (v.sounds.length > 1 || v.image || v.video ? 'Play' : v.label || 'Play'), name))), choose));
   }
   if (chosen) mark();
@@ -1451,7 +1463,7 @@ function still(o, ref, alt) {
   return pic;
 }
 const zoom = document.getElementById('zoom');
-zoom.addEventListener('click', (event) => { if (!event.target.closest('.row')) zoom.close(); });
+zoom.addEventListener('click', (event) => { if (!event.target.closest('.row, video')) zoom.close(); });
 // The versions take the same place, so that going from one to the other shows what changed
 function enlarge(o, piece, version) {
   const list = piece.versions.filter((v) => v.image);
@@ -1464,14 +1476,53 @@ function enlarge(o, piece, version) {
   zoom.showModal();
 }
 zoom.addEventListener('close', () => zoom.replaceChildren()); // a clip stops
-async function watch(o, a, name) {
+// A clip has an address of its own, from which it plays at once. One that is only in git is fetched whole.
+const clipsOf = new Map();
+function clipOf(o, ref) {
+  if (!clipsOf.has(ref)) {
+    clipsOf.set(ref, call(query('/api/clip', { project: o.id, path: ref })).catch(() => ({ url: '', seconds: null, sound: null })));
+    setTimeout(() => clipsOf.delete(ref), 120000); // the file may change while the page is open
+  }
+  return clipsOf.get(ref);
+}
+const lasts = (seconds) => `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}`;
+const silent = () => [icon('i-mute'), 'No sound'];
+function clipTile(o, clips, clip) {
+  const pic = h('div', { class: 'pic clip' }, h('span', { class: 'playing' }, icon('i-play')));
+  const twin = clips.slice(0, clips.indexOf(clip)).find((c) => c.ref === clip.ref);
+  const facts = h('p', { class: 'lengths small soft' }, twin ? `The same clip as ${twin.mark}` : '');
+  pic.load = async () => {
+    const { url, seconds, sound } = await clipOf(o, clip.ref);
+    // A moment from inside it: many begin in black
+    if (url) pic.prepend(h('video', { src: `${url}#t=${((seconds || 5) / 5).toFixed(1)}`, preload: 'metadata', muted: true, playsinline: true, tabindex: '-1', 'aria-hidden': 'true' }));
+    facts.prepend(...[seconds ? h('span', { class: 'num' }, lasts(seconds)) : '', sound === false ? h('span', { class: 'mute' }, silent()) : ''].filter(Boolean));
+  };
+  near.observe(pic);
+  return h('div', { class: 'clipped' }, h('button', { class: 'zoomer', 'aria-label': `Watch: ${clip.name}`, onclick: () => watch(o, clips, clip) }, pic), facts);
+}
+function watch(o, clips, first) {
   hush();
-  const place = h('div', { class: 'big' }, h('p', { class: 'empty' }, 'Loading the clip'));
-  zoom.replaceChildren(place, h('div', { class: 'row' }, h('b', {}, name), h('div', { class: 'acts' }, h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => zoom.close() }, icon('i-close')))));
+  const show = (clip) => {
+    const place = h('div', { class: 'big' }, h('p', { class: 'empty' }, 'Loading the clip'));
+    const mute = h('p', { class: 'mute small soft', role: 'status' });
+    const take = clip.take?.();
+    zoom.replaceChildren(place, h('div', { class: 'row' }, h('div', { class: 'titled' }, h('b', {}, clip.name), mute), h('div', { class: 'acts' },
+      clips.length > 1 ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Clips' }, clips.map((each) => h('button', { 'aria-pressed': String(each === clip), 'data-k': `clip-${each.mark}`, onclick: () => show(each) }, each.mark))) : '',
+      take ? h('button', { class: `btn${take.on === undefined ? ' main of-overseer' : ''}`, 'aria-pressed': take.on === undefined ? null : String(take.on), onclick: () => { take.press(); if (zoom.open) show(clip); } }, take.text) : '',
+      h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => zoom.close() }, icon('i-close')))));
+    const play = async (again) => {
+      const { url, sound } = await clipOf(o, clip.ref);
+      const from = url || await picture(o, { path: clip.ref, at: 0, bytes: 0 });
+      // The panel gives other addresses after it was closed and opened again
+      const cannot = () => { if (url && !again) { clipsOf.delete(clip.ref); play(true); } else place.replaceChildren(h('p', { class: 'empty' }, 'This clip can’t be played here')); };
+      if (!from) { cannot(); return; }
+      if (sound === false) mute.replaceChildren(icon('i-mute'), 'This clip was made without sound');
+      place.replaceChildren(h('video', { controls: true, autoplay: true, playsinline: true, 'aria-label': clip.name, src: from, onerror: cannot }));
+    };
+    play();
+  };
+  show(first);
   zoom.showModal();
-  const url = await picture(o, a);
-  const cannot = () => place.replaceChildren(h('p', { class: 'empty' }, 'This clip can’t be played here'));
-  if (url) place.replaceChildren(h('video', { controls: true, autoplay: true, playsinline: true, 'aria-label': name, src: url, onerror: cannot })); else cannot();
 }
 let playing = null; // one sound at a time
 function hush() { if (playing) { playing.sound.pause(); playing.button.setAttribute('aria-pressed', 'false'); playing.button.replaceChild(icon('i-play'), playing.button.firstChild); playing = null; } }

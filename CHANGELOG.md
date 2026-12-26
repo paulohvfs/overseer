@@ -18,7 +18,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - A story that needs you is set aside with the reason, or with a question and the answers to choose from, and the run goes on with the others. The page, the terminal and the alerts tell you. What it made on its branch and asks about is shown with the question.
 - An answer that no story waits for becomes a story of its own.
 - A story that waited gets what was merged meanwhile, and an agent resolves the conflicts before the pull request is opened.
-- Decisions and answers show video clips too, next to images and sounds.
+- Decisions and answers show video clips too, next to images and sounds. Each one has a picture from inside it, its length, and whether it has sound. It plays at once, and from it you go to the clips of the other answers and choose.
 
 ### Changed
 

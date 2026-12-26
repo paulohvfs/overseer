@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import pathlib
 import shutil
 import tempfile
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from overseer.media import Gallery, has_media, packed_file
 
 from .helpers import Harness, git, implement_then_approve
+from .test_clips import mp4
 from .test_panel import PanelCase
 
 
@@ -159,6 +161,35 @@ class TestInThePanel(PanelCase):
                 self.assertEqual(self.post("take-back", id="hero")[0], 200)
         self.assertEqual(self.get("overview")["decisions"][0]["answer"], "")
         self.assertEqual(self.post("take-back", id="hero")[0], 409)
+
+    def fetch(self, path: str, **headers: str) -> Tuple[int, bytes, Dict[str, str]]:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers=headers)
+        reply = connection.getresponse()
+        return reply.status, reply.read(), dict(reply.getheaders())
+
+    def test_a_clip_that_a_decision_shows_is_sent_in_parts_without_the_key(self) -> None:
+        clip = self.h.repo.resolve() / "a.mp4"
+        clip.write_bytes(mp4(b"vide"))
+        self.decide([{"id": "cut", "title": "Which cut?", "options": [{"id": "a", "text": "This", "media": "a.mp4"}]}])
+        self.assertEqual(self.ask(f"/api/clip?project={self.id}&path={clip}")[0], 404)  # nobody asked about it yet
+        self.assertEqual(self.get("media", id="cut")["options"]["a"][0]["video"], str(clip))
+        told = self.get("clip", path=str(clip))
+        self.assertEqual((told["seconds"], told["sound"]), (90.0, False))
+        code, body, headers = self.fetch(told["url"])
+        self.assertEqual((code, body, headers["Content-Type"], headers["Accept-Ranges"], headers["Cache-Control"]), (200, clip.read_bytes(), "video/mp4", "bytes", "no-store"))
+        size = len(body)
+        code, part, headers = self.fetch(told["url"], Range="bytes=4-11")
+        self.assertEqual((code, part, headers["Content-Range"]), (206, body[4:12], f"bytes 4-11/{size}"))
+        self.assertEqual(self.fetch(told["url"], Range=f"bytes={size}-")[0], 416)
+        self.assertEqual(self.fetch("/clip/other")[0], 403)
+        self.assertEqual(self.fetch(told["url"], Host="example.com")[0], 403)
+        picture = str(self.h.repo.resolve() / "a.png")
+        self.get("media", id="cut")
+        self.assertEqual(self.ask(f"/api/clip?project={self.id}&path={picture}")[0], 404)
+        clip.unlink()
+        self.assertEqual((self.fetch(told["url"])[0], self.ask(f"/api/clip?project={self.id}&path={clip}")[0]), (404, 404))
 
 
 if __name__ == "__main__":

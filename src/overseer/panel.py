@@ -29,6 +29,7 @@ from .about import Models, Text, instructions_of, models_of, read_text, skills_o
 from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, watch
+from .clips import Clips, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, writing_request
@@ -68,7 +69,7 @@ QUIET_SECONDS = 600.0
 COMMAND_SECONDS = 1800.0
 REJECTIONS = 3
 # Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
-_PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+_PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
 class Refused(Exception):
@@ -519,6 +520,12 @@ class Project:
         except OSError as exc:
             raise Refused("the file is gone", 404) from exc
 
+    def clip(self, name: str) -> pathlib.Path:
+        path = self._served.get(name)
+        if path is None or not ASSET_SUFFIXES.get(path.suffix.lower(), "").startswith("video/") or not path.is_file():
+            raise Refused("that clip is not in what the panel shows", 404)
+        return path
+
     def text(self, name: str) -> str:
         if name not in self._texts:
             raise Refused("that file is not in what the panel shows", 404)
@@ -934,6 +941,7 @@ class Panel:
 
     def __init__(self, roots: List[pathlib.Path], alerts: Optional[Alerts] = None) -> None:
         self.alerts = alerts or Alerts()
+        self.clips = Clips()
         self._projects: Dict[str, Project] = {}
         self._lock = threading.Lock()
         self._extra = [root.resolve() for root in roots]  # also when there is no home to keep the list in
@@ -1039,6 +1047,9 @@ class Panel:
             return project.about(query.get("agent", ""))
         if path == "/api/media":
             return project.media(query.get("id", ""), query.get("story", ""), query.get("question", ""))
+        if path == "/api/clip":
+            clip = project.clip(query.get("path", ""))
+            return {"url": self.clips.address(clip), **about_clip(clip)}
         if path == "/api/commit":
             return project.commit(query.get("sha", ""))
         if path == "/api/since":
@@ -1115,16 +1126,42 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
             """Another user of this machine, or a sandboxed process, can reach the port too."""
             return keys.opens(self.headers.get("X-Overseer-Token", ""))
 
-        def _send(self, code: int, body: bytes, kind: str, policy: str = "default-src 'none'; sandbox") -> None:
+        def _send(self, code: int, body: bytes, kind: str, policy: str = "default-src 'none'; sandbox", *, headers: Iterable[Tuple[str, str]] = (), length: int = -1) -> None:
+            """With `length`, whoever calls writes the body."""
             self.send_response(code)
             for name, value in (
-                ("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                *headers, ("Content-Type", kind), ("Content-Length", str(len(body) if length < 0 else length)), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
                 ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", policy),
             ):
                 self.send_header(name, value)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+
+        def _clip(self, path: pathlib.Path) -> None:
+            """The part of a clip that the browser asks for. It has no key to show: the address is the secret."""
+            try:
+                with path.open("rb") as file:
+                    size, asked = os.fstat(file.fileno()).st_size, self.headers.get("Range", "")
+                    part = part_of(asked, size)
+                    if part is None:
+                        self._send(416, b"", "text/plain", headers=[("Content-Range", f"bytes */{size}")])
+                        return
+                    start, end = part
+                    where = [("Content-Range", f"bytes {start}-{end - 1}/{size}")] if asked.startswith("bytes=") else []
+                    self._send(206 if where else 200, b"", ASSET_SUFFIXES[path.suffix.lower()], headers=[("Accept-Ranges", "bytes"), *where], length=end - start)
+                    file.seek(start)
+                    while start < end:
+                        piece = file.read(min(256 * 1024, end - start))
+                        if not piece:  # it got shorter meanwhile
+                            self.close_connection = True
+                            return
+                        self.wfile.write(piece)
+                        start += len(piece)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):  # the user closed it, or paused it for long
+                self.close_connection = True
+            except OSError:
+                self._json(404, {"error": "the clip is gone"})
 
         def _json(self, code: int, value: Any) -> None:
             self._send(code, json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"), "application/json; charset=utf-8")
@@ -1157,6 +1194,10 @@ def _make_handler(panel: Panel, keys: _Keys, also_at: str = ""):
             if parsed.path == "/api/alert":  # asked by the worker of the page, which has no key: only the secret of its alerts
                 said = panel.alerts.ask(self.headers.get("X-Overseer-Alert", ""))
                 self._json(403 if said is None else 200, {"error": "forbidden"} if said is None else said)
+                return
+            clip = panel.clips.file(parsed.path)
+            if clip is not None:
+                self._clip(clip)
                 return
             if not self._has_token():
                 self._json(403, {"error": "missing_token"})

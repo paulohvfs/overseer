@@ -156,7 +156,7 @@ In `.overseer/` the panel itself writes only the last reading of the Antigravity
 
 ## Who can reach it
 
-**The panel** listens on `127.0.0.1` only, and shows and does nothing without the key in the URL that `overseer panel` prints. The browser keeps the key, and the disk only its digest.
+**The panel** listens on `127.0.0.1` only, and shows and does nothing without the key in the URL that `overseer panel` prints. The browser keeps the key, and the disk only its digest. A video clip is played from an address of its own, because the browser cannot send the key there: the panel gives it only to who has the key, nobody can guess it, and it stops working when the panel closes.
 
 Who has the key can give orders to your agents, so do not put it on the internet.
 
