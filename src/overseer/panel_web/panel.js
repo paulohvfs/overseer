@@ -1217,7 +1217,7 @@ function storyCard(o, s, tagged) {
   const at = steps.findIndex(([key]) => key === step);
   const agent = step === 'write' || step === 'review';
   return make(mine && agent ? [[live.provider, says]] : builders(s), '', mine ? h('ol', { class: 'bars', 'aria-label': 'How far it is' }, steps.map(([key, label], i) => h('li', { class: i < at ? 'past' : i === at ? 'at' : '', title: label, 'aria-current': i === at && 'step' }, h('span', {}, label)))) : '',
-    says ? h('p', { class: mine ? 'who' : '' }, says) : '');
+    says ? h('p', { class: mine ? 'at-work' : '' }, says) : '');
 }
 // A plan that the user reads before anything of it is built
 function toApprove(o) {
