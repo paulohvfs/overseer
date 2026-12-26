@@ -14,9 +14,11 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - What a reviewer sends back is in the story, one problem after the other in plain words, each with what the author did about it: fixed, or not changed and why. The next reviewer gets those reasons.
 - An agent that finds out something that another story needs leaves a note on that story, for whoever builds it.
 - A card on the board shows how many comments its story has.
+- Links at the top of a project, next to its repository: its file in Figma, its board, any web address. "Add a page or a link" takes them, and the pencil there renames or removes one. Pages can have another name there too.
 
 ### Changed
 
+- While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
 - A nonstop run with pull requests builds the next story while CI has the one before it, instead of waiting. It is never more than one story ahead, and they are still merged in their order. If CI fails, or you comment on the story in CI, an agent goes back to that one before the next is delivered. The overview, the board and `/stories` show both.
 - The page of an agent has a small header, and room for the conversation. The numbers of a turn and the files that it edited are under "Commands", and "Retire" is under "Roles and effort".
 - In the terminal too, what you type while Claude or Codex works is read during its turn. `/steer` still stops it at once.

@@ -34,6 +34,7 @@ from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server,
 from .forge import home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
+from .links import add_link, drop_link, is_link, links_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, keep_json, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
 from .messages import ANSWERED, HANDED, TAKEN, WAITS, MessageGone, Messages
@@ -624,14 +625,18 @@ class Project:
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
-            "messages": self.messages(live), "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "home": self.home(),
+            "messages": self.messages(live), "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
         }
 
-    def change_pages(self, action: str, path: str) -> None:
+    def change_pages(self, action: str, path: str, name: str) -> None:
+        """A page of the project by its path, or a link by its address."""
         if action not in ("add", "remove"):
             raise Refused("`action` is add or remove")
         try:
-            (add_page if action == "add" else drop_page)(self.root, path)
+            if is_link(path):
+                add_link(self.root, path, name) if action == "add" else drop_link(self.root, path)
+            else:
+                add_page(self.root, path, name) if action == "add" else drop_page(self.root, path)
         except PageRefused as exc:
             raise Refused(str(exc)) from exc
 
@@ -1234,7 +1239,7 @@ class Panel:
         if path == "/api/connections":
             return project.change_connections(told("action"), told("agent"), told("name").strip(), told)
         if path == "/api/pages":
-            return project.change_pages(told("action"), told("path"))
+            return project.change_pages(told("action"), told("path"), told("name"))
         if path == "/api/guide":
             return {"agent": project.write_guide(told("about"))}
         if path == "/api/control":

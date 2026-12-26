@@ -108,7 +108,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; margin-bottom: 16px; } .top:has(.pages) { align-items: flex-start; }
 .top .what { flex: 1 1 320px; min-width: 0; }
 .top .what p { color: var(--soft); }
-.pages { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .page-list { display: grid; } .page-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .page-list .btn { flex: none; }
+.pages { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .page-list { display: grid; } .page-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .page-list .btn { flex: none; } .page-list li > div { flex: 1; min-width: 0; }
 .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--corner-card); padding: 16px; min-width: 0; }
 .card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; } .card > header:last-child { margin-bottom: 0; }

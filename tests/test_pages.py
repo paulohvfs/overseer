@@ -60,6 +60,17 @@ class TestTheList(PagesCase):
             add_page(self.root, path)
         self.assertEqual([p["name"] for p in pages_of(self.root)], ["report", "last"])
 
+    def test_the_user_may_call_it_something_else(self) -> None:
+        add_page(self.root, "docs/index.html")
+        url = pages_of(self.root)[0]["url"]
+        add_page(self.root, "docs/index.html", " The \n manual ")
+        self.assertEqual([(p["name"], p["url"]) for p in pages_of(self.root)], [("The manual", url)])
+        with self.assertRaisesRegex(PageRefused, "up to 40 characters"):
+            add_page(self.root, "docs/index.html", "x" * 41)
+        (self.root / "docs/index.html").unlink()  # it can be given its own name again while its file is gone
+        add_page(self.root, "docs/index.html", "")
+        self.assertEqual([(p["name"], p["at"], p["url"]) for p in pages_of(self.root)], [("index", None, url)])
+
     def test_one_whose_file_is_gone_stays_on_the_list(self) -> None:
         add_page(self.root, "docs/index.html")
         url = pages_of(self.root)[0]["url"]
@@ -170,6 +181,16 @@ class TestInThePanel(PanelCase):
         self.assertEqual(self.post("pages", action="remove", path="gallery.html")[0], 200)
         code, body, _ = self.fetch(page["url"])
         self.assertEqual((code, b"not here any more" in body, self.get("overview")["pages"]), (404, True, []))
+
+    def test_a_link_is_next_to_them(self) -> None:
+        file = "https://www.figma.com/design/k3y/Lantern-Bay?node-id=0-1"
+        self.assertEqual(self.post("pages", action="add", path=file)[0], 200)
+        self.assertEqual(self.ask("/api/pages", {"project": self.id, "action": "add", "path": "gallery.html", "name": "All pictures"})[0], 200)
+        told = self.get("overview")
+        self.assertEqual((told["links"], [p["name"] for p in told["pages"]]), ([{"url": file, "name": "Figma"}], ["All pictures"]))
+        self.assertEqual(self.post("pages", action="add", path="ftp://files.test/x"), (400, {"error": "Paste a whole web address, such as https://www.figma.com/design/…"}))
+        self.assertEqual(self.post("pages", action="remove", path=file)[0], 200)
+        self.assertEqual(self.get("overview")["links"], [])
 
     def test_it_is_apart_from_the_panel(self) -> None:
         self.post("pages", action="add", path="gallery.html")

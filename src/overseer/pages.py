@@ -15,7 +15,7 @@ import re
 import secrets
 import threading
 import urllib.parse
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 from .live import keep_json, project_dir, read_json
 
@@ -34,6 +34,7 @@ KINDS = {
 POLICY = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-modals allow-popups"
 MAX_PAGES = 12
 MAX_FOUND = 8
+MAX_NAME = 40
 _MAX_LOOKED = 4000  # files and folders, when looking for pages to offer
 _NOT_OURS = {"node_modules", "vendor", "venv", "env", "site-packages", "__pycache__", "target"}
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -45,17 +46,30 @@ class PageRefused(Exception):
     """A page that cannot be put on the list, with what to tell the user."""
 
 
-def _kept(root: pathlib.Path) -> Dict[str, str]:
-    """The path of each page in the project, and the secret in its address."""
+class _Page(NamedTuple):
+    secret: str  # in its address
+    name: str = ""  # what the user calls it, when that is not what it calls itself
+
+
+def _kept(root: pathlib.Path) -> Dict[str, _Page]:
+    """Each page by its path in the project."""
     folder = project_dir(root)
     data = read_json(folder / "pages.json" if folder else None)
     rows = data if isinstance(data, list) else []
-    return {r["path"]: r["secret"] for r in rows if isinstance(r, dict) and isinstance(r.get("path"), str) and isinstance(r.get("secret"), str) and len(r["secret"]) >= 32}
+    return {r["path"]: _Page(r["secret"], str(r.get("name") or "")) for r in rows if isinstance(r, dict) and isinstance(r.get("path"), str) and isinstance(r.get("secret"), str) and len(r["secret"]) >= 32}
 
 
-def _keep(root: pathlib.Path, pages: Dict[str, str]) -> None:
+def _keep(root: pathlib.Path, pages: Dict[str, _Page]) -> None:
     folder = project_dir(root)
-    keep_json(folder / "pages.json" if folder else None, [{"path": path, "secret": secret} for path, secret in pages.items()])
+    keep_json(folder / "pages.json" if folder else None, [{"path": path, **page._asdict()} for path, page in pages.items()])
+
+
+def in_a_line(name: str) -> str:
+    """The name that the user gives to a page or a link."""
+    name = " ".join(name.split())
+    if len(name) > MAX_NAME:
+        raise PageRefused(f"Its name can have up to {MAX_NAME} characters")
+    return name
 
 
 def _inside(root: pathlib.Path, told: str) -> str:
@@ -63,7 +77,7 @@ def _inside(root: pathlib.Path, told: str) -> str:
     told = told.strip()
     path = pathlib.Path(os.path.normpath(root / pathlib.Path(told).expanduser())) if told and "\0" not in told else root
     if path == root or root not in path.parents:
-        raise PageRefused("Type the path of a page in this project, such as docs/index.html")
+        raise PageRefused("Type the path of a page in this project, such as docs/index.html, or a whole web address")
     if path.suffix.lower() not in (".html", ".htm"):
         raise PageRefused("Only an .html file opens as a page")
     if not path.is_file():
@@ -71,21 +85,21 @@ def _inside(root: pathlib.Path, told: str) -> str:
     return path.relative_to(root).as_posix()
 
 
-def add_page(root: pathlib.Path, told: str) -> None:
-    path = _inside(root, told)
+def add_page(root: pathlib.Path, told: str, name: str = "") -> None:
+    """One that is there already gets the new name, and keeps its address."""
+    name = in_a_line(name)
     with _lock:
         pages = _kept(root)
-        if path in pages:
-            return
-        if len(pages) >= MAX_PAGES:
+        path = told if told in pages else _inside(root, told)  # its file may be gone for now
+        if path not in pages and len(pages) >= MAX_PAGES:
             raise PageRefused(f"There are {MAX_PAGES} pages already. Remove one first.")
-        _keep(root, {**pages, path: secrets.token_urlsafe(24)})
+        _keep(root, {**pages, path: _Page(pages[path].secret if path in pages else secrets.token_urlsafe(24), name)})
 
 
 def drop_page(root: pathlib.Path, path: str) -> None:
     """Its address stops working. The file stays."""
     with _lock:
-        _keep(root, {p: secret for p, secret in _kept(root).items() if p != path})
+        _keep(root, {p: page for p, page in _kept(root).items() if p != path})
 
 
 @functools.lru_cache(maxsize=256)
@@ -109,7 +123,8 @@ def _told(root: pathlib.Path, path: str) -> Dict[str, Any]:
 
 
 def pages_of(root: pathlib.Path) -> List[Dict[str, Any]]:
-    return [{**_told(root, path), "url": f"{PREFIX}{secret}/{urllib.parse.quote(pathlib.PurePosixPath(path).name)}"} for path, secret in _kept(root).items()]
+    pages = _kept(root).items()
+    return [{**_told(root, path), **({"name": page.name} if page.name else {}), "url": f"{PREFIX}{page.secret}/{urllib.parse.quote(pathlib.PurePosixPath(path).name)}"} for path, page in pages]
 
 
 def _look(folder: pathlib.Path, deeper: int) -> Iterator[Optional[pathlib.Path]]:
@@ -144,7 +159,7 @@ def file_at(roots: Iterable[pathlib.Path], address: str) -> Optional[Tuple[pathl
         return None
     for root in roots:
         for path, own in _kept(root).items():
-            if secrets.compare_digest(own.encode(), secret.encode()):
+            if secrets.compare_digest(own.secret.encode(), secret.encode()):
                 page = root / path
                 file = page.parent.joinpath(*parts)
                 kind = KINDS.get(file.suffix.lower())

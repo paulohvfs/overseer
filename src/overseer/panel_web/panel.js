@@ -562,23 +562,30 @@ function whyOf(o, agent, reason, job) {
   return WHY.find(([form]) => form.test(reason))?.[1]() || '';
 }
 
-// Pages of the project itself, such as a gallery that the agents build. Each opens in a tab of its own.
-const pagesOf = (o) => h('nav', { class: 'pages', 'aria-label': 'Pages of the project' }, o.home ? h('a', { class: 'btn', href: o.home.url, target: '_blank', rel: 'noreferrer', title: 'The repository of this project', 'data-k': 'repository' }, icon('i-repo'), o.home.name, outside()) : '', o.pages.map((p) => (p.at
+// Where the project is besides here, and pages of its own, such as a gallery that the agents build. Each opens in a tab of its own.
+const signOf = (url) => (/(^|\.)figma\.com$/.test(URL.canParse(url) ? new URL(url).hostname : '') ? 'i-figma' : 'i-web');
+const pagesOf = (o) => h('nav', { class: 'pages', 'aria-label': 'Pages and links of the project' }, o.home ? h('a', { class: 'btn', href: o.home.url, target: '_blank', rel: 'noreferrer', title: 'The repository of this project', 'data-k': 'repository' }, icon('i-repo'), o.home.name, outside()) : '', o.links.map((l) => h('a', { class: 'btn', href: l.url, target: '_blank', rel: 'noreferrer', title: l.url, 'data-k': `link-${l.url}` }, icon(signOf(l.url)), l.name, outside())), o.pages.map((p) => (p.at
   ? h('a', { class: 'btn', href: p.url, target: '_blank', rel: 'noopener', title: `${p.path}, from ${clock(p.at)}`, 'data-k': `page-${p.path}` }, icon('i-web'), p.name)
   : h('button', { class: 'btn', title: `${p.path} is not there now`, 'data-k': `page-${p.path}`, onclick: () => choosePages(o.id) }, icon('i-web'), p.name, h('span', { class: 'soft small' }, 'not there now')))),
-h('button', { class: 'btn bare', 'data-k': 'pages', title: o.pages.length ? 'Add or remove a page' : '', 'aria-label': o.pages.length ? 'Add or remove a page' : false, onclick: () => choosePages(o.id) }, o.pages.length ? icon('i-edit') : [icon('i-web'), 'Add a page']));
+h('button', { class: 'btn bare', 'data-k': 'pages', title: o.pages.length + o.links.length ? 'Change the pages and links' : '', 'aria-label': o.pages.length + o.links.length ? 'Change the pages and links' : false, onclick: () => choosePages(o.id) }, o.pages.length + o.links.length ? icon('i-edit') : [icon('i-plus'), 'Add a page or a link']));
+function renamePage(page, save, back) {
+  const input = h('input', { type: 'text', maxlength: '40', value: page.name, 'data-k': 'page-name' });
+  openSheet(`Rename ${page.name}`, h('form', { class: 'stack say plain', onsubmit: (event) => { event.preventDefault(); save(input.value); } }, h('label', { class: 'small soft' }, page.path ? 'Only here: its file stays as it is. Leave it empty to use the title of the page.' : 'Leave it empty to use the name of the service.', input), h('div', { class: 'acts' }, h('button', { class: 'btn main' }, 'Save'), h('button', { class: 'btn', type: 'button', onclick: back }, 'Back'))));
+  input.select();
+}
 async function choosePages(id) {
-  const change = async (action, path, done) => { if (await act(() => call('/api/pages', { project: id, action, path }), done)) await show(); };
+  const change = async (action, path, done, name = '') => { if (await act(() => call('/api/pages', { project: id, action, path, name }), done)) await show(); };
   const show = async () => {
     const got = await act(() => call(query('/api/pages', { project: id })));
     if (!got || data.overview?.id !== id) return;
-    const input = h('input', { type: 'text', placeholder: 'docs/index.html', 'aria-label': 'Path of the page in the project' });
-    const row = (p, button) => h('li', {}, h('div', {}, h('b', {}, p.name), h('p', { class: 'soft small' }, p.path, p.at ? ` · from ${clock(p.at)}` : ' · not there now')), button);
-    const mine = data.overview.pages;
-    openSheet('Pages of the project', h('div', { class: 'stack' }, h('p', { class: 'soft' }, 'A gallery, a report, the docs: any .html file of this project. It opens from here on every device of yours, always as the file is at that moment.'),
-      mine.length ? h('ul', { class: 'page-list' }, mine.map((p) => row(p, h('button', { class: 'btn', 'aria-label': `Remove ${p.name}`, onclick: () => change('remove', p.path, `${p.name} is off the list. Its file wasn’t touched.`) }, 'Remove')))) : '',
+    const input = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'none', spellcheck: 'false', placeholder: 'docs/index.html or https://www.figma.com/…', 'data-k': 'page-path' }), name = h('input', { type: 'text', maxlength: '40', 'data-k': 'page-name' });
+    const row = (p, ...buttons) => h('li', {}, h('div', {}, h('b', {}, p.name), h('p', { class: 'soft small' }, p.path || p.url, !p.path ? '' : p.at ? ` · from ${clock(p.at)}` : ' · not there now')), buttons);
+    const rename = (p) => h('button', { class: 'btn bare', title: `Rename ${p.name}`, 'aria-label': `Rename ${p.name}`, onclick: () => renamePage(p, (called) => change('add', p.path || p.url, 'Renamed', called), show) }, icon('i-edit'));
+    const mine = data.overview.pages, away = data.overview.links;
+    openSheet('Pages and links', h('div', { class: 'stack' }, h('p', { class: 'soft' }, 'A gallery, a report, the docs: any .html file of this project, always as it is at that moment. Or a link to somewhere else, such as its file in Figma. They open from here on every device of yours.'),
+      mine.length + away.length ? h('ul', { class: 'page-list' }, away.map((l) => row(l, rename(l), h('button', { class: 'btn', 'aria-label': `Remove ${l.name}`, onclick: () => change('remove', l.url, `${l.name} is off the list`) }, 'Remove'))), mine.map((p) => row(p, rename(p), h('button', { class: 'btn', 'aria-label': `Remove ${p.name}`, onclick: () => change('remove', p.path, `${p.name} is off the list. Its file wasn’t touched.`) }, 'Remove')))) : '',
       got.found.length ? [h('h3', {}, 'Found in this project'), h('ul', { class: 'page-list' }, got.found.map((p) => row(p, h('button', { class: 'btn', 'aria-label': `Add ${p.name}`, onclick: () => change('add', p.path, `${p.name} added`) }, icon('i-plus'), 'Add'))))] : '',
-      h('form', { class: 'stack say plain', onsubmit: (event) => { event.preventDefault(); change('add', input.value, 'Added'); } }, h('label', { class: 'small soft' }, got.found.length ? 'Another one, by its path' : 'Its path in the project', input), h('div', { class: 'acts' }, h('button', { class: `btn${got.found.length ? '' : ' main'}` }, 'Add page')))));
+      h('form', { class: 'stack say plain', onsubmit: (event) => { event.preventDefault(); change('add', input.value, 'Added', name.value); } }, h('label', { class: 'small soft' }, 'The path of a page, or a web address', input), h('label', { class: 'small soft' }, 'What to call it (optional)', name), h('div', { class: 'acts' }, h('button', { class: `btn${got.found.length ? '' : ' main'}` }, 'Add')))));
   };
   await show();
 }
@@ -588,7 +595,7 @@ function drawOverview(o) {
   const was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
   paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
-  paint(parts.top, [o.name, o.home, o.pages, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
+  paint(parts.top, [o.name, o.home, o.pages, o.links, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
     h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { title: live.goal || '' }, o.stories.base ? [icon('i-git'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
@@ -1610,13 +1617,16 @@ const backAt = ({ back_at: at, five_hour: hours, weekly }, words) => (at && ![ho
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
 // Two accounts of the same CLI look the same but for this
 const accountOf = (a) => a.email || `the account in ${a.account}`;
+// What the project's own checks or CI are at, while no agent works
+const machineAt = (o) => (o.running ? { verify: 'the checks', ci: 'CI' }[o.live.phase] || '' : '');
+const waitsFor = (o, a) => (a.state === 'ready' && (o.live.phase === 'ci' || a.next || o.turns[0]?.provider === a.name) ? machineAt(o) : '');
 // Why one that does not work now does not
 const idleOf = (o, a) => (a.state === 'resting' ? `At its limit${backAt(a.quota, ', back at')}` : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it'
-  : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn');
+  : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}${waitsFor(o, a) ? `, after ${waitsFor(o, a)}` : ''}` : waitsFor(o, a) ? `Goes on after ${waitsFor(o, a)}` : 'Waiting for its turn');
 function plate(o, a) {
   const name = h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name));
   if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, GONE[look].sign)), look === 'pro' ? '' : h('p', { class: 'role small' }, GONE[look].words(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
-  const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
+  const states = { working: 'Working', ready: waitsFor(o, a) ? 'Waiting' : 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}` : idleOf(o, a);
   return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, a.state === 'working' && look === 'pro' ? icon(JOBS[a.role] || 'i-agent') : '', says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits), a.resets?.count ? h('a', { class: `chip${a.state === 'resting' ? ' hot' : ''}`, href: link(o.id, a.name), title: `Use it on the page of ${nameOf(a.name)}`, 'data-k': `${a.name}-free` }, icon('i-again'), h('b', {}, resetsOf(a.resets)), a.resets.ends[0] ? h('span', {}, `${a.resets.count === 1 ? 'expires' : 'first expires'} ${clock(a.resets.ends[0])}`) : '') : ''];
 }
@@ -1722,7 +1732,7 @@ function drawAgent(o) {
   const working = agent.state === 'working';
   const latest = d.turns[0];
   paint(parts.who, [agent.state, agent.role, agent.detail, agent.next, agent.plan, agent.login, agent.email, agent.account, agent.no_builds_until, agent.quota, agent.resets, latest?.log, latest?.story, latest?.gate, o.limits, o.live.phase], () => {
-    const states = { working: 'Working', ready: 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out', gone: GONE[look].sign };
+    const states = { working: 'Working', ready: waitsFor(o, agent) ? 'Waiting' : 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out', gone: GONE[look].sign };
     const does = working && latest ? inWords(latest, true) : '';
     return [face(agent.name, { role: working ? agent.role : agent.next && o.running ? agent.next : '', state: stateOf(agent.state, agent.login) }),
       h('div', { class: 'names' }, h('div', { class: 'row' }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),

@@ -41,7 +41,9 @@ While the project's checks run no agent works: the page says so, with the time t
 
 **The repository.** The first button under the name of the project opens it on GitHub, GitLab or wherever `origin` is.
 
-**Pages of the project.** A gallery that the agents build, a coverage report, the docs: "Add a page" puts any `.html` file of the project at the top of its overview, for all your devices. It opens in a new tab, always as the file is at that moment, and its address stays the same, so you can keep it as a bookmark. The page may load what is in its folder and below. It cannot load anything from the internet, keep data in the browser, or send forms. The list is yours alone: it is not in the repository.
+**Links.** "Add a page or a link" also takes a web address, such as the project's file in Figma or its board. It gets a button next to the one of the repository, with the name of the service or one that you give it. Overseer only keeps the address: it does not open it, and the agents do not get it. For that, see [Connect a service](#connect-a-service).
+
+**Pages of the project.** A gallery that the agents build, a coverage report, the docs: "Add a page or a link" puts any `.html` file of the project at the top of its overview, for all your devices. It opens in a new tab, always as the file is at that moment, and its address stays the same, so you can keep it as a bookmark. The page may load what is in its folder and below. It cannot load anything from the internet, keep data in the browser, or send forms. A page goes by its own title, and the pencil next to the buttons gives it another name for the panel. The list is yours alone: it is not in the repository.
 
 **What changed.** The last commits, with what each did to every file and, for an image, the one from before next to the new one.
 
