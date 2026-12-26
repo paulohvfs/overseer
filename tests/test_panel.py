@@ -208,6 +208,11 @@ class TestItsFiles(unittest.TestCase):
         self.assertIn("paint(parts.asks, [asksOf(o), ", script)
         self.assertIn("const open = asksOf(o);", script)
 
+    def test_a_column_that_closes_is_measured_from_its_first_card(self) -> None:
+        script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
+        fit = script[script.index("function fitLanes()"):]
+        self.assertLess(fit.index("box.scrollTop = 0;"), fit.index("const fit = "))
+
     def test_everything_that_the_page_names_is_there(self) -> None:
         web = panel.WEB_DIR
         script = (web / "panel.js").read_text(encoding="utf-8")

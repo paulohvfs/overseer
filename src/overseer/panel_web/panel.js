@@ -934,6 +934,7 @@ function fitLanes() {
     button.hidden = !whole;
     if (whole) { says('Show less'); continue; }
     const box = lane.querySelector('.in');
+    box.scrollTop = 0; // the cards are measured from the first one, wherever the user was when the column closed
     if (box.scrollHeight <= box.clientHeight + 1) continue;
     button.hidden = false;
     says('Show more'); // its height is part of what the cards have to leave free
