@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import pathlib
+import shutil
 import tempfile
 import unittest
 from typing import Any, Dict, List
@@ -17,7 +18,7 @@ from .test_panel import PanelCase
 
 def shown(gallery: Gallery) -> List[Any]:
     """Each version as its label and the names of its files."""
-    return [[(v["label"], *(pathlib.PurePath(ref).name for ref in [v["image"], *(s[1] for s in v["sounds"])] if ref)) for v in piece["versions"]] for group in gallery.groups for piece in group["pieces"]]
+    return [[(v["label"], *(pathlib.PurePath(ref).name for ref in [v["image"], v["video"], *(s[1] for s in v["sounds"])] if ref)) for v in piece["versions"]] for group in gallery.groups for piece in group["pieces"]]
 
 
 class TestForms(unittest.TestCase):
@@ -28,7 +29,7 @@ class TestForms(unittest.TestCase):
         self.decisions = self.root / ".overseer"
         self.decisions.mkdir()
         (self.root / "art").mkdir()
-        for name in ("a.png", "b.png", "a.mp3"):
+        for name in ("a.png", "b.png", "a.mp3", "a.mp4"):
             (self.root / "art" / name).write_bytes(name.encode())
 
     def gallery(self, media: Any, **item: Any) -> Gallery:
@@ -38,6 +39,8 @@ class TestForms(unittest.TestCase):
         for media, versions in (
             ("art/a.png", [[("a", "a.png")]]),
             (["art/a.png", "art/b.png"], [[("a", "a.png"), ("b", "b.png")]]),
+            ("art/a.mp4", [[("a", "a.mp4")]]),
+            ([{"image": "art/a.png", "video": "art/a.mp4", "label": "Dawn"}], [[("Dawn", "a.png", "a.mp4")]]),
             ([{"file": "art/a.png", "label": "Dusk", "sound": "art/a.mp3"}], [[("Dusk", "a.png", "a.mp3")]]),
             ({"pieces": [{"name": "Hero", "versions": ["art/a.png", "art/b.png"]}, {"name": "Song", "versions": [{"label": "Slow", "sounds": [["Intro", "art/a.mp3"]]}]}]}, [[("a", "a.png"), ("b", "b.png")], [("Slow", "a.mp3")]]),
         ):
@@ -55,6 +58,28 @@ class TestForms(unittest.TestCase):
     def test_a_file_that_is_gone_is_said_to_be(self) -> None:
         told = self.gallery(["art/a.png", "art/lost.png"]).told()
         self.assertEqual([pathlib.PurePath(ref).name for ref in told["gone"]], ["lost.png"])
+
+    def test_what_goes_with_a_branch_is_kept(self) -> None:
+        pack = self.decisions / "pack.json"
+        pack.write_text(json.dumps({"#1": ["image/png", base64.b64encode(b"packed").decode()]}), encoding="utf-8")
+        (self.decisions / "hero.json").write_text(json.dumps({"pack": "pack.json", "now": ["../art/a.png"], "pieces": [{"id": "face", "versions": [{"file": "#1", "sounds": [["Slow", "../art/a.mp3"]]}, "../art/b.png"]}]}), encoding="utf-8")
+        gallery = self.gallery("hero", options=[{"id": "x", "media": "art/a.mp4"}])
+        left, place, gone = shown(gallery), self.root.parent / f"{self.root.name}-kept", self.root / "art" / "b.png"
+        self.addCleanup(shutil.rmtree, place, True)
+        gone.unlink()
+        gallery.keep(place, [self.root / "art" / "a.png", gone, pack])
+        for path in (self.root / "art" / "a.png", pack, self.decisions / "hero.json"):
+            path.unlink()
+        gone.write_bytes(b"of another branch")
+        kept = Gallery.kept(place)
+        [group] = kept.told()["groups"]
+        [first, second] = group["pieces"][0]["versions"]
+        self.assertEqual(packed_file(kept.sources[first["image"]]), (b"packed", "image/png"))
+        self.assertEqual(pathlib.Path(group["now"][0]["image"]).read_bytes(), b"a.png")
+        self.assertEqual((first["sounds"], kept.options["x"][0]["video"]), ([["Slow", str(self.root / "art" / "a.mp3")]], str(self.root / "art" / "a.mp4")))
+        self.assertEqual((second["label"], kept.told()["gone"]), ("b", [second["image"]]))  # not the one that is there now
+        self.assertEqual(len(left[0]), 2)
+        self.assertEqual(Gallery.kept(self.root / "nothing").told(), {"groups": [], "options": {}, "gone": []})
 
     def test_an_option_has_its_own_and_needs_no_label(self) -> None:
         gallery = self.gallery(None, options=[{"id": "a", "text": "Slow", "media": "art/a.mp3"}, {"id": "b", "text": "Fast"}])

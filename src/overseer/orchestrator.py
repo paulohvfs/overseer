@@ -367,6 +367,7 @@ class Overseer:
         self._always: Optional[bool] = None  # whether the loop goes on after a round; None outside a loop
         self._waits_for = ""  # what the last round of a loop that goes on stopped for
         self._story: Optional[StoryTurns] = None  # the one that is being built, in a run that goes story by story
+        self._goes_into = ""  # the published branch that its pull request goes into
         self._trouble = ""  # the last thing that went wrong, as the user was told
         self._push_said = ""  # by the server, on the last push
         self._story_loop: Optional[StoryLoop] = None
@@ -1281,8 +1282,10 @@ class Overseer:
             start = self._common_base(start, base)
         approved = self.store.get_approved_heads().get(here, "")
         if self._is_settled(approved, tip) and (not start or self._is_settled(start, approved)):
-            return approved
-        return start
+            start = approved
+        # What the branch of a story got from there since is no work of the story
+        rc, merged, _ = self._git("merge-base", tip, self._goes_into) if self._goes_into else (1, "", "")
+        return merged if rc == 0 and start and not self._is_settled(merged, start) else start
 
     def _unapproved_commits(self, tip: str) -> str:
         """Everything up to `tip` that no gate approved, as a revision range, or "" when there is nothing."""
@@ -2568,7 +2571,7 @@ class Overseer:
                         state_excerpt=state_excerpt,
                     )
                 else:
-                    decisions_excerpt = self.decisions.summary_for_prompt()
+                    decisions_excerpt = self.decisions.summary_for_prompt(self._story.settles() if self._story else () if gate_turn == "plan" else None)
                     if decisions_excerpt:
                         self._warn_unread_answers(color=color)
                     prompt_text = build_prompt(

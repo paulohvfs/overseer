@@ -17,7 +17,7 @@ import socketserver
 import threading
 import time
 import urllib.parse
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Collection, Dict, Iterator, List, Optional, Tuple
 
 from .state import atomic_write_bytes, atomic_write_json, encodable, git_dir, make_state_dir, read_json_or_set_aside
 
@@ -253,10 +253,14 @@ def _answers_lock(path: pathlib.Path) -> Iterator[None]:
                 _unlock(fh.fileno())
 
 
+def answer_of(answer: Dict[str, Any]) -> Tuple[str, str]:
+    """The option that was chosen, and what was written, in a recorded answer."""
+    return str(answer.get("option") or answer.get("opcao") or answer.get("escolha") or ""), str(answer.get("note") or answer.get("nota") or answer.get("texto") or "")
+
+
 def _named_answer(item: Dict[str, Any], answer: Dict[str, Any]) -> str:
-    option = answer.get("option") or answer.get("opcao") or answer.get("escolha")
-    note = answer.get("note") or answer.get("nota") or answer.get("texto")
-    said = ", ".join(filter(None, (option and f"`{option}`", note and str(note))))
+    option, note = answer_of(answer)
+    said = ", ".join(filter(None, (option and f"`{option}`", note)))
     return f"{item.get('id', '')} ({said})" if said else str(item.get("id", ""))
 
 
@@ -504,24 +508,30 @@ class DecisionStore:
                 atomic_write_json(self._record_path, {k: v for k, v in known.items() if v.get("question") in asked})
         return warning
 
-    def summary_for_prompt(self) -> str:
+    def summary_for_prompt(self, mine: Optional[Collection[str]] = None) -> str:
+        """`mine` has the ids of the decisions that the story of this turn settles. The others are of other stories then."""
         open_items, answered = self.open_and_answered()
+        others = [] if mine is None else [pair for pair in answered if str(pair["item"].get("id", "")) not in mine]
+        answered = [pair for pair in answered if pair not in others]
         self._handed = {_question_digest(pair["item"]): pair for pair in answered}
         lines: List[str] = []
         if not self._read_items()[1]:
             lines.append(f"### `{self.items_path.name}` is not valid (expected: a JSON list of objects)\nThe user cannot see the decisions in it. Repair the file without losing or answering any of them.")
-        if not open_items and not answered:
+        if not open_items and not answered and not others:
             return "\n".join(lines)
         if answered:
-            lines.append(f"### Newly answered decisions (apply now and clear from `{self.items_path.name}` + `{self.answers_path.name}`):")
+            # The branch of a story is not merged yet: elsewhere the question would be open again without its answer
+            files = f"`{self.items_path.name}`" + ("" if mine is not None else f" + `{self.answers_path.name}`")
+            lines.append(f"### Newly answered decisions (apply now and clear from {files}):")
             for pair in answered:
                 item = pair["item"]
                 ans = pair["answer"]
-                opt = ans.get("option") or ans.get("opcao") or ans.get("escolha") or "(free text)"
-                note_raw = ans.get("note") or ans.get("nota") or ans.get("texto") or ""
+                opt, note_raw = answer_of(ans)
                 note = f" (note: {note_raw})" if note_raw else ""
                 title = item.get("title") or item.get("titulo") or item.get("id")
-                lines.append(f"- `{item.get('id')}` — {title}: user chose `{opt}`{note}")
+                lines.append(f"- `{item.get('id')}` — {title}: user chose `{opt or '(free text)'}`{note}")
+        if others:
+            lines.append("### Answered decisions of other stories (leave them as they are, in the work and in the files): " + ", ".join(f"`{pair['item'].get('id')}`" for pair in others))
         if open_items:
             lines.append("### Open decisions waiting for the user (do not decide for them):")
             if self.answers_warning():

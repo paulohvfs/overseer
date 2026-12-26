@@ -123,6 +123,9 @@ class TestGitHub(unittest.TestCase):
         self.assertEqual({c.name: c.state for c in pull.checks}, {
             "CI: tests": "passed", "lint": "passed", "slow": "running", "gate": "stopped", "late": "failed", "deploy/preview": "passed", "scan": "running", "old": "failed",
         })
+        self.assertFalse(self.github().look(7).conflicts)
+        self.answers["pr view"] = {"state": "OPEN", "mergeable": "CONFLICTING"}
+        self.assertTrue(self.github().look(7).conflicts)
         self.answers["pr view"] = {"state": "OPEN", "mergeCommit": None, "statusCheckRollup": None}
         self.assertEqual(self.github().look(7).checks, ())
         self.answers["pr view"] = [1]

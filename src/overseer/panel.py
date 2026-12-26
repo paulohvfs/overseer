@@ -43,7 +43,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, stories_of, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, is_heard, questions_of, stories_of, view
 from .team import JOBS, Team, load_team, save_team
 
 DEFAULT_PANEL_PORT = 4820
@@ -628,16 +628,27 @@ class Project:
             }
 
         opened, answered = store.open_and_answered()
-        return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered]
+        book = StoryBook(store.repo_root).read()
+        return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered if not is_heard(book, pair)]
 
-    def media(self, item_id: str, story: str = "") -> Dict[str, Any]:
-        """The pictures and sounds of a decision, or of the question of a story."""
-        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
-        items = map(as_decision, StoryBook(self.root).read()["stories"]) if story else store.load_items()
-        item = next((i for i in items if str(i.get("id", "")) == (story or item_id)), None)
-        if item is None:
-            raise Refused("that story is gone" if story else "that decision is gone", 404)
-        gallery = Gallery(item, store.root, self.root)
+    def media(self, item_id: str, story: str = "", question: str = "") -> Dict[str, Any]:
+        """The pictures, clips and sounds of a decision, or of what a story asks: its own question, or a decision that is
+        only on its branch."""
+        store, book = DecisionStore(self.root, decisions_dir=self.config().decisions_dir), StoryBook(self.root)
+        stories = book.read()["stories"]
+        if story:
+            asker = next((s for s in stories if str(s["id"]) == story), None)
+            if asker is None or (question and all(q["question"] != question for q in questions_of(asker))):
+                raise Refused("that question is gone", 404)
+            item = as_decision(asker)
+        else:
+            found = next((i for i in store.load_items() if str(i.get("id", "")) == item_id), None)
+            if found is None:
+                raise Refused("that decision is gone", 404)
+            item, question = found, _question_digest(found)
+            asker = next((s for s in stories if s["status"] == "waiting" and item_id in s["decisions"]), None)
+        kept = book.shown_by(asker["id"], question) if asker and question else None
+        gallery = Gallery.kept(kept) if kept and (story or kept.is_dir()) else Gallery(item, store.root, self.root)
         for ref, source in gallery.sources.items():
             if source[1]:
                 self._packed[ref] = source
@@ -861,7 +872,7 @@ class Project:
             raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
         does: Dict[str, Callable[[], Any]] = {
             "add": lambda: book.add(told("text"), told("done_when"), told("about"), epic), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when"), epic=epic), "remove": lambda: book.remove(n),
-            "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text"), told("option")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
+            "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about")), "remove epic": lambda: book.remove_epic(n),
             "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False),
         }
@@ -1026,7 +1037,7 @@ class Panel:
         if path == "/api/about":
             return project.about(query.get("agent", ""))
         if path == "/api/media":
-            return project.media(query.get("id", ""), query.get("story", ""))
+            return project.media(query.get("id", ""), query.get("story", ""), query.get("question", ""))
         if path == "/api/commit":
             return project.commit(query.get("sha", ""))
         if path == "/api/since":

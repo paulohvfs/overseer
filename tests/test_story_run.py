@@ -15,7 +15,8 @@ from unittest import mock
 from overseer import live, story_loop
 from overseer.decisions import DecisionStore
 from overseer.forge import Check, ForgeError, Place, Pull
-from overseer.stories import StoryBook
+from overseer.media import Gallery
+from overseer.stories import StoryBook, questions_of
 
 from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
 
@@ -53,6 +54,7 @@ class FakeGitHub:
         self.refuses = ""
         self.out_of_minutes = ""
         self.dropped: List[str] = []
+        self.conflicts: Callable[[], bool] = lambda: False
 
     def connect(self) -> "FakeGitHub":
         return self
@@ -65,7 +67,7 @@ class FakeGitHub:
     def look(self, number: int) -> Pull:
         pull = self.pulls[number]
         head = git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}", check=False)
-        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head))  # type: ignore[arg-type]
+        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head), self.conflicts())  # type: ignore[arg-type]
 
     def not_started(self, _check: Check) -> str:
         return self.out_of_minutes
@@ -149,6 +151,9 @@ class StoryCase(unittest.TestCase):
 
     def status(self) -> Dict[str, str]:
         return {s["title"]: s["status"] for s in self.book.read()["stories"]}
+
+    def phase(self) -> object:
+        return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("phase")
 
     def built(self) -> List[str]:
         return [title_in(text) for _p, role, text in self.h.prompts if role.startswith("implement") and "nothing beyond it" in text]
@@ -236,9 +241,6 @@ class TestStoryRun(StoryCase):
         self.assertTrue(wait_for(lambda: self.phase() == "waiting"), self.h.notices())
         self.assertEqual(self.status(), {"Light the pier": "proposed", "Ring the bell": "proposed"})
         self.assertIn("/stories approve starts them", self.h.notices())
-
-    def phase(self) -> object:
-        return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("phase")
 
     def test_an_answer_that_comes_while_an_agent_plans_is_not_missed(self) -> None:
         self.plans = [a_plan("Light the pier", asks={"Light the pier": "White or amber?"})]
@@ -439,6 +441,149 @@ class TestPullRequests(StoryCase):
         self.book.reply(1, "Amber")
         self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
         self.assertIn("light-the-pier.txt", self.h.origin_files())
+
+    def asks_with_a_picture(self, decisions_dir: str, rounds: int = 1) -> DecisionStore:
+        """The first story draws a beam and asks about it, as often as `rounds` says, before it is built."""
+        store, turn, left = DecisionStore(self.h.repo, decisions_dir=decisions_dir), self.turn, [rounds]
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and title_in(prompt) == "Light the pier":
+                left[0] -= 1
+                asked = [{"id": "beam", "title": "Which beam?", "media": [{"file": "art/beam.png", "label": "Tonight"}], "options": [{"id": "white", "text": "White"}, {"id": "amber", "text": "Amber"}]}]
+                store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                store.items_path.write_text(json.dumps(asked if left[0] >= 0 else []), encoding="utf-8")
+                if left[0] >= 0:
+                    (h.repo / "art").mkdir(exist_ok=True)
+                    (h.repo / "art" / "beam.png").write_bytes(b"PNG beam")
+                    return reply(provider, role, out, "OVERSEER_NEXT: PAUSE_FOR_USER: Waits for approval in beam")
+            return turn(h, provider, role, prompt, out)
+
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.h.new_overseer(asks, decisions_dir=decisions_dir)
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"} and self.phase() == "waiting"), self.h.notices())
+        return store
+
+    def test_a_question_that_is_only_on_the_branch_of_a_story_stays_with_it(self) -> None:
+        store = self.asks_with_a_picture("asks", rounds=2)
+        self.assertEqual((git(self.h.repo, "branch", "--show-current"), store.open_and_answered()[0], (self.h.repo / "art").exists()), ("main", [], False))
+        for answer, times in (("Brighter, please", 1), ("amber", 2)):  # it asks again as it was, after the first
+            with self.subTest(answer=answer):
+                self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "waiting" and self.phase() == "waiting"), self.h.notices())
+                self.assertEqual(self.built().count("Light the pier"), times)  # it is not built again without an answer
+                story = self.book.read()["stories"][0]
+                [asked] = questions_of(story)
+                self.assertEqual((asked["title"], asked["media"], story["decisions"]), ("Which beam?", True, []))
+                place = self.book.shown_by(1, asked["question"])
+                assert place is not None
+                shown = Gallery.kept(place).groups[0]["pieces"][0]["versions"][0]
+                self.assertEqual((shown["label"], pathlib.Path(shown["image"]).read_bytes()), ("Tonight", b"PNG beam"))
+                self.book.reply(1, answer)
+                self.assertFalse(place.exists())
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        prompt = [text for _p, role, text in self.h.prompts if role.startswith("implement") and title_in(text) == "Light the pier"][-1]
+        self.assertIn("Which beam? (decision `beam`)\nAnswer: Brighter, please\n\nWhich beam? (decision `beam`)\nAnswer: Amber (`amber`)", prompt)
+        self.assertIn("take it out of the open ones", prompt)
+
+    def test_a_question_outside_of_git_keeps_the_picture_that_is_on_the_branch(self) -> None:
+        store = self.asks_with_a_picture("")
+        story, [asked] = self.book.read()["stories"][0], store.open_and_answered()[0]
+        self.assertEqual((story["decisions"], story["questions"], (self.h.repo / "art").exists()), (["beam"], [], False))
+        places = list((live.project_dir(self.h.repo) / "questions").iterdir())  # type: ignore[operator]
+        self.assertEqual([Gallery.kept(place).told()["gone"] for place in places], [[]])
+        store.answer(asked["id"], "white", "")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        self.assertFalse(places[0].exists())
+
+    def test_what_the_user_decides_is_built_as_stories_of_their_own(self) -> None:
+        store, turn, asked = DecisionStore(self.h.repo, decisions_dir="asks"), self.turn, [{"id": n, "title": f"Shall the {n} move?", "options": [{"id": "do", "text": "Yes"}]} for n in ("lamp", "rope")]
+
+        def leaves(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement"):
+                left = asked if title_in(prompt) == "Light the pier" else [item for item in store.load_items() if f"(decision `{item['id']}`)" not in prompt]
+                store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                store.items_path.write_text(json.dumps(left), encoding="utf-8")
+            return turn(h, provider, role, prompt, out)
+
+        self.plans = [a_plan("Light the pier")]
+        self.h.new_overseer(leaves, decisions_dir="asks")
+        self.go(always=True)
+        self.assertEqual((self.status(), [i["id"] for i in store.open_and_answered()[0]]), ({"Light the pier": "done"}, ["lamp", "rope"]), self.h.notices())
+        store.answer("lamp", "do", "")
+        store.answer("rope", "do", "Slowly")
+        self.h.prompts.clear()
+        self.go(always=True)
+        self.assertEqual(self.status(), {"Light the pier": "done", "Shall the lamp move? Yes": "done", "Shall the rope move? Yes": "done"}, self.h.notices())
+        self.assertEqual({s["epic"] for s in self.book.read()["stories"]}, {self.book.read()["stories"][0]["epic"]})
+        [lamp, rope] = [text for _p, role, text in self.h.prompts if role.startswith("implement")]
+        self.assertIn("### Newly answered decisions (apply now and clear from `decisions.json`):\n- `lamp` — Shall the lamp move?: user chose `do`\n### Answered decisions of other stories (leave them as they are, in the work and in the files): `rope`", lamp)
+        self.assertIn("- `rope` — Shall the rope move?: user chose `do` (note: Slowly)", rope)
+        for text in [text for _p, role, text in self.h.prompts if role == "plan"]:
+            self.assertNotIn("apply now", text)
+        self.assertEqual(store.load_items(), [])
+
+    def signs(self, resolves: bool = True) -> None:
+        """Each story writes its name at the top of the same list. The first one asks something first."""
+        turn, asked = self.turn, []
+
+        def writes(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement"):
+                names, title = h.repo / "names.txt", title_in(prompt)
+                before = names.read_text(encoding="utf-8") if names.exists() else ""
+                if resolves:
+                    before = re.sub(r"(?m)^(<{7}|={7}|>{7}).*\n", "", before)
+                names.write_text((f"{title}\n" if title not in before else "") + before, encoding="utf-8")
+                if title == "Light the pier" and not asked:
+                    asked.append(title)
+                    return reply(provider, role, out, "OVERSEER_NEXT: PAUSE_FOR_USER: White or amber?")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(writes)
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"} and self.phase() == "waiting"), self.h.notices())
+        self.h.prompts.clear()
+        self.book.reply(1, "Amber")
+
+    def test_a_branch_that_waited_gets_what_was_merged_meanwhile(self) -> None:
+        self.signs()
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        self.assertIn("overseer/light-the-pier has what was merged into main since. Both changed names.txt", self.h.notices())
+        [built] = [text for _p, role, text in self.h.prompts if role.startswith("implement")]
+        self.assertIn("still have the conflict markers of git: `names.txt`", built)
+        self.assertEqual(git(self.h.repo, "show", "origin/main:names.txt").splitlines(), ["Light the pier", "Ring the bell"])
+        self.assertIn("ring-the-bell.txt", self.h.origin_files())
+        [review] = self.h.review_prompts()  # it has the work of this story, and not what others did
+        others = git(self.h.repo, "log", "--format=%H", "--grep=^Ring the bell$", "origin/main")
+        self.assertIn(f"Review the commits `{others}..", review)
+
+    def test_a_conflict_that_nobody_resolved_goes_to_the_user(self) -> None:
+        self.signs(resolves=False)
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "waiting" and self.phase() == "waiting"), self.h.notices())
+        self.assertEqual(self.book.read()["stories"][0]["why"], "It still has conflicts with main in names.txt")
+        self.assertEqual(len(self.github.pulls), 1)  # only that of the other one
+
+    def test_a_conflict_that_github_sees_goes_back_to_an_agent(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        came: List[str] = []
+
+        def conflicts() -> bool:
+            if not came:  # somebody pushes to main while CI runs
+                tree = git(self.h.repo, "rev-parse", "origin/main^{tree}")
+                blob = subprocess.run(["git", "-C", str(self.h.repo), "hash-object", "-w", "--stdin"], input="other\n", capture_output=True, text=True, check=True).stdout.strip()
+                listing = git(self.h.repo, "ls-tree", tree) + f"\n100644 blob {blob}\tlight-the-pier.txt\n"
+                made = subprocess.run(["git", "-C", str(self.h.repo), "mktree"], input=listing, capture_output=True, text=True, check=True).stdout.strip()
+                came.append(git(self.h.repo, "commit-tree", made, "-p", "origin/main", "-m", "Other work"))
+                git(self.h.repo, "push", "-q", "origin", f"{came[0]}:refs/heads/main")
+                return True
+            return git(self.h.repo, "merge-base", "--is-ancestor", came[0], "origin/overseer/light-the-pier", check=False) != ""
+
+        self.github.conflicts = conflicts
+        self.go(always=True)
+        self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
+        self.assertIn("The pull request has a conflict with main. It goes back to an agent", self.h.notices())
+        self.assertIn("still have the conflict markers of git: `light-the-pier.txt`", [text for _p, role, text in self.h.prompts if role.startswith("implement")][1])
+        self.assertIn(came[0], git(self.h.repo, "log", "--format=%H", "origin/main"))
 
     def test_the_user_merges(self) -> None:
         self.book.choose(merge="you")

@@ -1,4 +1,4 @@
-"""The pictures and sounds that a pending decision is about, so that the user decides with them in view.
+"""The pictures, clips and sounds that a pending decision is about, so that the user decides with them in view.
 
 Agents write the decisions, so `media` is read in every form that makes sense: the path of a file, a list of them,
 `{"file": …, "label": …}`, or a whole gallery with groups and pieces, each in several versions. An option of the decision
@@ -10,18 +10,23 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import pathlib
-from typing import Any, Dict, List, Optional, Tuple
+import shutil
+from typing import Any, Collection, Dict, Iterator, List, Optional, Tuple
 
 from .activity import ASSET_SUFFIXES
 from .decisions import _option_id
 from .live import read_json
+from .state import atomic_write_json, private_dir
 
 MAX_PACK_BYTES = 60 * 1024 * 1024
 MAX_PIECES = 200
 _FOLDERS = ("", "media", "midia", "spec")
 _TYPES = frozenset(ASSET_SUFFIXES.values())
-# A picture or a sound: where it is, and its place in a pack when it is not a file of its own.
+_NAMES = ("media", "midia", "images", "image", "videos", "video", "sounds", "sound")  # where a decision or an option says what it shows
+_KEPT = "gallery.json"
+# A picture, a clip or a sound: where it is, and its place in a pack when it is not a file of its own.
 Source = Tuple[pathlib.Path, str]
 
 
@@ -47,12 +52,12 @@ class Gallery:
         self.groups: List[Dict[str, Any]] = []
         self.options: Dict[str, List[Dict[str, Any]]] = {}
         self._pieces = 0
-        given = _first(item, "media", "midia", "images", "image", "sounds", "sound")
+        given = _first(item, *_NAMES)
         found = self._named(given) if isinstance(given, str) and pathlib.PurePath(given).suffix.lower() not in ASSET_SUFFIXES else None
         self._add(found[0] if found else given, found[1] if found else root)
         for option in _list(item.get("options") or item.get("opcoes")):
             if isinstance(option, dict):
-                shown = self._shown(_first(option, "media", "midia", "images", "image", "img", "sounds", "sound"), root, "", by_file=False)
+                shown = self._shown(_first(option, *_NAMES, "img"), root, "", by_file=False)
                 if shown:
                     self.options[_option_id(option)] = shown
 
@@ -124,19 +129,21 @@ class Gallery:
             self.groups.append({"title": _text(_first(group, "title", "titulo")), "now": now, "pieces": pieces})
 
     def _shown(self, given: Any, at: pathlib.Path, pack: str, by_file: bool = True) -> List[Dict[str, Any]]:
-        """Versions of one thing, side by side: each has a picture, sounds, or both. One without a label gets the name of
+        """Versions of one thing, side by side: each has a picture, a clip, sounds, or more of them. One without a label gets the name of
         its file, except in an option, which says by itself what it is."""
         versions = []
         for n, entry in enumerate(_list(given)):
             entry = {"file": entry} if isinstance(entry, str) else entry
             if not isinstance(entry, dict):
                 continue
-            files = [_first(entry, "image", "img", "file", "path", "arquivo"), _first(entry, "sound", "som")]
-            picture, sounds = "", []
+            files = [_first(entry, "image", "img", "file", "path", "arquivo"), _first(entry, "video"), _first(entry, "sound", "som")]
+            picture, clip, sounds = "", "", []
             for file in files:
                 kind, ref = self._source(file, at, pack)
                 if kind.startswith("image/"):
                     picture = ref
+                elif kind.startswith("video/"):
+                    clip = ref
                 elif ref:
                     sounds.append(["", ref])
             for sound in _list(_first(entry, "sounds", "sons")):
@@ -144,10 +151,10 @@ class Gallery:
                 ref = self._source(file, at, pack)[1]
                 if ref:
                     sounds.append([_text(label), ref])
-            if picture or sounds:
+            if picture or clip or sounds:
                 named = next((pathlib.PurePath(f).stem for f in files if isinstance(f, str) and not f.startswith("#")), "")
                 label = _text(_first(entry, "label", "rotulo", "name", "nome")) or (named if by_file else "")
-                versions.append({"id": _text(entry.get("id")) or label or str(n + 1), "label": label, "image": picture, "sounds": sounds})
+                versions.append({"id": _text(entry.get("id")) or label or str(n + 1), "label": label, "image": picture, "video": clip, "sounds": sounds})
         return versions
 
     def _source(self, file: Any, at: pathlib.Path, pack: str) -> Tuple[str, str]:
@@ -177,6 +184,40 @@ class Gallery:
     def told(self) -> Dict[str, Any]:
         return {"groups": self.groups, "options": self.options, "gone": [ref for ref, (path, _) in self.sources.items() if not path.is_file()]}
 
+    def keep(self, into: pathlib.Path, leaving: Collection[pathlib.Path]) -> None:
+        """For a decision that is only on the branch of a story: what it shows, for when the checkout is on another branch.
+        The files in `leaving` go with the branch, so there is a copy of them. The others stay where they are."""
+        shutil.rmtree(into, ignore_errors=True)
+        private_dir(into)
+        copies: Dict[pathlib.Path, pathlib.Path] = {}
+        for number, path in enumerate(sorted({path for path, _ in self.sources.values()} & set(leaving))):
+            copy = into / f"{number}{path.suffix.lower()}"
+            copies[path] = copy
+            with contextlib.suppress(OSError):  # it is told as gone then: at its own place, the other branch may have another one
+                shutil.copyfile(path, copy)
+        named = {ref: f"{copies.get(path, path)}{entry}" for ref, (path, entry) in self.sources.items()}
+        for version in self._versions():
+            version.update(image=named.get(version["image"], ""), video=named.get(version["video"], ""), sounds=[[label, named[ref]] for label, ref in version["sounds"]])
+        self.sources = {named[ref]: (copies.get(path, path), entry) for ref, (path, entry) in self.sources.items()}
+        atomic_write_json(into / _KEPT, {"groups": self.groups, "options": self.options, "sources": {ref: [str(path), entry] for ref, (path, entry) in self.sources.items()}})
+
+    def _versions(self) -> Iterator[Dict[str, Any]]:
+        for group in self.groups:
+            yield from group["now"]
+            for piece in group["pieces"]:
+                yield from piece["versions"]
+        for shown in self.options.values():
+            yield from shown
+
+    @classmethod
+    def kept(cls, at: pathlib.Path) -> "Gallery":
+        """What `keep` left there. It is empty when that is gone."""
+        gallery, data = cls({}, at, at), read_json(at / _KEPT)
+        if isinstance(data, dict):
+            gallery.groups, gallery.options = data["groups"], data["options"]
+            gallery.sources = {ref: (pathlib.Path(path), entry) for ref, (path, entry) in data["sources"].items()}
+        return gallery
+
 
 _last_pack: Tuple[Tuple[str, float], Dict[str, Any]] = (("", 0.0), {})
 
@@ -205,6 +246,5 @@ def packed_file(source: Source) -> Optional[Tuple[bytes, str]]:
 
 def has_media(item: Dict[str, Any]) -> bool:
     """Whether there may be something to show. It is asked for every decision in each look at the page, so it opens no file."""
-    names = ("media", "midia", "images", "image", "sounds", "sound")
     options = _list(item.get("options") or item.get("opcoes"))
-    return _first(item, *names) is not None or any(isinstance(o, dict) and _first(o, *names, "img") is not None for o in options)
+    return _first(item, *_NAMES) is not None or any(isinstance(o, dict) and _first(o, *_NAMES, "img") is not None for o in options)

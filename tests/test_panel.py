@@ -18,7 +18,9 @@ from unittest import mock
 
 from overseer import accounts, live, orchestrator, panel, story_loop, tell, ui
 from overseer.config import OverseerConfig
+from overseer.decisions import DecisionStore
 from overseer.alerts import news
+from overseer.media import Gallery
 from overseer.quotas import ProviderQuota
 from overseer.stories import Plan, StoryBook
 from overseer.team import TEAM_NAME, Team, load_team
@@ -535,6 +537,35 @@ class TestStories(PanelCase):
         self.assertEqual(self.do("reply", 1, option="C")[0], 409)
         self.assertEqual(self.do("reply", 1, option="B", text="Dimmed")[0], 200)
         self.assertEqual(self.told()["stories"][0]["said"], "Which lamp?\nAnswer: Amber\nDimmed")
+
+    def test_a_question_that_is_only_on_the_branch_of_a_story(self) -> None:
+        self.plan("A", approved=True)
+        (self.h.repo / "white.png").write_bytes(b"old")
+        asks = [{"id": "lamp", "title": "Which lamp?", "media": "white.png", "options": [{"id": "white", "text": "White"}]}, {"id": "rope", "title": "Which rope?"}]
+        self.book.update(1, status="waiting", why="Waits for approval", questions=asks)
+        [story] = self.told()["stories"]
+        lamp, rope = story["questions"]
+        self.assertEqual((lamp["title"], lamp["media"], rope["options"]), ("Which lamp?", True, []))
+        place = self.book.shown_by(1, lamp["question"])
+        assert place is not None
+        (self.h.repo / "white.png").write_bytes(b"new")
+        Gallery(asks[0], self.h.repo, self.h.repo).keep(place, [self.h.repo.resolve() / "white.png"])
+        (self.h.repo / "white.png").write_bytes(b"old")
+        [shown] = self.get("media", story="1", question=lamp["question"])["groups"][0]["pieces"][0]["versions"]
+        self.assertEqual(self.ask(f"/api/file?project={self.id}&path={shown['image']}"), (200, b"new"))
+        self.assertEqual(self.ask(f"/api/media?project={self.id}&story=1&question=../..")[0], 404)
+        self.assertEqual(self.do("reply", 1, option="white", question=rope["question"])[0], 409)
+        self.assertEqual(self.do("reply", 1, option="white", question=lamp["question"])[0], 200)
+        self.assertEqual([q["title"] for q in self.told()["stories"][0]["questions"]], ["Which rope?"])
+
+    def test_an_answer_that_a_story_has_waits_for_no_agent(self) -> None:
+        store = DecisionStore(self.h.repo)
+        store.items_path.parent.mkdir(exist_ok=True)
+        store.items_path.write_text(json.dumps([{"id": "rope", "title": "Which rope?"}]), encoding="utf-8")
+        store.answer("rope", "", "The old one")
+        self.assertEqual([d["answer"] for d in self.get("overview")["decisions"]], ["The old one"])
+        [made] = self.book.decided(store.open_and_answered()[1])
+        self.assertEqual((made["title"], self.get("overview")["decisions"]), ("Which rope? The old one", []))
 
     def test_what_it_refuses(self) -> None:
         for code, action, number, said in ((400, "explode", 1, "unknown action"), (409, "remove", 7, "no story 7"), (409, "remove", "1", "no story 0"), (409, "approve", None, "no story waits"), (409, "add", None, "say what the story is")):

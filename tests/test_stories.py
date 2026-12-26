@@ -13,8 +13,9 @@ from unittest import mock
 
 from overseer import stories
 from overseer.activity import TurnLog
+from overseer.decisions import _question_digest
 from overseer.history import opening_of
-from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, goal_of, ideas_in, plan_request, slug, stories_of, to_divide, view
+from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, goal_of, ideas_in, is_heard, plan_request, settled_by, slug, stories_of, to_divide, view
 
 
 def read_plan(text: str, names: bool = True) -> Plan:
@@ -215,6 +216,58 @@ class TestTheBook(BookCase):
         self.assertEqual(self.book.answered(["bell"]), [])
         self.assertEqual([s["title"] for s in self.book.answered(["other"])], ["A"])
         self.assertEqual(self.titles("waiting"), ["B"])
+
+    def test_a_story_goes_on_once_each_of_its_questions_has_an_answer(self) -> None:
+        a, _b = self.plan(planned("A", "B"))
+        asks = [{"id": "beam", "title": "Which beam?", "context": "It is seen from the sea", "options": [{"id": "keep", "text": "As it is"}, {"id": "B"}], "recommended": "keep"}, {"id": "bell", "titulo": "Which bell?"}]
+        self.book.update(a["id"], status="waiting", why="Waits for approval in beam", questions=asks)
+        [seen] = [s for s in self.seen()["stories"] if s["status"] == "waiting"]
+        beam, bell = seen["questions"]
+        self.assertEqual((beam["options"], beam["recommended"], beam["media"], bell["title"]), ([{"id": "keep", "text": "As it is"}, {"id": "B", "text": ""}], "keep", False, "Which bell?"))
+        self.assertEqual(asks_of(self.seen(), []), {f"{a['id']}/Which beam?": "A: Which beam?"})
+        for option, question in (("C", beam["question"]), ("keep", bell["question"]), ("keep", "of another time")):
+            with self.subTest(option=option, question=question):
+                self.assertRaisesRegex(StoryRefused, "asks something else now", self.book.reply, a["id"], "", option, question)
+        kept = self.book.shown_by(a["id"], beam["question"])
+        assert kept is not None
+        kept.mkdir(parents=True)
+        after = self.book.reply(a["id"], "The old one", "", bell["question"])
+        self.assertEqual((after["status"], [q["id"] for q in after["questions"]], kept.exists()), ("waiting", ["beam"], True))
+        self.book.update(a["id"], decisions=["lamp"])
+        self.assertEqual((self.book.answered([]), self.titles("waiting")), ([], ["A"]))  # that decision has its answer, and the question has none
+        kept.mkdir(exist_ok=True)
+        self.book.update(a["id"], decisions=["lamp"])
+        after = self.book.reply(a["id"], "KEEP")
+        self.assertEqual((after["status"], after["questions"], kept.exists(), [s["title"] for s in self.book.answered([])]), ("waiting", [], False, ["A"]))  # now it is the other way round
+        self.book.update(a["id"], status="waiting", questions=asks[:1], said="Which bell? (decision `bell`)\nAnswer: The old one")
+        kept.mkdir()
+        after = self.book.reply(a["id"], "KEEP")
+        self.assertEqual((after["status"], after["questions"], kept.exists()), ("todo", [], False))
+        self.assertEqual(after["said"], "Which bell? (decision `bell`)\nAnswer: The old one\n\nWhich beam? (decision `beam`)\nAnswer: As it is (`keep`)")
+        self.assertIn("take it out of the open ones", goal_of(after, None))
+        self.book.update(a["id"], status="waiting", questions=asks, said="")
+        after = self.book.reply(a["id"], "")  # try again as it is
+        self.assertEqual((after["status"], after["questions"], after["said"]), ("todo", [], ""))
+
+    def test_an_answer_goes_to_the_story_that_waits_for_it_or_becomes_one(self) -> None:
+        a, b = self.plan(planned("A", "B"))
+        beam = {"item": {"id": "beam", "title": "Which beam?", "options": [{"id": "amber", "text": "Amber"}]}, "answer": {"opcao": "amber", "nota": "But dimmed"}}
+        shake = {"item": {"id": "shake", "titulo": "Less shaking in the settings", "contexto": "It moves by 12 px", "opcoes": [{"id": "do", "texto": "Do it"}]}, "answer": {"option": "do"}}
+        name = {"item": {"id": "name", "title": "What is its name?"}, "answer": {"note": "Ada\nof the sea"}}
+        self.book.update(a["id"], status="waiting", why="Which?", decisions=["beam"])
+        self.assertEqual([self.book.decided([beam]), self.book.answered(["beam"], [])], [[], []])
+        self.assertEqual([s["title"] for s in self.book.answered([], [beam, shake])], ["A"])
+        told = next(s for s in self.book.read()["stories"] if s["id"] == a["id"])
+        self.assertEqual((told["said"], settled_by(told)), ("Which beam? (decision `beam`)\nAnswer: Amber (`amber`)\nBut dimmed", ["beam"]))
+        self.book.opened_by(b["id"], [_question_digest(shake["item"])])
+        made = self.book.decided([beam, shake, name])
+        self.assertEqual([(s["title"], s["by"], s["epic"], s["status"]) for s in made], [("Less shaking in the settings: Do it", "user", b["epic"], "todo"), ("What is its name? Ada", "user", None, "todo")])
+        self.assertEqual((made[0]["about"], made[0]["said"]), ("It moves by 12 px\n\nIt was asked in “B”.", "Less shaking in the settings (decision `shake`)\nAnswer: Do it (`do`)"))
+        self.assertEqual(self.titles("todo"), ["Less shaking in the settings: Do it", "What is its name? Ada", "A", "B"])
+        self.assertEqual(self.book.decided([beam, shake, name]), [])
+        self.assertTrue(is_heard(self.book.read(), shake))
+        shake["answer"] = {"option": "do", "note": "Off at first"}
+        self.assertEqual([is_heard(self.book.read(), shake), len(self.book.decided([shake]))], [False, 1])  # it was asked again, or answered in another way
 
     def test_ideas(self) -> None:
         self.plan(planned("A"))

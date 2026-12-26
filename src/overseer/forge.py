@@ -56,6 +56,7 @@ class Pull:
     head: str = ""
     merged_as: str = ""
     checks: Tuple[Check, ...] = ()
+    conflicts: bool = False  # with the branch that it goes into: GitHub runs no CI then
 
 
 def _named_in_ssh(host: str) -> str:
@@ -189,12 +190,12 @@ class GitHub:
         return Pull(int(made[1]), made[0])
 
     def look(self, number: int) -> Pull:
-        data = self._json("pr", "view", str(number), "-R", self._repo, "--json", "number,url,state,headRefOid,mergeCommit,statusCheckRollup", what=f"GitHub does not tell how pull request {number} is")
+        data = self._json("pr", "view", str(number), "-R", self._repo, "--json", "number,url,state,headRefOid,mergeCommit,mergeable,statusCheckRollup", what=f"GitHub does not tell how pull request {number} is")
         if not isinstance(data, dict):
             raise ForgeError(f"GitHub does not tell how pull request {number} is")
         merged = data.get("mergeCommit")
         checks = [_check(raw) for raw in data.get("statusCheckRollup") or [] if isinstance(raw, dict)]
-        return Pull(number, str(data.get("url") or ""), str(data.get("state") or "OPEN"), str(data.get("headRefOid") or ""), str(merged.get("oid") or "") if isinstance(merged, dict) else "", _latest(checks))
+        return Pull(number, str(data.get("url") or ""), str(data.get("state") or "OPEN"), str(data.get("headRefOid") or ""), str(merged.get("oid") or "") if isinstance(merged, dict) else "", _latest(checks), data.get("mergeable") == "CONFLICTING")
 
     def log_of(self, check: Check) -> str:
         """The end of what a check that failed said, or "" when it does not run in GitHub Actions."""

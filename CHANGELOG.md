@@ -15,10 +15,15 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - You approve a plan, change it, or ask for another one before it is built. A nonstop run begins without asking only when the epic is yours or comes from your guide.
 - You add stories of your own, to any epic or to none, also while a run goes on, and make stories of the ideas that the agents leave. An idea says what is there today, what to do and why, and stays until you add or dismiss it.
 - A story goes straight to the branch, or gets a pull request of its own through the GitHub CLI. Overseer waits for CI, has an agent fix what fails, and merges it if you choose that. It merges only the approved commit, after CI passed.
-- A story that needs you is set aside with the reason, or with a question and the answers to choose from, and the run goes on with the others. The page, the terminal and the alerts tell you.
+- A story that needs you is set aside with the reason, or with a question and the answers to choose from, and the run goes on with the others. The page, the terminal and the alerts tell you. What it made on its branch and asks about is shown with the question.
+- An answer that no story waits for becomes a story of its own.
+- A story that waited gets what was merged meanwhile, and an agent resolves the conflicts before the pull request is opened.
+- Decisions and answers show video clips too, next to images and sounds.
 
 ### Changed
 
+- The name of an option is shown only when it is a letter or a number. Before, one could read "keep. Keep it".
+- On a phone, the answers of a question come after its pictures and do not cover them.
 - The option that an agent recommends is green, without the word next to it. Options with a picture are side by side.
 - The link to everything that an agent did in its turn says "See all it did".
 - The names of new files, and what a story comes after, are shown whole.

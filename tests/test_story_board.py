@@ -13,7 +13,7 @@ from unittest import mock
 
 from overseer.orchestrator import Overseer
 from overseer.stories import Plan, StoryBook, stories_of, view
-from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, epic_rows, idea_rows, one_epic, show, story_rows, usage
+from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, epic_rows, idea_rows, one_epic, one_story, show, story_rows, usage
 from overseer.ui import visible_len
 
 from .helpers import CliCase, Harness, implement_then_approve, run_repl
@@ -97,7 +97,17 @@ class TestRows(BoardCase):
         self.assertIn("It is not finished. The next run goes on with it", "\n".join(self.rows()))
         self.book.update(4, options=[{"text": "The bell of the ship", "media": ""}, {"text": "The bell of the church", "media": ""}], recommended=1)
         self.assertIn("Which bell should ring?\n       A  The bell of the ship (recommended)\n       B  The bell of the church\n       /stories reply 4 <A, B, or in words>", "\n".join(self.rows()))
-        self.book.update(4, decisions=["bell"], options=[])
+        asks = [{"id": "ring", "title": "Is this the sound?", "context": "It is heard from the sea.", "media": "bell.mp3", "options": [{"id": "keep", "text": "Keep it"}, {"id": "no", "text": "Another one"}]}]
+        self.book.update(4, questions=asks)
+        under = "       keep  Keep it\n       no    Another one\n       It has pictures, clips or sounds. See them in the panel: overseer panel\n"
+        self.assertIn(f"Is this the sound?\n{under}       /stories reply 4 <keep, no, or in words>", "\n".join(self.rows()))
+        self.assertIn("  ! Is this the sound?\n    It is heard from the sea.\n    keep  Keep it", "\n".join(one_story(view(self.book.read()), 4, cols=100, shell=False, color=False)))
+        narrow = "\n".join(self.rows(cols=48))
+        self.assertIn("       keep  Keep it\n", narrow)
+        self.assertIn("       It has pictures, clips or sounds. See\n       them in the panel: overseer panel\n", narrow)
+        self.book.update(4, options=[{"text": "The bell of the ship that comes home last", "media": ""}, {"text": "None", "media": ""}], questions=[], why="Which of all the bells of the harbor should ring?")
+        self.assertIn("       Which of all the bells of the harbor\n       should ring?\n       A  The bell of the ship that comes home\n          last", "\n".join(self.rows(cols=48)))
+        self.book.update(4, decisions=["bell"], options=[], questions=[], why="Which bell should ring?")
         self.assertIn("Which bell should ring?\n       /decisions", "\n".join(self.rows(opened=["bell"])))
 
     def test_it_fits_in_every_terminal(self) -> None:

@@ -9,14 +9,18 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from .decisions import _question_digest
 from .forge import Check, ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import find_guide
+from .media import Gallery, has_media
 from .stories import (
     BRANCH_FOLDER,
     PlanProblem,
     Story,
     StoryBook,
+    asked_before,
     ci_problem,
+    conflict_with,
     done_when_in,
     epic_of,
     goal_of,
@@ -25,6 +29,7 @@ from .stories import (
     plan_request,
     read_plan,
     rules_of,
+    settled_by,
     slug,
     to_divide,
     when_done,
@@ -61,6 +66,9 @@ class StoryTurns:
     def goal(self) -> str:
         data, story = self._story()
         return goal_of(story, epic_of(data, story), self.extra)
+
+    def settles(self) -> List[str]:
+        return settled_by(self._story()[1])
 
     def rules(self) -> List[str]:
         return rules_of(self._story()[1], nonstop=bool(self._overseer._always))
@@ -245,8 +253,13 @@ class StoryLoop:
     def _settle(self) -> None:
         """What the user did meanwhile: answers to decisions, and pull requests that were merged or closed."""
         o = self.o
-        for story in self.book.answered(item["id"] for item in o.decisions.open_and_answered()[0] if isinstance(item.get("id"), str)):
-            self._tell(f"“{story['title']}” goes on with your answer", "ok")
+        away = self.by_pull and o.current_branch() != self._base  # the open decisions are those of a story there
+        if not away:
+            opened, answers = o.decisions.open_and_answered()
+            for story in self.book.answered([str(item.get("id")) for item in opened], answers):
+                self._tell(f"“{story['title']}” goes on with your answer", "ok")
+            for story in self.book.decided(answers):
+                self._tell(f"What you decided is a story now: “{story['title']}”", "ok")
         for story in self.book.read()["stories"]:
             if story["status"] != "ready":
                 continue
@@ -283,9 +296,14 @@ class StoryLoop:
                 return "stopped"
             turns = StoryTurns(o, self.book, story["id"], may_leave=self._may_leave)
             failed: Optional[Check] = None
+            o._goes_into = f"refs/remotes/{self._remote}/{self._base}" if self.by_pull else ""
+            result, both = "", []
             for fixes in range(MAX_CI_FIXES + 1):
-                opened = {str(item.get("id")) for item in o.decisions.open_and_answered()[0]}
+                opened = set(map(_question_digest, self._open()))
                 story = self._read(story["id"])
+                if self.by_pull and (result == "conflicts" or not story["built"]):
+                    both = self._bring_in(story)
+                    turns.extra = conflict_with(self._base, both) if both else turns.extra
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
                     self.book.update(story["id"], built="", stage="")
                     o._story = turns
@@ -294,27 +312,61 @@ class StoryLoop:
                     finally:
                         o._story = None
                     if turns.result in ("asks", "failed") and self._may_leave():
-                        still = [str(item.get("id")) for item in o.decisions.open_and_answered()[0] if str(item.get("id")) not in opened] if turns.result == "asks" else []
-                        return "aside" if self._set_aside(story, turns.why, still) else "stopped"
+                        asked = self._open() if turns.result == "asks" else []
+                        asked = [item for item in asked if _question_digest(item) not in opened] or [item for item in asked if asked_before(story, item)]
+                        return "aside" if self._set_aside(story, turns.why, asked) else "stopped"
                     if turns.result != "built":
                         return "stopped"
                     if turns.extra and o.head_sha() == story["built"]:
                         return "aside" if self._set_aside(story, f"CI does not pass ({failed.name if failed else ''}), and the agent found nothing to fix", []) else "stopped"
+                    left = self._still_marked(both)
+                    if left:
+                        return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
                     story = self.book.update(story["id"], built=o.head_sha())
+                    self.book.opened_by(story["id"], [found for found in map(_question_digest, self._open()) if found not in opened])
                 if not self.by_pull:
                     return self._finish(story, None)
                 result, failed = self._deliver(story)
-                if failed is None:
+                if failed is None and result != "conflicts":
                     return result
                 if fixes == MAX_CI_FIXES:
                     break
+                if failed is None:
+                    self._tell(f"The pull request has a conflict with {self._base}. It goes back to an agent", "warn", about="back")
+                    continue
                 log = self._github.log_of(failed) if self._github else ""
                 pull = self._read(story["id"])["pr"] or {"url": ""}
                 turns.extra = ci_problem(failed.name, log, pull["url"])
                 self._tell(f"CI does not pass: {failed.name}. It goes back to an agent", "warn", about="back")
-            return "aside" if self._set_aside(story, f"CI still fails after {plural(MAX_CI_FIXES, 'fix', 'fixes')}", []) else "stopped"
+            why = f"It still has conflicts with {self._base}" if failed is None else "CI still fails"
+            return "aside" if self._set_aside(story, f"{why} after {plural(MAX_CI_FIXES, 'fix', 'fixes')}", []) else "stopped"
         finally:
+            o._goes_into = ""
             o.live.tell(story=None)
+
+    def _bring_in(self, story: Story) -> List[str]:
+        """A branch that waited gets what was merged since, or its pull request would have a conflict. Returns the files
+        that both changed in the same place: they are committed as git leaves them, for an agent to bring together."""
+        o, there = self.o, f"refs/remotes/{self._remote}/{self._base}"
+        if o._dirty_agent_paths() or not self._fetch() or o._is_settled(there, o.head_sha()):
+            return []
+        said = f"Merge {self._base} into {story['branch']}"
+        rc, _, err = o._git("merge", "--no-edit", "-m", said, there)
+        both: List[str] = []
+        if rc != 0:
+            both = [name for name in o._git("diff", "--name-only", "--diff-filter=U", "-z")[1].split("\0") if name]
+            if not both or o._git("--literal-pathspecs", "add", "--", *both)[0] != 0 or o._git("commit", "--no-verify", "-m", f"{said}, with conflicts to resolve")[0] != 0:
+                o._git("merge", "--abort")
+                self._tell(f"{story['branch']} did not get what is new on {self._base}: {plain_line(err) or 'git did not merge it'}", "warn")
+                return []
+        self._moved()
+        self._tell(f"{story['branch']} has what was merged into {self._base} since" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
+        return both
+
+    def _still_marked(self, names: List[str]) -> List[str]:
+        """Which of these files still have the markers of a conflict."""
+        found = self.o._git("--literal-pathspecs", "grep", "-lzE", "^(<{7}|>{7}) ", "HEAD", "--", *names) if names else (1, "", "")
+        return [name.partition(":")[2] for name in found[1].split("\0") if name] if found[0] == 0 else []
 
     def _read(self, number: int) -> Story:
         return next(s for s in self.book.read()["stories"] if s["id"] == number)
@@ -323,7 +375,11 @@ class StoryLoop:
         """On its own branch, what is not finished waits there. Without one it would go into the next story."""
         return self.by_pull or not (self.o._dirty_agent_paths() or self.o._unapproved_commits(self.o.head_sha()))
 
-    def _set_aside(self, story: Story, why: str, decisions: List[str]) -> bool:
+    def _open(self) -> List[Dict[str, Any]]:
+        return self.o.decisions.open_and_answered()[0]
+
+    def _set_aside(self, story: Story, why: str, asked: List[Dict[str, Any]]) -> bool:
+        """`asked` are the decisions that it opened. Those that are only on its branch stay with the story."""
         o = self.o
         if self.by_pull and o._dirty_agent_paths():
             self.o._user_paths = o._user_edits(o._signatures(o._tree_status() or {}), in_doubt=True)
@@ -331,10 +387,29 @@ class StoryLoop:
             o._user_paths = None
             if not saved:
                 return False
-        self.book.update(story["id"], status="waiting", why=why or "It could not be finished", decisions=decisions, stage="")
+        if self.by_pull:
+            self._keep(story["id"], asked)
+        story = self.book.update(story["id"], status="waiting", why=why or "It could not be finished", decisions=[] if self.by_pull else [str(item.get("id")) for item in asked], questions=asked if self.by_pull else [], stage="")
         o.loop_failed = False
         self._tell(f"“{story['title']}” needs you: {why or 'it could not be finished'}", "warn", more="/stories shows what waits")
-        return self._home()
+        if not self._home():
+            return False
+        if story["questions"]:
+            self.book.found_at_home(story["id"], {_question_digest(item): str(item.get("id")) for item in self._open()})
+        return True
+
+    def _keep(self, number: int, asked: List[Dict[str, Any]]) -> None:
+        """What the questions show goes with the branch: a copy of it stays."""
+        o = self.o
+        for item in asked:
+            place = self.book.shown_by(number, _question_digest(item))
+            if place is None or not has_media(item):
+                continue
+            root = o.decisions.repo_root
+            gallery = Gallery(item, o.decisions.root, root)
+            paths = {path.relative_to(root).as_posix(): path for path, _ in gallery.sources.values() if root in path.parents}
+            listing = o._git("--literal-pathspecs", "ls-files", "-z", "--", *paths)[1] if paths else ""
+            gallery.keep(place, [paths[name] for name in listing.split("\0") if name in paths])
 
     def _finish(self, story: Story, pull: Optional[Pull]) -> str:
         o = self.o
@@ -362,9 +437,13 @@ class StoryLoop:
             self.o.loop_failed = True
             self._tell(f"The branch was not changed: {plain_line(err)}", "error", more="The run stops, and everything stays as it is")
             return False
+        self._moved()
+        return True
+
+    def _moved(self) -> None:
+        """What the agents left in the tree is the same as before, on another commit."""
         status = self.o._tree_status() or {}
         self.o.store.set_agent_paths(self.o._dirty_agent_paths(status), self.o.head_sha(), self.o.store.get_agent_signatures())
-        return True
 
     def _home(self, *, update: bool = False) -> bool:
         """Back on the branch where the run began. False when git does not go there."""
@@ -462,8 +541,8 @@ class StoryLoop:
             self._tell(f"Pull request {pull.number} is open: {pull.url}", "ok", about="push")
         story = self.book.update(story["id"], pr={"number": pull.number, "url": pull.url}, stage="ci")
         verdict, seen, check = self._watch_ci(pull, sha)
-        if verdict in ("stopped", "failed"):
-            return "stopped", check
+        if verdict in ("stopped", "failed", "conflicts"):
+            return "conflicts" if verdict == "conflicts" else "stopped", check
         if verdict == "aside":
             return ("aside" if self._set_aside(story, str(seen), []) else "stopped"), None
         if isinstance(seen, Pull) and seen.state == "MERGED":
@@ -531,6 +610,8 @@ class StoryLoop:
                 state["done"] = "gone"
             elif seen.head and seen.head != sha:
                 state["done"] = "" if time.monotonic() - began < 60 else "!Somebody pushed to its branch since it was approved"
+            elif seen.conflicts:
+                state["done"] = "conflicts"
             elif seen.checks:
                 state["done"] = "" if any(c.state == "running" for c in seen.checks) else "judged"
             elif time.monotonic() - began >= starts:
@@ -551,6 +632,8 @@ class StoryLoop:
             return "aside", done[1:], None
         if done == "gone":
             return "passed", seen, None
+        if done == "conflicts":
+            return "conflicts", seen, None
         if done == "none":
             if has_ci and self._merges:
                 return "aside", f"CI did not start on pull request {pull.number}, and nothing is merged without it", None

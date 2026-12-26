@@ -267,7 +267,7 @@ function renew() {
   if (renewedFrom && renewedFrom !== VERSION) toast(`Overseer was updated to ${VERSION}`);
   renewedFrom = '';
   if (VERSION === data.version || Date.now() < retry || sheet.open || zoom.open || document.activeElement?.matches('textarea, input, select')) return;
-  if ([...document.querySelectorAll('audio')].some((a) => !a.paused) || [...drafts.values()].some((value) => value?.size)) return;
+  if ([...document.querySelectorAll('audio, video')].some((a) => !a.paused) || [...drafts.values()].some((value) => value?.size)) return;
   try { sessionStorage.setItem(CARRIED, JSON.stringify({ version: VERSION, drafts: [...drafts].filter(([, value]) => !(value instanceof Map)) })); } catch { if ([...drafts.values()].some((value) => value)) return; }
   location.reload();
 }
@@ -695,7 +695,9 @@ function controls(o) {
 }
 
 // --- The stories: what the epics are divided into, and how far each one is
-const askedIn = (o, s) => o.decisions.find((d) => !d.answer && s.decisions.includes(String(d.id)));
+// A decision that is only on the branch of a story is answered through the story
+const kept = (s) => (s.questions || []).map((d) => ({ ...d, id: `story-${s.id}-${d.question}`, story: s.id, more: s.questions.length - 1 }));
+const askedIn = (o, s) => o.decisions.find((d) => !d.answer && s.decisions.includes(String(d.id))) || kept(s)[0];
 // A decision that holds a story back is told with the story
 const loose = (o) => o.decisions.filter((d) => !d.answer && !o.stories.stories.some((s) => s.status === 'waiting' && s.decisions.includes(String(d.id))));
 // What only the user can settle, besides the decisions
@@ -961,7 +963,7 @@ function writeStory(o, s, into) {
     places.length ? h('label', { class: 'small soft' }, 'Epic', epic) : '', where, h('div', { class: 'acts' }, s ? h('button', { class: 'btn stop', type: 'button', onclick: drop }, 'Remove') : '', h('button', { class: 'btn main of-overseer' }, s ? 'Save' : 'Add story'))));
   title.focus();
 }
-const reply = (o, id, text, option = '') => change(o, 'reply', { id, text, option }, o.running ? 'It goes on' : 'The next run goes on with it');
+const reply = (o, id, text, option = '', d = {}) => change(o, 'reply', { id, text, option, question: d.more === undefined ? '' : d.question }, d.more ? 'Saved. The story has another question for you' : o.running ? 'It goes on' : 'The next run goes on with it');
 // What a story waits for is a question of the plan, or something that did not work
 function replyTo(o, s) {
   if (s.options.length) { openSheet(s.title, h('div', { class: 'whole' }, question(o, { ...s, id: `story-${s.id}`, story: s.id, context: s.why, why: '', question: s.why }, true))); return; }
@@ -1323,7 +1325,7 @@ function picture(o, a, before = false) {
 }
 function filled(o, a, before) {
   const pic = h('div', { class: 'pic' });
-  if (!a.type.startsWith('image/')) { pic.append(icon('i-sound')); return pic; }
+  if (!a.type.startsWith('image/')) { pic.append(icon(a.type.startsWith('video/') ? 'i-play' : 'i-sound')); return pic; }
   const img = h('img', { alt: before ? `${a.name}, before` : a.name, decoding: 'async' });
   img.addEventListener('error', () => pic.replaceChildren(h('span', { class: 'soft small' }, 'Can’t be shown')));
   picture(o, a, before).then((url) => { if (url) { img.src = url; pic.append(img); } else pic.append(h('span', { class: 'soft small' }, before ? 'No earlier version' : 'No longer there')); });
@@ -1335,11 +1337,12 @@ function asset(o, a) {
 }
 async function showAsset(o, a) {
   const facts = h('p', { class: 'soft small' }, `${a.folder} · ${size(a.bytes)} · ${clock(a.at)}`);
+  if (a.type.startsWith('video/')) { watch(o, a, a.name); return; }
   if (!a.type.startsWith('image/')) { const url = await picture(o, a); openSheet(a.name, h('div', { class: 'stack' }, facts, h('audio', { controls: true, src: url }))); return; }
   openSheet(a.name, h('div', { class: 'stack' }, facts, h('div', { class: 'compare' }, a.before ? h('figure', {}, h('figcaption', {}, 'Before'), filled(o, a, true)) : '', h('figure', {}, a.before ? h('figcaption', {}, 'After') : '', filled(o, a, false)))));
 }
 function decisions(o) {
-  const open = o.decisions.filter((d) => !d.answer);
+  const open = [...o.decisions.filter((d) => !d.answer), ...o.stories.stories.filter((s) => s.status === 'waiting').flatMap(kept)];
   const done = o.decisions.filter((d) => d.answer);
   const goesOn = o.running && o.live.phase !== 'waiting';
   const held = heldFor(o);
@@ -1371,25 +1374,26 @@ function question(o, d, whole) {
     const both = (name, id) => (name === id || !name ? id : `${name} (${id})`);
     const pieces = [...chosen].map(([id, [name, version, label]]) => `${both(name, id)}: ${both(label, version)}`);
     const said = [note.value.trim(), pieces.length ? `Chosen: ${pieces.join('; ')}.` : ''].filter(Boolean).join('\n');
-    if (await (d.story ? reply(o, d.story, said, option) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.'))) { drafts.delete(key); drafts.delete(`${key}/pieces`); hush(); if (sheet.open) sheet.close(); }
+    if (await (d.story ? reply(o, d.story, said, option, d) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.'))) { drafts.delete(key); drafts.delete(`${key}/pieces`); hush(); if (sheet.open) sheet.close(); }
   };
   const pictures = h('div', { class: 'media' });
-  const picks = d.options.map((option) => h('button', { class: d.recommended === option.id ? 'pick best' : 'pick', title: d.recommended === option.id && 'Recommended', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, h('b', {}, option.text ? `${option.id}. ` : option.id), option.text));
+  const picks = d.options.map((option) => h('button', { class: d.recommended === option.id ? 'pick best' : 'pick', title: d.recommended === option.id && 'Recommended', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, !option.text ? h('b', {}, option.id) : /^[\p{L}\d]{1,2}$/u.test(option.id) ? h('b', {}, `${option.id}. `) : '', option.text));
   const choices = h('div', { class: 'choices' }, picks.map((button) => h('div', {}, button)));
   if (d.media) {
-    pictures.append(h('p', { class: 'empty' }, 'Loading the pictures and sounds'));
+    pictures.append(h('p', { class: 'empty' }, 'Loading what it shows'));
     mediaOf(o, d).then((got) => {
       const count = got.groups.reduce((n, g) => n + g.pieces.length, 0);
       const gone = new Set(got.gone);
       const pick = (piece, version, label) => { if (chosen.get(piece.id)?.[1] === version) chosen.delete(piece.id); else chosen.set(piece.id, [piece.name || piece.id, version, label]); drafts.set(`${key}/pieces`, chosen); };
-      if (!got.groups.length && !Object.keys(got.options).length) pictures.replaceChildren(h('p', { class: 'empty' }, 'Its pictures and sounds can’t be found on this computer.'));
+      if (!got.groups.length && !Object.keys(got.options).length) pictures.replaceChildren(h('p', { class: 'empty' }, 'What it shows can’t be found on this computer.'));
       else if (whole || count <= 1) pictures.replaceChildren(...got.groups.map((g) => group(o, g, gone, chosen, pick)));
       else {
         const [g] = got.groups;
         const look = () => openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true)));
         const some = got.groups.flatMap((each) => each.pieces).filter((p) => p.versions.some((v) => v.image)).slice(0, 8);
+        const clips = got.groups.some((each) => each.pieces.some((p) => p.versions.some((v) => v.video)));
         pictures.replaceChildren(some.length ? h('div', { class: 'strip', 'data-scroll': key }, some.map((p) => h('button', { class: 'asset', onclick: look }, still(o, p.versions.findLast((v) => v.image).image, p.name), h('b', {}, p.name)))) : group(o, { ...g, pieces: g.pieces.slice(0, 1) }, gone, chosen, pick),
-          h('button', { class: 'btn', 'data-k': `${key}-look`, onclick: look }, icon(some.length ? 'i-search' : 'i-sound'), some.length ? `Look at all ${count}, side by side` : `Hear all ${count}`));
+          h('button', { class: 'btn', 'data-k': `${key}-look`, onclick: look }, icon(some.length ? 'i-search' : clips ? 'i-play' : 'i-sound'), some.length ? `Look at all ${count}, side by side` : `${clips ? 'Watch' : 'Hear'} all ${count}`));
       }
       picks.forEach((button, i) => { const shown = got.options[d.options[i].id]; if (shown) { choices.classList.add('pictured'); button.before(versions(o, { name: d.options[i].text || d.options[i].id, versions: shown }, gone)); } });
     }).catch((error) => pictures.replaceChildren(h('p', { class: 'bad small' }, error.message === 'gone' ? 'The panel is closed.' : error.message)));
@@ -1400,7 +1404,7 @@ const galleries = new Map();
 function mediaOf(o, d) {
   const key = `${o.id}/${d.id}/${d.question}`;
   if (!galleries.has(key)) {
-    galleries.set(key, call(query('/api/media', d.story ? { project: o.id, story: d.story } : { project: o.id, id: d.id })));
+    galleries.set(key, call(query('/api/media', d.story ? { project: o.id, story: d.story, question: d.more === undefined ? '' : d.question } : { project: o.id, id: d.id })));
     galleries.get(key).catch(() => galleries.delete(key));
     setTimeout(() => galleries.delete(key), 120000); // the files may change while the question is open
   }
@@ -1419,8 +1423,9 @@ function versions(o, piece, gone, chosen, pick) {
     const name = [piece.name, v.label].filter(Boolean).join(', ');
     const choose = piece.choose && pick ? h('button', { class: 'btn', 'aria-label': `Choose ${name}`, onclick: () => { pick(piece, v.id, v.label); mark(); } }, h('span', {}, '')) : '';
     if (choose) marks.push([choose, v.id]);
-    row.append(h('figure', { class: v.image ? '' : 'heard' }, v.label ? h('figcaption', { class: 'small soft' }, v.label) : '', v.image ? (gone.has(v.image) ? h('p', { class: 'empty small' }, 'The file is gone') : h('button', { class: 'zoomer', 'aria-label': `Enlarge: ${name}`, onclick: () => enlarge(o, piece, v) }, still(o, v.image, name))) : '',
-      v.sounds.map(([label, ref]) => (gone.has(ref) ? h('p', { class: 'empty small' }, 'The file is gone') : player(o, ref, label || (v.sounds.length > 1 || v.image ? 'Play' : v.label || 'Play'), name))), choose));
+    row.append(h('figure', { class: v.image || v.video ? '' : 'heard' }, v.label ? h('figcaption', { class: 'small soft' }, v.label) : '', v.image ? (gone.has(v.image) ? h('p', { class: 'empty small' }, 'The file is gone') : h('button', { class: 'zoomer', 'aria-label': `Enlarge: ${name}`, onclick: () => enlarge(o, piece, v) }, still(o, v.image, name))) : '',
+      v.video ? (gone.has(v.video) ? h('p', { class: 'empty small' }, 'The file is gone') : h('button', { class: 'zoomer', 'aria-label': `Watch: ${name}`, onclick: () => watch(o, { path: v.video, at: 0, bytes: 0 }, name) }, h('div', { class: 'pic clip' }, icon('i-play')))) : '',
+      v.sounds.map(([label, ref]) => (gone.has(ref) ? h('p', { class: 'empty small' }, 'The file is gone') : player(o, ref, label || (v.sounds.length > 1 || v.image || v.video ? 'Play' : v.label || 'Play'), name))), choose));
   }
   if (chosen) mark();
   return row;
@@ -1445,6 +1450,16 @@ function enlarge(o, piece, version) {
   };
   show(version);
   zoom.showModal();
+}
+zoom.addEventListener('close', () => zoom.replaceChildren()); // a clip stops
+async function watch(o, a, name) {
+  hush();
+  const place = h('div', { class: 'big' }, h('p', { class: 'empty' }, 'Loading the clip'));
+  zoom.replaceChildren(place, h('div', { class: 'row' }, h('b', {}, name), h('div', { class: 'acts' }, h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => zoom.close() }, icon('i-close')))));
+  zoom.showModal();
+  const url = await picture(o, a);
+  const cannot = () => place.replaceChildren(h('p', { class: 'empty' }, 'This clip can’t be played here'));
+  if (url) place.replaceChildren(h('video', { controls: true, autoplay: true, playsinline: true, 'aria-label': name, src: url, onerror: cannot })); else cannot();
 }
 let playing = null; // one sound at a time
 function hush() { if (playing) { playing.sound.pause(); playing.button.setAttribute('aria-pressed', 'false'); playing.button.replaceChild(icon('i-play'), playing.button.firstChild); playing = null; } }
@@ -1478,7 +1493,7 @@ async function showCommit(o, c) {
       const fill = () => {
         if (!box.open || box.children.length > 1) return;
         const shown = [['Before', f.before], ['After', f.after]].filter(([, ref]) => ref);
-        if (f.type) box.append(f.type.startsWith('image/') ? versions(o, { name: f.path.split('/').pop(), versions: shown.map(([label, ref]) => ({ id: label, label, image: ref, sounds: [] })) }, new Set()) : versions(o, { name: f.path, versions: shown.map(([label, ref]) => ({ id: label, label, image: '', sounds: [['', ref]] })) }, new Set()));
+        if (f.type) box.append(f.type.startsWith('image/') ? versions(o, { name: f.path.split('/').pop(), versions: shown.map(([label, ref]) => ({ id: label, label, image: ref, sounds: [] })) }, new Set()) : versions(o, { name: f.path, versions: shown.map(([label, ref]) => (f.type.startsWith('video/') ? { id: label, label, image: '', video: ref, sounds: [] } : { id: label, label, image: '', sounds: [['', ref]] })) }, new Set()));
         if (f.patch) box.append(diff(f.patch));
         if (f.cut) box.append(h('p', { class: 'soft small' }, 'The rest is too long to show here.'));
         if (!f.type && !f.patch) box.append(h('p', { class: 'soft small' }, f.added === null ? 'Not text, so its changes can’t be shown.' : 'Nothing to show: only its name or mode changed.'));

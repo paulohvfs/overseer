@@ -33,6 +33,9 @@ ASSET_SUFFIXES = {
     ".ogg": "audio/ogg",
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
 }
 _ASSET_RE = re.compile(rf"[\w./~@+-]+(?:{'|'.join(re.escape(s) for s in ASSET_SUFFIXES)})(?![\w])", re.IGNORECASE)
 _PATCHED_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)

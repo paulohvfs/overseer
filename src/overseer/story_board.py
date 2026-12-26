@@ -91,9 +91,10 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
             number = f"pull request {pull['number']}" if pull and pull["number"] else ""
             if story["status"] == "waiting":
                 decided = opened and not set(opened).isdisjoint(story["decisions"])
-                rows += line(bold("!", FG_YELLOW), story, bold(title, FG_YELLOW), plain_line(story["why"]) + soft(f"  {elsewhere(story)}" if elsewhere(story) else ""), wide)
-                rows += option_rows(story, under, cols=cols, color=color)
-                answer = f"<{', '.join(option['id'] for option in story['options'])}, or in words>" if story["options"] else "<answer>"
+                asks = asked_by(story)
+                rows += line(bold("!", FG_YELLOW), story, bold(title, FG_YELLOW), plain_line(asks["title"]) + soft(f"  {elsewhere(story)}" if elsewhere(story) else ""), wide)
+                rows += option_rows(asks, under, cols=cols, color=color)
+                answer = f"<{', '.join(plain_line(option['id']) for option in asks['options'])}, or in words>" if asks["options"] else "<answer>"
                 rows += fold(f"{under}{soft((f'{APP_SLUG} decisions' if shell else '/decisions') if decided else f'{command} reply {story_id(story)} {answer}')}", cols - 1)
             elif story["status"] == "ready":
                 why = f"{plain_line(story['why'])}. " if story["why"] else ""
@@ -127,7 +128,7 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
 def _line(begin: str, title: str, tail: str, wide: int, hang: int, cols: int) -> List[str]:
     """One row, or the tail under the title where the two do not fit next to each other."""
     whole = f"  {begin}  {pad(title, wide) if tail else title}{'   ' + tail if tail else ''}"
-    return [whole] if visible_len(whole) < cols else [*fold(f"  {begin}  {title}", cols - 1, hang=hang), *(fold(f"{' ' * hang}{tail}", cols - 1, hang=hang) if tail else [])]
+    return [whole] if visible_len(whole) < cols else [*fold(f"  {begin}  {title}", cols - 1, hang=hang - 2), *(fold(f"{' ' * hang}{tail}", cols - 1) if tail else [])]
 
 
 def far(epic: Mapping[str, Any]) -> str:
@@ -191,13 +192,21 @@ def _path(doing: Doing, *, color: bool) -> str:
     return style(" ─ ", FG_GRAY, enabled=color).join(shown)
 
 
-def option_rows(story: Mapping[str, Any], under: str, *, cols: int, color: bool) -> List[str]:
-    """The answers that the question of a story offers."""
+def asked_by(story: Mapping[str, Any]) -> Mapping[str, Any]:
+    """What a story asks now: the first decision that is only on its branch, or else its own question."""
+    return story["questions"][0] if story.get("questions") else {**story, "title": story.get("asks") or story["why"], "context": "", "media": False}
+
+
+def option_rows(asks: Mapping[str, Any], under: str, *, cols: int, color: bool) -> List[str]:
+    """The answers that a question offers, and where to see what it is about."""
     rows: List[str] = []
-    for option in story["options"]:
-        best = option["id"] == story["recommended"]
+    wide = max((visible_len(plain_line(option["id"])) for option in asks["options"]), default=0)
+    for option in asks["options"]:
+        best = option["id"] == asks["recommended"]
         text = plain_line(option["text"]) + (" (recommended)" if best and not color else "")
-        rows += fold(f"{under}{style(option['id'], BOLD, enabled=color)}  {style(text, FG_GREEN if best else FG_WHITE, enabled=color)}", cols - 1, hang=len(under) + 3)
+        rows += fold(f"{under}{style(pad(plain_line(option['id']), wide), BOLD, enabled=color)}  {style(text, FG_GREEN if best else FG_WHITE, enabled=color)}", cols - 1, hang=wide + 2)
+    if asks.get("media"):
+        rows += fold(f"{under}{style(f'It has pictures, clips or sounds. See them in the panel: {APP_SLUG} panel', FG_GRAY, enabled=color)}", cols - 1)
     return rows
 
 
@@ -235,14 +244,14 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
     after = [story_id(told["proposed"][n - 1]) for n in story["after"]] if number in proposed else [plain_line(name) for name in story["after"]]
     says = {"proposed": "waits for your approval", "waiting": "needs you", "ready": "waits for you to merge it", "doing": "is being built", "todo": "next" if story.get("next") else "in the list", "idea": "an idea, not in the list yet", "done": f"done {clock(story.get('ended') or 0, time.time())}"}
     rows = fold(f"  {style(plain_line(story['title']), BOLD, FG_WHITE, enabled=color)}   {soft(says[status])}", cols - 1, hang=2)
-    question = story["asks"] if number in proposed else story["why"] if status == "waiting" else ""
-    if question:
-        rows += ["", *fold(f"  {style('! ' + plain_line(question), FG_YELLOW, enabled=color)}", cols - 1, hang=4), *option_rows(story, "    ", cols=cols, color=color)]
+    asks = asked_by(story)
+    if asks["title"] and (number in proposed or status == "waiting"):
+        rows += ["", *fold(f"  {style('! ' + plain_line(asks['title']), FG_YELLOW, enabled=color)}", cols - 1, hang=2), *(fold(f"    {plain_line(asks['context'])}", cols - 1) if asks["context"] else []), *option_rows(asks, "    ", cols=cols, color=color)]
     if story["about"]:
         rows += ["", *(row for line in story["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))]
     if story["done_when"]:
         sign = style("✓", FG_GREEN, enabled=color) if status == "done" else soft("○")
-        rows += ["", f"  {style('Done when', BOLD, enabled=color)}", *(row for line in story["done_when"].splitlines() for row in fold(f"  {sign} {plain_line(line)}", cols - 1, hang=4))]
+        rows += ["", f"  {style('Done when', BOLD, enabled=color)}", *(row for line in story["done_when"].splitlines() for row in fold(f"  {sign} {plain_line(line)}", cols - 1, hang=2))]
     if story.get("said"):
         rows += ["", f"  {style('What you said', BOLD, enabled=color)}", *(row for line in story["said"].splitlines() for row in fold(f"  {plain_line(line)}", cols - 1))]
     pull = story.get("pr")
@@ -339,7 +348,10 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
         if word == "take":
             return well(f"“{book.take(number)['title']}” is at the end of the list")
         if word == "reply":
-            return well(f"“{book.reply(number, said)['title']}” goes on{' with your answer' if said else ''}", "" if running else f"{begins} does it")
+            story = book.reply(number, said)
+            if story["questions"]:
+                return well("Your answer is kept", f"“{story['title']}” asks something else too: {command} {number}")
+            return well(f"“{story['title']}” goes on{' with your answer' if said else ''}", "" if running else f"{begins} does it")
         title = next((s["title"] for s in book.read()["stories"] if s["id"] == number), "")
         if word == "remove":
             book.remove(number)
