@@ -276,6 +276,13 @@ button.step:hover { background: var(--raised); } .step .icon { color: var(--soft
 @media (min-width: 821px) { .read:has(> dl) { display: grid; grid-template-columns: minmax(0, 1fr) 220px; grid-template-rows: auto 1fr; gap: 0 28px; } .read > .says { grid-column: 1; grid-row: 1 / span 2; } .read dl { grid-column: 2; grid-template-columns: minmax(0, 1fr); align-content: start; margin: 0; padding: 0 0 0 20px; border: 0; border-left: 1px solid var(--line); } .read dl:first-child { margin: 0; padding-bottom: 12px; } .says + dl { margin: 0; padding-top: 0; } }
 .read .acts { display: flex; gap: 10px; margin-top: 22px; } .read .acts .stop { margin-left: auto; }
 
+/* What the agents reach through MCP */
+.reach { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); } .reach .btn { flex: none; }
+.service { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 4px; } .service h3 { font-size: 1.05rem; } .service .mono { overflow-wrap: anywhere; } .service ul { margin-top: 8px; } .service li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.how { display: flex; align-items: center; gap: 6px; color: var(--soft); } .how.is-ready, .how.is-there { color: var(--good); } .how.is-login, .how.is-asks { color: var(--warn); } .how.is-failed { color: var(--bad); }
+.login { grid-column: 1 / -1; display: grid; gap: 12px; justify-items: start; padding: 12px 14px; border-radius: 11px; background: var(--raised); } .login form { width: 100%; justify-items: start; }
+.write fieldset { display: grid; gap: 4px; border: 0; padding: 0; margin: 0; } .write legend { padding: 0; } .write fieldset label { display: grid; grid-template-columns: 20px 34px minmax(0, 1fr); gap: 12px; align-items: center; padding: 7px 0; } .write fieldset label > span { display: grid; } .write fieldset input { width: 18px; height: 18px; margin: 0; accent-color: var(--overseer); } .known { display: grid; gap: 8px; }
+
 /* On a wide screen the epics to come are beside those that are begun or done */
 @media (min-width: 1500px) { .beside { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto 1fr; gap: 14px; align-items: start; } .beside > * { grid-column: 1; margin: 0; } .beside > .is-backlog { grid-column: 2; grid-row: 1 / span 3; } }
 

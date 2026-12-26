@@ -49,6 +49,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/stories [command]` | Show [the stories and epics](stories.md), add one, or have them built. `/stories help` lists the commands |
 | `/recap [all]` | Tell what was done since you were last here, in the words of the agents. `all` adds the turns that led to no commit |
 | `/quotas` | Show what each agent has left and until when, who builds and who reviews next, and what a turn usually takes |
+| `/connections [command]` | Show what the agents reach through MCP. `add <address or command>` connects a service to all of them, and `codex add <address>` only to one. `login <name>`, `allow <name>` and `remove <name>` do the rest |
 | `/reset [codex]` | Show the free resets of the quota, or use the one that expires first |
 | `/roles` / `/role [name\|auto]` | List or pin specialist profiles (`chat`, `implement`, `implement_strong`, `review`, `re_review`, `final_review`, `visual`, `explore`, `investigate`) |
 | `/switch [<provider>\|auto]` | Pin a preferred provider (`claude`, `codex`, `antigravity`, or a registered one) or return to automatic balancing. Pinning a provider whose login failed also tries it again at once |
@@ -59,7 +60,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/queue [clear]` | Show or drop the prompts waiting for the next step |
 | `/status` / `/clear` / `/new` / `/help` / `/exit` | Tell what runs and what waits, clear the screen and show the agents, forget the conversation, list the commands, or exit |
 
-From the shell, the same are `overseer stories`, `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer decisions` and `overseer status`. For scripts, `stories`, `quotas`, `decisions` and `status` take `--json`.
+From the shell, the same are `overseer stories`, `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer connections`, `overseer decisions` and `overseer status`. For scripts, `stories`, `quotas`, `decisions` and `status` take `--json`.
 
 ## Prompts
 

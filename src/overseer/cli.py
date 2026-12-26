@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import signal
 import subprocess
@@ -27,7 +28,7 @@ from .state import LockHeldError, StateDirError, git_dir, owner_is_running
 from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, pass_on, view as view_stories
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
-KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "init"}
+KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "connections", "init"}
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, what a shell reports for a command stopped with Ctrl+C
 # More than it takes to stop what is running and release the lock. A process that is still here after
 # this lost the exception that was to end it: Python drops one raised inside a finalizer.
@@ -103,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stories = sub.add_parser("stories", help="Show the stories of the project, or change them: `overseer stories help`")
     p_stories.add_argument("words", nargs="*", metavar="command", help="add, approve, change, reply, remove, merged, ideas, take, epics, epic, move, deliver or merge, and what it needs")
+
+    p_connections = sub.add_parser("connections", help="Show what the agents reach through MCP, such as Figma, or add a service")
+    p_connections.add_argument("words", nargs=argparse.REMAINDER, metavar="command", help="add, login, allow or remove, and what it needs. The name of an agent before it means only that one")
 
     sub.add_parser("init", help="Create a starter overseer.json in the repository root")
 
@@ -380,6 +384,11 @@ def _run(raw_argv: List[str]) -> int:
         saved = plain_line(f"Saved: {entry['item_id']} -> {entry['option'] or entry['note']}")
         print(json.dumps({"ok": True, "answer": entry}, indent=2) if args.json else saved)
         return 0
+
+    if args.command == "connections":
+        # `add files "npx -y a-server"` has the command in one word, and `add files npx -y a-server "/my work"` does not
+        whole = " ".join(args.words) if len(args.words) <= 4 and " " in "".join(args.words[-1:]) else shlex.join(args.words)
+        return 0 if overseer.connections_command(whole, shell=True, color=supports_color()) else 1
 
     if args.command == "stories":
         words = " ".join(args.words)

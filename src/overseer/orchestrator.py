@@ -24,7 +24,7 @@ import time
 import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, TextIO, Tuple
 
-from . import __version__, costs, pace, resets
+from . import __version__, connections, costs, pace, resets
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
 from .config import OverseerConfig
@@ -222,6 +222,7 @@ COMMANDS: Dict[str, Command] = {
         Command("/decisions", "show what waits for your answer", "both"),
         Command("/answer <id> <option> [note]", "answer one of them", "both"),
         Command("/stories [command]", "show the stories, add one, or have them built: /stories help", "both"),
+        Command("/connections [command]", "show what the agents reach through MCP, or add a service", "both"),
         Command("/switch [<provider>|auto]", "choose who gets the turns", "both"),
         Command("/role [name|auto]", "choose what a turn is for", "prompt"),
         Command("/roles", "list those, with the model and effort of each", "prompt"),
@@ -1869,6 +1870,14 @@ class Overseer:
             self.handle_live_line("/resume")
         return True
 
+    def connections_command(self, argument: str, *, shell: bool = False, running: bool = False, color: bool) -> bool:
+        """The services that the agents reach through MCP. Each CLI keeps its own, for the account that works here."""
+        clis = []
+        for provider in connections.PROVIDERS:
+            with contextlib.suppress(connections.NotConnected):
+                clis.append(connections.cli_of(provider, self.config, build_provider_env(provider, self.config, base_env=self.base_env, home_dir=self.home_dir)))
+        return connections.in_terminal(clis, argument, say=self._emit, command=f"{APP_SLUG} connections" if shell else "/connections", running=running, cols=self._cols(), color=color)
+
     def _cols(self) -> int:
         return shutil.get_terminal_size((80, 24)).columns
 
@@ -2349,6 +2358,8 @@ class Overseer:
             self._later(functools.partial(self.reset_command, argument, color=color), color=color)
         elif name == "/recap":
             self._recap_command(argument, color=color)
+        elif name == "/connections":
+            self._later(functools.partial(self.connections_command, argument, running=True, color=color), color=color)
         elif name == "/decisions":
             if self._decisions_command(color=color):
                 self._show_decisions_url(color=color)
@@ -3688,6 +3699,9 @@ class Overseer:
                 continue
             if name == "/recap":
                 self._recap_command(argument, color=color)
+                continue
+            if name == "/connections":
+                self.connections_command(argument, color=color)
                 continue
             if name == "/roles":
                 for p in SPECIALISTS.values():

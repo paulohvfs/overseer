@@ -24,7 +24,7 @@ import urllib.parse
 import webbrowser
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from . import __version__, resets, tell
+from . import __version__, connections, resets, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
 from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
@@ -199,6 +199,7 @@ class Project:
         self._logs: Dict[str, TurnLog] = {}
         self._owner: Tuple[float, Any, bool] = (-1e9, None, False)
         self._usage = _Kept(self._read_usage, QUOTA_SECONDS, first_wait=6.0)
+        self._logins: Dict[Tuple[str, str], connections.Login] = {}  # to services, by agent and name
         self._signed_in: Tuple[Dict[str, str], Optional[_Kept]] = ({}, None)  # for these accounts
         self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
         self._commits = _Kept(lambda: commits_of(self._git, COMMITS_KEPT), CHANGES_SECONDS, first_wait=4.0)
@@ -903,6 +904,48 @@ class Project:
             tell.start_loop(self.root, goal.strip(), steps, always)
         self._owner = (-1e9, None, False)
 
+    def _cli(self, provider: str) -> connections.Cli:
+        config = self.config()
+        return connections.cli_of(provider, config, build_provider_env(provider, config))
+
+    def connections(self, provider: str) -> Dict[str, Any]:
+        """What an agent reaches through MCP here. It is asked when the user looks, because that starts the services."""
+        with _in_words_of_the_cli():
+            return {"services": [service.to_dict() for service in connections.services(self._cli(provider))]}
+
+    def change_connections(self, action: str, provider: str, name: str, told: Callable[[str], str]) -> Dict[str, Any]:
+        key = provider, name
+        with _in_words_of_the_cli():
+            if action == "add":
+                service = connections.wanted(told("where"), name, told("keys"))
+                connections.connect(self._cli(provider), service)
+                return {"name": service.name}
+            if action == "login":
+                if key in self._logins:
+                    self._logins.pop(key).cancel()
+                self._logins[key] = connections.Login(self._cli(provider), name)
+                return {}
+            if action == "address":
+                self._login(provider, name).bring(told("address"))
+                return {}
+            does = {"allow": lambda: connections.allow(self._cli(provider), name), "remove": lambda: connections.disconnect(self._cli(provider), name), "cancel": lambda: self._login(provider, name).cancel()}
+            if action not in does:
+                raise Refused(f"unknown action: {action}")
+            does[action]()
+        return {}
+
+    def _login(self, provider: str, name: str) -> connections.Login:
+        if (provider, name) not in self._logins:
+            raise Refused("no such login goes on", 404)
+        return self._logins[provider, name]
+
+    def login_to(self, provider: str, name: str) -> Dict[str, Any]:
+        return self._login(provider, name).to_dict()
+
+    def close(self) -> None:
+        for login in self._logins.values():
+            login.cancel()
+
     def change_stories(self, action: str, number: Any, told: Callable[[str], str], epic: Any = None, after: Any = None, into: Any = None) -> Dict[str, Any]:
         """What the user does with the stories and the epics. A run that waits for it sees it by itself."""
         book, n = StoryBook(self.root), number if type(number) is int else 0
@@ -958,6 +1001,14 @@ def _in_words_of_the_book() -> Iterator[None]:
     try:
         yield
     except StoryRefused as exc:
+        raise Refused(str(exc), 409) from exc
+
+
+@contextlib.contextmanager
+def _in_words_of_the_cli() -> Iterator[None]:
+    try:
+        yield
+    except connections.NotConnected as exc:
         raise Refused(str(exc), 409) from exc
 
 
@@ -1086,6 +1137,8 @@ class Panel:
             return project.turn_detail(query.get("agent", ""), query.get("log", ""))
         if path == "/api/about":
             return project.about(query.get("agent", ""))
+        if path == "/api/connections":
+            return project.login_to(query.get("agent", ""), query["login"]) if query.get("login") else project.connections(query.get("agent", ""))
         if path == "/api/media":
             return project.media(query.get("id", ""), query.get("story", ""), query.get("question", ""))
         if path == "/api/clip":
@@ -1120,6 +1173,8 @@ class Panel:
             return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
         if path == "/api/stories":
             return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"), body.get("into"))
+        if path == "/api/connections":
+            return project.change_connections(told("action"), told("agent"), told("name").strip(), told)
         if path == "/api/pages":
             return project.change_pages(told("action"), told("path"))
         if path == "/api/guide":
@@ -1360,6 +1415,8 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
     finally:
         closed.set()
         server.server_close()
+        for project in server.panel.projects():
+            project.close()
     if updates.again:
         restart()
     return 0

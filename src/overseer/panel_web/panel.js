@@ -1348,7 +1348,114 @@ function team(o) {
     h('button', { class: 'job-switch wide of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
   h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', { class: 'soft small' }, 'Retired'), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
     h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, agentOf(name))))))),
+  h('div', { class: 'reach' }, h('p', { class: 'soft small' }, 'What they can use besides the project, such as Figma or an issue tracker.'), h('button', { class: 'btn', 'data-k': 'services', onclick: () => openServices(o) }, icon('i-web'), 'Connections')),
   t.fixed || old || t.chosen ? h('p', { class: 'soft small foot' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'It is saved, and applies after you start Overseer again here. ' : 'A change applies from the next turn on. ', t.chosen ? h('button', { class: 'btn bare', 'data-k': 'team-reset', onclick: () => choose({ reset: true }, 'Team reset') }, 'Reset to overseer.json') : '') : ''];
+}
+// What the agents reach through MCP. Each CLI is asked when the window is open, and does the rest itself: it has the list and
+// the logins, and nothing of that is kept here.
+const KNOWN_SERVICES = [['Figma', 'https://mcp.figma.com/mcp'], ['Linear', 'https://mcp.linear.app/mcp'], ['Notion', 'https://mcp.notion.com/mcp'], ['Sentry', 'https://mcp.sentry.dev/mcp'], ['Context7', 'https://mcp.context7.com/mcp']];
+const LOGS_IN = ['claude', 'codex'];
+const onThisComputer = ['127.0.0.1', 'localhost'].includes(location.hostname);
+const links = { of: '', told: {}, logins: {} };
+const askedOf = (o) => o.agents.filter((a) => !a.plan).map((a) => a.name);
+async function askServices(o, name) {
+  links.told[name] = await call(`/api/connections?project=${o.id}&agent=${name}`).catch((error) => ({ services: [], trouble: error.message === 'gone' ? 'The panel is closed.' : error.message }));
+  showServices(o);
+}
+function openServices(o) {
+  if (links.of !== o.id) Object.assign(links, { of: o.id, told: {}, logins: {} });
+  openSheet('Connections', h('div', { class: 'stack services', id: 'services' }));
+  showServices(o);
+  for (const name of askedOf(o)) askServices(o, name);
+}
+const changeService = (o, name, action, service, body = {}) => call('/api/connections', { project: o.id, agent: name, action, name: service, ...body });
+function showServices(o) {
+  const at = document.getElementById('services');
+  if (!at || links.of !== o.id) return;
+  const names = askedOf(o);
+  const all = [...new Map(names.flatMap((name) => links.told[name]?.services || []).map((s) => [s.name, s])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const waits = names.filter((name) => !links.told[name]);
+  const has = (s) => names.map((name) => [name, links.told[name]?.services.find((one) => one.name === s.name)]);
+  const own = all.filter((s) => has(s).some(([, one]) => one && !one.fixed));
+  const card = (s) => h('section', { class: 'service' }, h('h3', {}, s.name), h('p', { class: 'soft small mono' }, s.where), h('ul', {}, has(s).filter(([name, one]) => one || links.told[name]).map(([name, one]) => serviceRow(o, name, s, one))));
+  paint(at, [links.told, links.logins, names], () => [
+    h('p', { class: 'soft' }, 'What the agents reach besides the project, through MCP. Each agent has its own list and its own login, in its own CLI. Overseer keeps no keys and no logins.'),
+    own.map(card),
+    waits.length ? h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `Asking ${waits.map(nameOf).join(' and ')}`) : own.length ? '' : h('p', {}, 'No agent has one yet.'),
+    names.filter((name) => links.told[name]?.trouble).map((name) => h('p', { class: 'note', role: 'alert' }, `${nameOf(name)}: ${links.told[name].trouble}`)),
+    all.length > own.length ? h('details', {}, h('summary', {}, `${all.length - own.length} more from accounts and plugins`), all.filter((s) => !own.includes(s)).map(card)) : '',
+    h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'service-add', onclick: () => addService(o) }, icon('i-plus'), 'Connect a service'), h('button', { class: 'btn', 'data-k': 'service-again', disabled: waits.length > 0, onclick: () => { links.told = {}; openServices(o); } }, icon('i-again'), 'Look again')),
+  ]);
+}
+const HOW_IT_IS = { ready: ['i-ok', 'Ready'], login: ['i-key', 'Needs a login'], failed: ['i-warn', 'Does not answer'], off: ['i-off', 'Off'], asks: ['i-hold', 'Asks before each use'], there: ['i-ok', 'Added'] };
+function serviceRow(o, name, service, one) {
+  const key = `${name}/${service.name}`;
+  const login = links.logins[key];
+  const does = async (action, done) => { if (await act(() => changeService(o, name, action, service.name).then(() => true), done)) askServices(o, name); };
+  const [sign, word] = one ? HOW_IT_IS[one.state] : ['i-minus', 'Not connected'];
+  const told = !one ? '' : one.state === 'failed' ? one.why : one.state === 'asks' ? 'Nobody can answer it in the middle of a run, so there it is refused.' : one.state === 'there' ? 'If it wants a login, open agy in this project, type /mcp, choose it and then Authenticate.' : '';
+  const acts = [
+    !one ? h('button', { class: 'btn', 'data-k': `${key}-add`, onclick: () => addService(o, service, [name]) }, icon('i-plus'), 'Connect') : '',
+    one && ['login', 'failed'].includes(one.state) && LOGS_IN.includes(name) && !login && /^https?:/.test(service.where) ? h('button', { class: `btn${one.state === 'login' ? ' main of-overseer' : ''}`, 'data-k': `${key}-login`, onclick: () => logInTo(o, name, service.name) }, icon('i-key'), 'Log in') : '',
+    one?.state === 'asks' ? h('button', { class: 'btn', 'data-k': `${key}-allow`, onclick: () => does('allow', `${nameOf(name)} uses it without asking`) }, 'Allow') : '',
+    one && !one.fixed ? h('button', { class: 'btn bare', 'data-k': `${key}-remove`, 'aria-label': `Remove ${service.name} from ${nameOf(name)}`, title: 'Remove', onclick: () => { if (confirm(`Remove ${service.name} from ${nameOf(name)}?${name === 'claude' ? '' : ` It goes from every project of ${accountOf(o.agents.find((a) => a.name === name))}.`}`)) does('remove', `${nameOf(name)} does not have it any more`); } }, icon('i-close')) : '',
+  ];
+  return h('li', { class: ownOf(name) }, face(name, { tiny: true }), h('div', {}, h('b', {}, nameOf(name)), h('p', { class: `small how is-${one ? one.state : 'none'}` }, icon(sign), h('span', {}, word, one?.tools != null ? `, ${plural(one.tools, 'tool')}` : '')), told ? h('p', { class: 'small soft' }, told) : ''), h('div', { class: 'acts' }, acts), login ? loginSteps(o, name, service.name, login) : '');
+}
+// The login is on a page of the service. After it, the browser goes to an address of this computer, where the CLI waits.
+function loginSteps(o, name, service, login) {
+  const stop = h('button', { class: 'btn bare', onclick: () => { delete links.logins[`${name}/${service}`]; showServices(o); changeService(o, name, 'cancel', service).catch(() => 0); } }, 'Cancel');
+  if (login.state === 'failed') return h('div', { class: 'login' }, h('p', { class: 'note', role: 'alert' }, `It did not work: ${login.why}`), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => logInTo(o, name, service) }, icon('i-again'), 'Try again'), stop));
+  if (!login.link) return h('div', { class: 'login' }, h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `${nameOf(name)} is asking for the login page`), stop);
+  const address = h('input', { type: 'url', placeholder: 'http://localhost…', 'aria-label': 'Address of the last page', autocomplete: 'off', 'data-k': `${name}-${service}-address` });
+  const bring = (event) => { event.preventDefault(); act(() => changeService(o, name, 'address', service, { address: address.value }).then(() => true)); };
+  const elsewhere = h('form', { class: 'say plain', onsubmit: bring }, h('label', { class: 'small soft' }, 'The page after it opens only on the computer of Overseer. If your browser says that it cannot open it, copy its address and paste it here.', address), h('button', { class: 'btn' }, 'Done'));
+  return h('div', { class: 'login' }, h('p', { class: 'small' }, `Log in as the account that ${nameOf(name)} should use here. This window sees by itself when it is done.`), h('div', { class: 'acts' }, h('a', { class: 'btn main of-overseer', href: login.link, target: '_blank', rel: 'noopener noreferrer', 'data-k': `${name}-${service}-page` }, 'Open the login page', icon('i-out')), stop),
+    onThisComputer ? h('details', {}, h('summary', {}, 'The last page did not open?'), elsewhere) : elsewhere);
+}
+async function logInTo(o, name, service) {
+  const key = `${name}/${service}`;
+  const mine = links.logins[key] = { state: 'starting', link: '' };
+  showServices(o);
+  try {
+    await changeService(o, name, 'login', service);
+    while (links.logins[key] === mine && !['done', 'failed'].includes(mine.state)) {
+      await new Promise((then) => setTimeout(then, mine.link ? 1500 : 400));
+      if (!sheet.open && links.logins[key] === mine && document.hidden) continue; // they are on the other page
+      Object.assign(mine, await call(`/api/connections?project=${o.id}&agent=${name}&login=${encodeURIComponent(service)}`));
+      showServices(o);
+    }
+  } catch (error) { Object.assign(mine, { state: 'failed', why: error.message }); }
+  if (links.logins[key] !== mine) return;
+  if (mine.state === 'done') { delete links.logins[key]; toast(`${nameOf(name)} is logged in to ${service}`); await askServices(o, name); }
+  showServices(o);
+}
+function addService(o, service, only) {
+  const names = askedOf(o);
+  const where = h('input', { value: service?.where || '', placeholder: 'https://mcp.example.com/mcp', 'aria-label': 'Address or command', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', required: true, maxLength: 2000 });
+  const name = h('input', { value: service?.name || '', placeholder: 'From its address', 'aria-label': 'Name', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxLength: 40 });
+  const keys = h('textarea', { placeholder: 'Authorization: Bearer …', 'aria-label': 'Keys', autocomplete: 'off', spellcheck: 'false' });
+  const who = names.map((n) => [n, h('input', { type: 'checkbox', checked: !only || only.includes(n) })]);
+  const go = h('button', { class: 'btn main of-overseer' }, icon('i-plus'), 'Connect');
+  const save = async (event) => {
+    event.preventDefault();
+    const chosen = who.filter(([, box]) => box.checked).map(([n]) => n);
+    if (!chosen.length) { toast('Choose at least one agent', true); return; }
+    go.disabled = true;
+    const came = await Promise.all(chosen.map((n) => changeService(o, n, 'add', name.value.trim(), { where: where.value, keys: keys.value }).then(() => '', (error) => `${nameOf(n)}: ${error.message}`)));
+    const troubles = came.filter(Boolean);
+    if (troubles.length) toast(troubles.join('. '), true);
+    if (troubles.length === chosen.length) { go.disabled = false; return; }
+    links.told = {};
+    openServices(o);
+  };
+  openSheet('Connect a service', h('form', { class: 'stack say plain write', onsubmit: save },
+    service ? '' : h('div', { class: 'known' }, h('span', { class: 'small soft' }, 'Often used'), h('div', { class: 'acts' }, KNOWN_SERVICES.map(([label, address]) => h('button', { class: 'btn', type: 'button', onclick: () => { where.value = address; name.value = label.toLowerCase(); } }, label)))),
+    h('label', { class: 'small soft' }, 'Its address, or the command that starts it', where), h('label', { class: 'small soft' }, 'Name (optional)', name),
+    h('fieldset', {}, h('legend', { class: 'small soft' }, 'Who gets it'), who.map(([n, box]) => h('label', { class: ownOf(n) }, box, face(n, { tiny: true }), h('span', {}, h('b', {}, nameOf(n)), h('span', { class: 'small soft' }, n === 'claude' ? 'In this project only' : `In every project of ${accountOf(o.agents.find((a) => a.name === n))}`))))),
+    h('details', {}, h('summary', {}, 'It needs a key, not a login'), h('label', { class: 'small soft' }, 'One in each line: a header for an address, or a variable for a command. It goes to the CLI of the agent, which keeps it in its own settings.', keys)),
+    h('div', { class: 'acts' }, go, h('button', { class: 'btn bare', type: 'button', onclick: () => openServices(o) }, 'Back'))));
+  if (!service) where.focus();
 }
 // An agent that the user does not pay for any more, and the way back
 function bury(o, a) {

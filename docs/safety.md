@@ -8,6 +8,8 @@ Overseer starts `claude` with `--permission-mode bypassPermissions` for every ro
 
 `codex` runs in the sandbox of the role (`read-only` for reviews), unless you set `OVERSEER_CODEX_SANDBOX` in your environment, which applies to every role.
 
+A service that you [connect](panel.md#connect-a-service) to them is used without a question too, with all that your login there may do.
+
 Run Overseer only in repositories, and on machines, where you would let an agent run commands unattended.
 
 ## `overseer.json` is code
@@ -166,7 +168,7 @@ Who has the key can give orders to your agents, so do not put it on the internet
 
 ## What leaves your computer
 
-The agents talk to their own services, as they do without Overseer. Overseer has no telemetry. While the panel runs it asks GitHub, at most every 6 hours, which release is the last one, and tells nothing about you or your projects; [this can be turned off](panel.md#updates). Apart from your Git remote, it writes to the push service of your browser if you turn alerts on, and to GitHub if you have the stories delivered as pull requests: the title of the story, when it is done, which agents built and reviewed it, and your verify command.
+The agents talk to their own services, as they do without Overseer. Overseer has no telemetry. While the panel runs it asks GitHub, at most every 6 hours, which release is the last one, and tells nothing about you or your projects; [this can be turned off](panel.md#updates). A service that you [connect](panel.md#connect-a-service) hears from the agents, not from Overseer. Apart from your Git remote, it writes to the push service of your browser if you turn alerts on, and to GitHub if you have the stories delivered as pull requests: the title of the story, when it is done, which agents built and reviewed it, and your verify command.
 
 **Alerts go through the push service of your browser** (Google's for Chrome, or that of Mozilla, Apple, Microsoft or the maker of the phone), and only after you turn them on, for each device. The browser names the service, and Overseer writes to it only when it is on the internet, never to an address in your own network.
 
@@ -175,5 +177,7 @@ What goes through it is an empty message, signed with a key that Overseer makes 
 The device then asks the panel what happened, over your own network; when it cannot reach it, it says only that Overseer needs you. The panel keeps the address of the device and a digest of its secret.
 
 Alerts need the `openssl` command, which macOS and most Linux systems have.
+
+**The keys and logins of the services that you connect** are kept by each CLI, where it keeps them without Overseer. A key that you type in the panel goes to the CLI and is not kept. It goes in a way that other programs cannot see, except with Antigravity, whose command takes a key only on the command line, where the other programs of this computer can read it for a moment. For a login, Overseer starts the login of the CLI, shows you its link, and hands back the address that you paste to it, on this computer only.
 
 **The email address of each account** comes from the login file of `claude` and of `codex`, and from `agy login --status`. The panel shows it, and Overseer does not keep it or send it anywhere else.
