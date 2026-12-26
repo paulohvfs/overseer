@@ -146,6 +146,8 @@ class TestInWords(LogCase):
     def test_chapters_put_steps_under_what_was_said(self) -> None:
         chapters = chapters_of(self.read(CODEX, "codex").entries)
         self.assertEqual([(c["said"], len(c["steps"])) for c in chapters], [("I will read the plan first.", 4)])
+        parts = "It is in.\n\n- Nine drawings"
+        self.assertEqual(chapters_of([{"kind": "say", "n": 1, "label": "It is in. - Nine drawings", "text": parts}])[0]["said"], parts)
 
     def test_headline(self) -> None:
         self.assertEqual(headline("Codex", "review", authors=["claude", "codex"]), "Codex is reviewing Claude's work.")

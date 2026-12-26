@@ -502,7 +502,7 @@ def chapters_of(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     chapters: List[Dict[str, Any]] = []
     for entry in entries:
         if entry["kind"] == "say":
-            chapters.append({"n": entry["n"], "said": entry["label"], "at": entry.get("at"), "steps": []})
+            chapters.append({"n": entry["n"], "said": entry.get("text") or entry["label"], "at": entry.get("at"), "steps": []})
         else:
             if not chapters:
                 chapters.append({"n": 0, "said": "", "at": entry.get("at"), "steps": []})

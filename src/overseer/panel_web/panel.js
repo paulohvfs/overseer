@@ -477,7 +477,7 @@ function draw() {
       : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')])] : route.agent
       ? [part('problem', 'div'), part('hero', 'section', `hero ${ownOf(route.agent)}`), part('say', 'section', `card say ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent))]
       : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
-        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('log', 'section', 'card'), part('team', 'section', 'card team')))]));
+        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team'), part('links', 'section', 'card links')))]));
     scrollTo(0, 0);
   }
   const problems = [o.problem, o.unread].filter(Boolean);
@@ -564,6 +564,7 @@ function drawOverview(o) {
   ]);
   drawStage(o);
   paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks], () => team(o));
+  paint(parts.links, [o.id], () => h('header', {}, h('div', {}, h('h2', {}, 'Connections'), h('p', { class: 'soft small' }, 'What the agents can use besides the project, such as Figma or an issue tracker.')), h('button', { class: 'btn', 'data-k': 'services', onclick: () => openServices(o) }, icon('i-web'), 'Manage')));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   // Nothing gets to CI before a review approved it
@@ -601,7 +602,7 @@ function drawOverview(o) {
     }
     if (!o.now) return [h('header', {}, h('h2', {}, 'Right now')), h('p', { class: 'empty' }, live.talks ? 'Choosing who goes next.' : 'Checking the work, or choosing who goes next.')];
     return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, worker.name), 'more', 'See all it did')), story(o.now, live.since), why || live.story ? h('p', { class: 'soft small why' }, [live.story && live.goal ? `For the story “${live.goal}”.` : '', why ? `Why ${nameOf(worker.name)}: ${why}.` : ''].filter(Boolean).join(' ')) : '',
-      h('div', { class: 'steps', vars: { 'margin-top': '14px' } }, o.now.recent.filter((e) => e.kind !== 'say' && !e.running).slice(-8).reverse().map((e) => stepRow(e)))];
+      h('div', { class: 'steps', vars: { 'margin-top': '16px' } }, o.now.recent.filter((e) => e.kind !== 'say' && !e.running).slice(-8).reverse().map((e) => stepRow(e)))];
   });
   parts.commits.hidden = !o.commits.length;
   paint(parts.commits, [o.commits, opened.has('commits')], () => [h('header', {}, h('h2', {}, 'What changed'), h('span', { class: 'soft small' }, 'Open one to see its files')), h('div', { class: 'steps' }, some(o.commits, 'commits', 5).map((c) =>
@@ -685,7 +686,7 @@ function starter(o) {
   const way = picked('way');
   const nonstop = `${o.id}/always`;
   const always = () => drafts.get(nonstop) ?? Boolean(o.live.always);
-  const head = [h('header', {}, h('h2', {}, 'Start a run')), o.live.ended ? h('p', { class: 'soft small', vars: { 'margin-bottom': '10px' } }, `Last run: ${plainly(o.live.ended)[0].replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}.`) : '',
+  const head = [h('header', {}, h('h2', {}, 'Start a run')), o.live.ended ? h('p', { class: 'soft small', vars: { 'margin-bottom': '12px' } }, `Last run: ${plainly(o.live.ended)[0].replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}.`) : '',
     choice('How it goes on', 'ways', [['steps', 'Step by step', `Follows the ${o.guide.there ? 'guide' : 'goal'} and ${o.gates.push ? 'pushes' : 'commits'} each step that passes.`], [STORIES, 'Story by story', 'An agent divides each epic into stories, and they are built one at a time.']], way, pick('way'))];
   const begin = async (body) => {
     if (await act(() => call('/api/start', { project: o.id, way, always: always(), ...body }), 'Started')) for (const name of ['way', 'deliver', 'merge']) drafts.delete(`${o.id}/${name}`);
@@ -1345,10 +1346,9 @@ function team(o) {
     return a.no_builds_until ? h('p', { class: 'small held', title: `A build of ${nameOf(name)} usually takes more than it has left. Your choice stays: it builds again after the reset, or if nobody else can.` }, icon('i-clock'), `No builds until ${clock(a.no_builds_until)}`) : '';
   };
   return [h('header', {}, h('div', {}, h('h2', {}, 'Team'), h('p', { class: 'soft small' }, t.words)),
-    h('button', { class: 'job-switch wide of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
-  h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', { class: 'soft small' }, 'Retired'), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
+    h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
+  h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', {}, h('b', {}, nameOf(a.name)), h('span', { class: 'soft small' }, ' is retired')), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), h('b', {}, nameOf(name)), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
     h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, agentOf(name))))))),
-  h('div', { class: 'reach' }, h('p', { class: 'soft small' }, 'What they can use besides the project, such as Figma or an issue tracker.'), h('button', { class: 'btn', 'data-k': 'services', onclick: () => openServices(o) }, icon('i-web'), 'Connections')),
   t.fixed || old || t.chosen ? h('p', { class: 'soft small foot' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'It is saved, and applies after you start Overseer again here. ' : 'A change applies from the next turn on. ', t.chosen ? h('button', { class: 'btn bare', 'data-k': 'team-reset', onclick: () => choose({ reset: true }, 'Team reset') }, 'Reset to overseer.json') : '') : ''];
 }
 // What the agents reach through MCP. Each CLI is asked when the window is open, and does the rest itself: it has the list and
@@ -1512,7 +1512,7 @@ function loginOf(o, a) {
 }
 function gauges(quota, limits) {
   const rows = [['five_hour', limits.five_hour, 'The 5-hour window'], ['weekly', limits.weekly, 'The week']].filter(([key]) => quota[key]);
-  if (!rows.length) return h('p', { class: 'soft small' }, quota.reason || 'Its usage is not known');
+  if (!rows.length) return h('p', { class: 'soft small' }, quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
   return rows.map(([key, limit, title], i) => {
     const w = quota[key];
     const used = Math.min(100, Math.max(0, w.used));
@@ -1594,12 +1594,12 @@ function drawAgent(o) {
   paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, agent.resets, d.story, turn?.ended, turn?.began, o.limits], () => {
     const states = { working: 'Working', ready: 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
     if (agent.state === 'gone') {
-      return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, GONE[look].sign)), h('div', { class: 'story' }, h('p', { class: 'lead' }, GONE[look].words(agent.name)), h('p', {}, obituary(agent)),
-        h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '14px' } }, revive(o, agent))];
+      return [h('div', { class: 'row', vars: { 'margin-bottom': '12px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, GONE[look].sign)), h('div', { class: 'story' }, h('p', { class: 'lead' }, GONE[look].words(agent.name)), h('p', {}, obituary(agent)),
+        h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '16px' } }, revive(o, agent))];
     }
-    return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
+    return [h('div', { class: 'row', vars: { 'margin-bottom': '12px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
       turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
-      turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '10px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '10px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
+      turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '12px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '12px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
       agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), freeReset(o, agent), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
   });
   parts.say.hidden = agent.state === 'gone';
@@ -1656,7 +1656,7 @@ function drawTab(o, agent, d) {
   if (route.tab === 'story') {
     const latest = [...d.chapters].reverse();
     paint(body, [at, d.chapters, d.story.files, d.story.counts, opened.has('chapters')], () => h('div', { class: 'split', vars: { 'margin-top': '0' } },
-      h('section', { class: 'card' }, latest.length ? some(latest, 'chapters', 10).map((c) => h('div', { class: 'chapter' }, h('p', {}, inline(c.said || 'Getting started')), h('div', { class: 'steps' }, c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`))))) : h('p', { class: 'empty' }, 'Nothing yet.'), more(latest, 'chapters', 10)),
+      h('section', { class: 'card' }, latest.length ? some(latest, 'chapters', 10).map((c) => h('div', { class: 'chapter' }, h('div', { class: 'prose' }, prose(c.said || 'Getting started')), h('div', { class: 'steps' }, c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`))))) : h('p', { class: 'empty' }, 'Nothing yet.'), more(latest, 'chapters', 10)),
       h('div', { class: 'stack' }, !Object.values(d.story.counts).some(Boolean) ? '' : h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => d.story.counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${d.story.counts[k]}×`)), d.story.counts.failed ? h('span', { class: 'bad' }, `${d.story.counts.failed} failed`) : '')),
         d.story.files.length ? h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'Files it edited')), h('ul', { class: 'files small' }, d.story.files.map((f) => h('li', { class: 'mono' }, f.replace(`${o.path}/`, ''))))) : '')));
   } else if (route.tab === 'commands') {
@@ -1668,7 +1668,7 @@ function drawTab(o, agent, d) {
       return groups.length ? h('div', { class: 'stack' }, groups.map(([title, list]) => h('section', { class: 'card' }, h('header', {}, h('h2', {}, title), h('span', { class: 'soft small' }, String(list.length))), h('div', { class: 'assets' }, list.map((a) => asset(o, a)))))) : h('section', { class: 'card' }, h('p', { class: 'empty' }, 'No images or sounds in this turn.'));
     });
   } else {
-    paint(body, [at, d.answer, turn.running], () => h('section', { class: 'card' }, turn.verdict ? h('p', { vars: { 'margin-bottom': '14px' } }, h('span', { class: `stamp ${turn.verdict}` }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back')) : '', d.answer ? h('div', { class: 'answer' }, d.answer) : h('p', { class: 'empty' }, turn.running ? 'The answer comes when the turn ends.' : 'This turn ended without an answer.')));
+    paint(body, [at, d.answer, turn.running], () => h('section', { class: 'card' }, turn.verdict ? h('p', { vars: { 'margin-bottom': '16px' } }, h('span', { class: `stamp ${turn.verdict}` }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back')) : '', d.answer ? h('div', { class: 'answer' }, d.answer) : h('p', { class: 'empty' }, turn.running ? 'The answer comes when the turn ends.' : 'This turn ended without an answer.')));
   }
 }
 
@@ -1687,7 +1687,7 @@ function roles(o, agent, about) {
   const when = o.running && !o.live.talks ? 'Saved. It applies once you restart Overseer here.' : 'Changes apply from the next turn. Higher effort thinks longer and uses more quota. The underlined level is the default.';
   const takes = usualCost(agent.quota.costs || {});
   if (!about.models.length) return h('section', { class: 'card' }, h('p', { class: 'empty' }, `The models of ${nameOf(agent.name)} couldn’t be read, so there is nothing to adjust.`));
-  return [h('div', { class: 'row', vars: { 'margin-bottom': '14px', 'flex-wrap': 'wrap' } }, h('div', {}, h('p', { class: 'soft' }, when), takes ? h('p', { class: 'soft', title: 'The average of its last turns here and in your other projects. Overseer gives the work by it.' }, takes) : ''), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => shift(-1), 'data-k': 'less' }, 'Lower all'), h('button', { class: 'btn', onclick: () => shift(1), 'data-k': 'more' }, 'Raise all'),
+  return [h('div', { class: 'row', vars: { 'margin-bottom': '16px', 'flex-wrap': 'wrap' } }, h('div', {}, h('p', { class: 'soft' }, when), takes ? h('p', { class: 'soft', title: 'The average of its last turns here and in your other projects. Overseer gives the work by it.' }, takes) : ''), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => shift(-1), 'data-k': 'less' }, 'Lower all'), h('button', { class: 'btn', onclick: () => shift(1), 'data-k': 'more' }, 'Raise all'),
     h('button', { class: 'btn bare', disabled: !about.roles.some((r) => r.tuned), 'data-k': 'back', onclick: () => again(() => tune('*', { model: '', effort: '' }), 'Back to the defaults') }, 'Reset to defaults'))),
   h('div', { class: 'roles' }, about.roles.map((r) => {
     const able = about.models.find((m) => m.id === r.model)?.efforts || levels;
@@ -1715,7 +1715,7 @@ function texts(o, list, none) {
   if (!list.length) return h('p', { class: 'empty' }, none);
   const groups = new Map();
   for (const item of list) groups.set(item.group, [...(groups.get(item.group) || []), item]);
-  return h('div', { class: 'list' }, [...groups].map(([group, items]) => [h('h3', {}, group), h('ul', {}, items.map((t) => h('li', {}, h('button', { 'data-k': t.path, onclick: () => showText(o, t) }, h('b', {}, t.title), t.shown ? h('span', { class: 'soft small' }, ` ${t.shown.endsWith('SKILL.md') ? '' : `${t.shown}, ${size(t.bytes)}`}`) : '', t.summary ? h('p', { class: 'small' }, t.summary) : ''))))]));
+  return h('div', { class: 'list' }, [...groups].map(([group, items]) => [h('h2', {}, group), h('ul', {}, items.map((t) => h('li', {}, h('button', { 'data-k': t.path, onclick: () => showText(o, t) }, h('b', {}, t.title), t.shown ? h('span', { class: 'soft small' }, ` ${t.shown.endsWith('SKILL.md') ? '' : `${t.shown}, ${size(t.bytes)}`}`) : '', t.summary ? h('p', { class: 'small' }, t.summary) : ''))))]));
 }
 async function showText(o, t) {
   const got = await call(query('/api/text', { project: o.id, path: t.path })).catch((error) => { toast(error.message, true); return null; });
@@ -2100,7 +2100,7 @@ function showAlerts() {
 }
 const sheet = document.getElementById('sheet');
 function openSheet(title, content) {
-  sheet.replaceChildren(h('header', {}, h('h2', {}, title), h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('i-close'))), h('div', {}, content));
+  sheet.replaceChildren(h('header', {}, h('h2', { id: 'sheet-title', tabindex: '-1', autofocus: true }, title), h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('i-close'))), h('div', {}, content));
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
 }

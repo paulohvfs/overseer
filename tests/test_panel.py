@@ -213,7 +213,10 @@ class TestItsFiles(unittest.TestCase):
         script = (web / "panel.js").read_text(encoding="utf-8")
         pictures = {p.stem: ElementTree.parse(p).getroot() for p in (web / "art").glob("*.svg")}
         names = re.search(r"const names = \[([^\]]+)\]", script)
-        self.assertEqual(set(re.findall(r"'(\w+)'", names.group(1) if names else "")), set(pictures))
+        self.assertEqual(set(re.findall(r"'(\w+)'", names.group(1) if names else "")) | {"chevron"}, set(pictures))
+        for sheet in ("panel.css", "pro.css"):
+            for picture in re.findall(r"url\(/art/([^)]+)\)", (web / sheet).read_text(encoding="utf-8")):
+                self.assertTrue((web / "art" / picture).is_file(), f"{sheet} names {picture}")
         ids = {e.get("id") for e in pictures["gear"].iter()} | {e.get("id") for e in pictures["icons"].iter()}
         for role in panel.SPECIALISTS:
             wears = "explore" if role == "plan" and "replace(/plan$/, 'explore')" in script else role

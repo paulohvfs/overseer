@@ -87,7 +87,7 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 ## Connect a service
 
-"Connections", in the Team card, is what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the window shows, for each service, how it is for each of them.
+"Connections", on the overview, is what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the window shows, for each service, how it is for each of them.
 
 **Connect.** Choose a service that is known, or give the address of another one, or the command that starts it, and which agents get it. If it wants a key, open "It needs a key, not a login" and write it as the service tells you: Overseer gives it to the CLI and keeps nothing.
 

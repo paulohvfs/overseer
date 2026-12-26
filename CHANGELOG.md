@@ -26,11 +26,14 @@ A run can go story by story: it divides an epic into stories, builds one after t
 - A story that waited gets what was merged meanwhile, and an agent resolves the conflicts before the pull request is opened.
 - A newer version shows up in the corner of the page, on the computer and on the phone, with what is new in it. One press updates Overseer and brings the page back, and a run that goes on nonstop comes along after its step.
 - The panel opens pages of the project, such as a gallery that the agents build or a coverage report, on the computer and on the phone. They are at the top of the overview, and always show the file as it is now.
-- Connections, in the Team card: what the agents reach through MCP, such as Figma or Linear, in one place for the three of them. You connect a service by its address or its command, log in from there, and take it out again. Each agent keeps its own list and its own login in its own CLI, of the account that it uses in this project. In the terminal: `/connections` and `overseer connections`.
+- Connections, on the overview: what the agents reach through MCP, such as Figma or Linear, in one place for the three of them. You connect a service by its address or its command, log in from there, and take it out again. Each agent keeps its own list and its own login in its own CLI, of the account that it uses in this project. In the terminal: `/connections` and `overseer connections`.
 - Decisions and answers show video clips too, next to images and sounds. Each one has a picture from inside it, its length, and whether it has sound. It plays at once, and from it you go to the clips of the other answers and choose.
 
 ### Changed
 
+- One scale for the whole page, in both looks: letters, spaces, corners, buttons and fields have the sizes that Radix Themes uses. Text and the borders of fields stand out enough from what is behind them, also in the light, and everything you press is large enough for a finger.
+- The team is a list with one row for each agent. What happened is next to what goes on now, windows with a form are narrower, and a long list opens with the same sign everywhere.
+- What an agent says keeps its paragraphs and lists on its Story page.
 - On a wide screen the pages are in the middle, and the epics to come are beside those in progress.
 - No notifications while you use the panel, on any device: what needs you is on the page already.
 - The name of an option is shown only when it is a letter or a number. Before, one could read "keep. Keep it".

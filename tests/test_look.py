@@ -1,0 +1,104 @@
+"""The measures of the page: letters, corners, spaces and weights come from one scale, and colors can be read."""
+import pathlib
+import re
+import unittest
+from typing import Dict, Iterator, List, Tuple
+
+WEB = pathlib.Path(__file__).resolve().parents[1] / "src" / "overseer" / "panel_web"
+SPACES = {0, 1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 64}
+WEIGHTS = {"400", "500", "600", "700", "inherit"}
+DRAWN = {".watcher", ".zz"}  # part of the drawing, which has its own measures
+LETTERS = {"--tiny", "--small", "--body", "--head", "--lead", "--title"}
+
+
+def rules(name: str) -> Iterator[Tuple[str, str, str]]:
+    """Each declaration of a style sheet: the selector, the property and the value."""
+    text = re.sub(r"/\*.*?\*/", "", (WEB / name).read_text(encoding="utf-8"), flags=re.S)
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
+        for declaration in re.split(r";(?![^(]*\))", body):
+            key, colon, value = declaration.partition(":")
+            if colon and " ".join(selector.split()) not in DRAWN:
+                yield " ".join(selector.split()), key.strip(), value.strip()
+
+
+def off_scale(value: str) -> List[str]:
+    """The lengths in px of a value that are not on the scale. What is computed from a token is, and so is what grows with the letter."""
+    plain = re.sub(r"(?:calc|var|min|max|env)\((?:[^()]|\([^()]*\))*\)", "", value)
+    return [n for n in re.findall(r"-?(\d*\.?\d+)px", plain) if float(n) not in SPACES]
+
+
+class ScaleTests(unittest.TestCase):
+    def found(self, wrong: List[str]) -> None:
+        self.assertEqual(wrong, [], "\n" + "\n".join(wrong))
+
+    def test_spaces_are_on_the_scale(self) -> None:
+        self.found([f"{name}: {where} {{ {key}: {value} }}" for name in ("panel.css", "pro.css") for where, key, value in rules(name)
+                    if re.fullmatch(r"(?:margin|padding)(?:-[a-z-]+)?|(?:row-|column-)?gap", key) and off_scale(value)])
+
+    def test_letters_have_one_of_six_sizes(self) -> None:
+        wrong = []
+        for name in ("panel.css", "pro.css"):
+            for where, key, value in rules(name):
+                size = re.search(r"var\((--[\w-]+)\)|([\d.]+)(px|rem)", value) if key in ("font-size", "font") else None
+                if size and size[1] not in LETTERS:
+                    wrong.append(f"{name}: {where} {{ {key}: {value} }}")
+        self.found(wrong)
+
+    def test_corners_are_those_of_the_look(self) -> None:
+        self.found([f"{name}: {where} {{ {key}: {value} }}" for name in ("panel.css", "pro.css") for where, key, value in rules(name)
+                    if key == "border-radius" and [n for n in re.findall(r"([\d.]+)px", value) if n not in ("2", "99")]])
+
+    def test_weights(self) -> None:
+        self.found([f"{name}: {where} {{ {key}: {value} }}" for name in ("panel.css", "pro.css") for where, key, value in rules(name) if key == "font-weight" and value not in WEIGHTS])
+
+    def test_a_token_is_given_once(self) -> None:
+        # The deck in the drawing once took the name of the border of a field, and changed its color in the whole page.
+        text = (WEB / "panel.css").read_text(encoding="utf-8")
+        for block in re.findall(r":root\s*\{([^{}]*)\}", text):
+            names = re.findall(r"(--[\w-]+)\s*:", block)
+            self.assertEqual(sorted(names), sorted(set(names)))
+
+
+def tokens(name: str, light: bool, first: Dict[str, str]) -> Dict[str, str]:
+    """The colors of a look, in the dark or in the light."""
+    text = (WEB / name).read_text(encoding="utf-8")
+    made = dict(first)
+    for scheme, body in re.findall(r"(@media \(prefers-color-scheme: light\) \{\s*)?:root\s*\{([^{}]*)\}", text):
+        if light or not scheme:
+            made.update((key, value.strip()) for key, value in re.findall(r"(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{3,6})\b", body))
+    return made
+
+
+def ratio(one: str, other: str) -> float:
+    """How far two colors are apart, as WCAG counts it."""
+    def light(color: str) -> float:
+        digits = color[1:] if len(color) == 7 else "".join(c * 2 for c in color[1:])
+        parts = [int(digits[n:n + 2], 16) / 255 for n in (0, 2, 4)]
+        return sum(weight * (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4) for weight, c in zip((0.2126, 0.7152, 0.0722), parts))
+    high, low = sorted((light(one), light(other)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+class ColorTests(unittest.TestCase):
+    def looks(self) -> Iterator[Tuple[str, Dict[str, str]]]:
+        for light in (False, True):
+            playful = tokens("panel.css", light, {})
+            yield f"playful, {'light' if light else 'dark'}", playful
+            yield f"pro, {'light' if light else 'dark'}", tokens("pro.css", light, playful)
+
+    def test_text_can_be_read(self) -> None:
+        for look, color in self.looks():
+            for text in ("--ink", "--soft", "--good", "--warn", "--bad"):
+                for ground in ("--page", "--panel", "--raised"):
+                    with self.subTest(look=look, text=text, ground=ground):
+                        self.assertGreaterEqual(round(ratio(color[text], color[ground]), 2), 4.5)
+
+    def test_the_border_of_a_field_can_be_seen(self) -> None:
+        for look, color in self.looks():
+            for ground in ("--page", "--panel", "--raised"):
+                with self.subTest(look=look, ground=ground):
+                    self.assertGreaterEqual(round(ratio(color["--edge"], color[ground]), 2), 3.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
