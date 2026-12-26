@@ -605,8 +605,12 @@ function drawOverview(o) {
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   // Nothing gets to CI before a review approved it
   const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
-  paint(parts.path, [phase, byPull, o.gates, o.waiting_commits, o.changed], () => [
-    ...[['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-eye'], ...(byPull ? [['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].map(([key, label, on, sign]) => h('li', { class: `${phase === key ? 'at' : ''}${on ? '' : ' off'}`, 'aria-current': phase === key && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon(sign), label, on ? '' : ' is off'))),
+  // The stories that CI has are there besides the one that is written now
+  const besidesAt = (step) => aheadOf(o).filter((at) => !at.back && (at.s.stage === 'merge' ? 'merge' : 'ci') === step).length;
+  const also = { ci: besidesAt('ci'), merge: besidesAt('merge') };
+  const stepSays = (key, label) => (also[key] ? `${label} · ${also[key] + (phase === key ? 1 : 0)}` : label);
+  paint(parts.path, [phase, also, byPull, o.gates, o.waiting_commits, o.changed], () => [
+    ...[['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-eye'], ...(byPull ? [['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].map(([key, label, on, sign]) => h('li', { class: `${phase === key ? 'at' : also[key] ? 'also' : ''}${on ? '' : ' off'}`, 'aria-current': phase === key && 'step', title: on ? also[key] ? aheadOf(o).map((at) => at.s.title).join('\n') : '' : 'Off for this project' }, h('span', {}, icon(sign), stepSays(key, label), on ? '' : ' is off'))),
     h('li', { class: 'end small' }, [passed && 'Approved', o.waiting_commits && `${plural(o.waiting_commits, 'commit')} to review`, o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · ') || 'Nothing changed yet'),
   ]);
   const worker = o.agents.find((a) => a.state === 'working');
@@ -965,7 +969,7 @@ function board(o, rows, only, folded) {
     if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, 'open') }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
     const all = `${o.id}/lane/${key}`;
     const flip = () => { if (opened.has(all)) opened.delete(all); else opened.add(all); draw(); if (!opened.has(all) && parts.list.getBoundingClientRect().top < 0) parts.list.scrollIntoView({ block: 'start' }); };
-    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
+    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, key === 'working' && t.deliver === 'pr' ? 'Being built or in CI' : about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
       h('div', { class: 'in', 'data-scroll': `lane-${key}` }, cards.length ? h('ul', {}, cards) : h('p', { class: 'none' }, only ? 'Nothing of this epic.' : NOTHING[key])),
       h('button', { class: 'btn bare more-of', hidden: true, 'data-all': all, 'data-k': `more-${key}`, 'data-of': title, onclick: flip }));
   });

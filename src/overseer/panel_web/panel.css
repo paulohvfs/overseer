@@ -216,6 +216,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .team-grid > div { display: grid; grid-template-columns: var(--face-small) minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); } .team-grid > div > .btn { grid-column: 3 / -1; justify-self: end; } .team-grid :is(.more, .held) { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; } .team-grid .more .btn { font-size: var(--small); } .team-grid > div:last-child { padding-bottom: 0; } .team-grid > div:last-child > .row:last-child:has(> .btn.bare), .team-grid > div:last-child > .more { margin-bottom: -8px; } .team .foot { margin-top: 12px; }
 .path li { display: flex; align-items: center; gap: 8px; color: var(--soft); } .path li + li::before { content: ""; width: 16px; height: 1px; background: var(--edge); }
 .path span { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 12px; border-radius: var(--corner-control); font-weight: 500; } .path .at span { background: var(--overseer); color: #06191b; } .path .off span { border: 1px dashed var(--edge); box-shadow: none; gap: 4px; } .path .off .icon { opacity: .6; } .path .end { margin-left: auto; color: var(--soft); } .path .end::before { display: none; }
+.path .also { color: var(--ink); } .path .also .icon { color: var(--focus); }
 @media (prefers-color-scheme: light) { .path .at span { color: #fff; } }
 
 /* What an agent does */

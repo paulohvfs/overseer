@@ -17,7 +17,7 @@ Epics are built one at a time, in their order. An agent first writes out all tha
 | **Backlog** | For later: the epics that are not divided yet, and what the agents noticed on the way |
 | **Planned** | Written, and waits for another story to be done |
 | **To do** | Can start now, the next one on top |
-| **Working** | Being built, with how far it is |
+| **Working** | Being built or in CI, with how far it is |
 | **On hold** | Needs you: a question to answer, or a pull request that is yours to merge |
 | **Done** | Merged or finished, the last one on top |
 
