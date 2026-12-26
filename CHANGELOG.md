@@ -32,6 +32,7 @@ A run can go story by story: it divides an epic into stories, builds one after t
 ### Changed
 
 - One scale for the whole page, in both looks: letters, spaces, corners, buttons and fields have the sizes that Radix Themes uses. Text and the borders of fields stand out enough from what is behind them, also in the light, and everything you press is large enough for a finger.
+- Each sign means one thing. A commit, a pull request, a merge, CI, a review, a story, an idea, the plan and a connection have their own, and what removes something is a bin, no longer the cross that closes a window.
 - The team is a list with one row for each agent. What happened is next to what goes on now, windows with a form are narrower, and a long list opens with the same sign everywhere.
 - What an agent says keeps its paragraphs and lists on its Story page.
 - On a wide screen the pages are in the middle, and the epics to come are beside those in progress.
