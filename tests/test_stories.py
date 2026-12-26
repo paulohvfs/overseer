@@ -135,6 +135,7 @@ class TestThePlanOfAnAgent(unittest.TestCase):
         said = "The lamp is lit.\nOVERSEER_DONE_WHEN: it is lit\nOVERSEER_IDEA: Paint it\nOVERSEER_NEXT: DONE"
         self.assertEqual(opening_of(said), "The lamp is lit.")
         self.assertEqual(opening_of("OVERSEER_IDEA: Paint the whole pier\nThe lamp is lit."), "The lamp is lit.")
+        self.assertEqual(opening_of("OVERSEER_REPLY: 2 | Yes, from dusk to sunrise.\nThe lamp is lit."), "The lamp is lit.")
         with tempfile.TemporaryDirectory() as folder:
             log = TurnLog(pathlib.Path(folder) / "x.log", "codex")
             log._say("The lamp is lit.\nOVERSEER_IDEA: Paint it\nNow the bell.")
