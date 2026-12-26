@@ -224,6 +224,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .quote { border-left: 2px solid var(--own); padding: 0 0 0 16px; margin-top: 12px; color: var(--ink); max-width: 75ch; overflow-wrap: anywhere; }
 .doing { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; margin-top: 16px; padding: 12px; border-radius: var(--corner-box); background: var(--raised); }
 .doing > .icon { color: var(--own); width: 20px; height: 20px; } .doing > :not(.icon, .num) { min-width: 0; overflow-wrap: anywhere; } .doing code { display: block; color: var(--soft); }
+.besides > .icon { color: var(--focus); } .besides.back > .icon { color: var(--warn); } .besides a { white-space: nowrap; }
 .steps { display: grid; gap: 1px; margin-inline: -8px; } .more-of { margin-top: 8px; } .card > .more-of { margin-left: -8px; } .step > .icon { align-self: start; margin-top: calc((1lh - var(--icon)) / 2); }
 .step { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 4px 8px; border-radius: var(--corner-control); width: 100%; border: 0; background: none; text-align: left; }
 button.step:hover { background: var(--raised); } .step .icon { color: var(--soft); } .step.bad .icon, .bad { color: var(--bad); } .step.run .icon { color: var(--own); animation: breathe 1.4s infinite; }

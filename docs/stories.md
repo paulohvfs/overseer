@@ -110,7 +110,7 @@ Under each story is what was said about it, by you and by the agents. A card on 
 
 - A story that nobody has begun: the agent that builds it reads your comment first.
 - One that an agent works on: Claude and Codex read it while they work, as soon as the command that they are in ends. Antigravity gets it in the next step.
-- One that waits for CI or for the merge: an agent reads it before anything is merged, and what it changes is checked and reviewed again.
+- One that waits for CI or for the merge: an agent reads it before anything is merged, and what it changes is checked and reviewed again. If another story is being built just then, that one is finished first.
 - One that is done: the comment only stays there. To have something changed, add a story.
 
 The agent answers in a few sentences what it did about it, or why not, and you get an alert if you are not at the panel. Until an agent has read a comment you can edit it or take it back.
@@ -129,10 +129,17 @@ You choose it at the start, and it is remembered for the project.
 
 **As a pull request.** Each story gets a branch of its own (`overseer/…`) and one pull request on GitHub. Overseer waits for your CI:
 
-- CI passes: the pull request is merged by you or by Overseer, whichever you chose. After that the local branch goes away, and the next story begins from what was merged.
+- CI passes: the pull request is merged by you or by Overseer, whichever you chose. After that the local branch goes away.
 - CI fails: the end of its log goes to an agent, which fixes the cause. The fix is checked and reviewed again. After 3 fixes the story waits for you.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
 - The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
+
+**While CI runs.** A nonstop run does not wait for CI while there is another story to build. It begins the next one, and looks at CI in the background. It never gets further ahead than that one story, and they are merged in their order:
+
+- When Overseer merges, the next story begins on top of the one that is in CI, so it has what that one made. It is not pushed before that one is merged. Then its pull request shows only its own work.
+- When you merge, the next story begins from your branch, because a pull request may wait for you for long.
+- If CI fails, or you comment on the story that is in CI, an agent goes back to it once the next one is built. That next one waits, and is delivered after it.
+- If the story in CI ends up waiting for you, the next one goes on without it: its work is taken out of the branch, and an agent and the reviewer look at what is left. A story that needs the other one ("After …") waits with it instead.
 
 Overseer merges only the commit that was approved here and passed there, with the rules of your repository: it does not get around a protected branch. If GitHub asks for something else, such as the approval of a person, the pull request waits for you.
 

@@ -1404,6 +1404,17 @@ class Overseer:
             approved.update({f"{ref}^{n}": top for n, top in enumerate(sorted(tops))})
         self.store.set_approved_heads(approved)
 
+    def _work_is_now(self, sha: str, base: str, *, waits: bool, authors: Iterable[str]) -> None:
+        """The branch that is checked out has this commit now, on top of `base`, in the place of all that was made on it.
+        It waits for approval when it has to, or when some of that did."""
+        ref, records = self._head_ref(), self.store.get_pending_reviews()
+        mine = [record for record in records if record["ref"] == ref]
+        kept = [record for record in records if record["ref"] != ref]
+        if (waits or mine) and sha != base:
+            kept.append({"ref": ref, "base": base, "commits": [sha], "authors": sorted({*authors, *(name for record in mine for name in record["authors"])})})
+        self._save_records(kept)
+        self.store.set_agent_commits({*self.store.get_agent_commits(), sha} - {base})
+
     def _follow_rewrites(self) -> None:
         """An amend or a rebase gives what waits new ids, and may leave its base out of the history. What the
         branch has now in the place of those commits goes on waiting, also when it was made anew."""

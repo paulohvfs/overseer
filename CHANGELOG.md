@@ -17,6 +17,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- A nonstop run with pull requests builds the next story while CI has the one before it, instead of waiting. It is never more than one story ahead, and they are still merged in their order. If CI fails, or you comment on the story in CI, an agent goes back to that one before the next is delivered. The overview, the board and `/stories` show both.
 - The page of an agent has a small header, and room for the conversation. The numbers of a turn and the files that it edited are under "Commands", and "Retire" is under "Roles and effort".
 - In the terminal too, what you type while Claude or Codex works is read during its turn. `/steer` still stops it at once.
 - A reviewer is told what you said to the author of the work while it was done, so that it does not send back what you asked for.
@@ -27,6 +28,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 - A message that waited was lost when the run ended, or began again with a new version. It stays for the next run now.
 - A message was lost when nobody could work in the step that took it, or when the agent failed in it. The next step gets it.
+- A pull request that was merged just when the run ended is seen as merged by the next run, and not opened again.
 - The text of a red notice was hard to read in the light colors.
 - The page stood still for up to a minute when an agent ran a command with a very long word in it, such as a line of thousands of dashes.
 - A script that an agent ran in a virtual environment, or with a flag of Python, has its name in the list of commands, and `make test` is no longer called a build.

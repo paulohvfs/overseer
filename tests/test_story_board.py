@@ -103,6 +103,19 @@ class TestRows(BoardCase):
         self.book.update(2, status="done")
         self.assertIn("    nobody read it before the story was done", one_story(view(self.book.read()), 2, comments=comments_of(self.book.read(), 2), cols=100, shell=False, color=False))
 
+    def test_one_in_ci_while_the_next_is_built(self) -> None:
+        self.fill()
+        self.book.update(3, status="doing", stage="")
+        stages = ["Write", "Check", "Review", "CI", "Merge"]
+        ahead = {"story": 2, "pull": 14, "done": 1, "of": 3, "back": ""}
+        text = "\n".join(self.rows(doing=Doing(3, stages, "Write", "claude", ahead)))
+        self.assertIn("pull request 14\n       Write ─ Check ─ Review ─ CI runs ─ Merge\n       1 of 3 checks finished\n", text)
+        self.assertIn("  ◈ 3  Stars over the bay\n       Claude writes ─ Check ─ Review ─ CI ─ Merge", text)
+        text = "\n".join(self.rows(doing=Doing(3, stages, "Write", "claude", {**ahead, "back": "CI does not pass: tests"})))
+        self.assertIn("       CI does not pass: tests. An agent goes back to it after the story that is built now\n", text)
+        self.book.update(3, stage="later")
+        self.assertIn("       It is built, and goes next, after the one in CI\n", "\n".join(self.rows(doing=Doing(2, stages, "CI", ""))))
+
     def test_what_is_shown_of_each(self) -> None:
         self.fill()
         doing = Doing(2, ["Write", "Check", "Review", "CI", "Merge"], "Review", "codex")

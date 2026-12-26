@@ -2,6 +2,9 @@
 delivers each one, straight to the branch or as a pull request that waits for CI.
 
 A story that needs the user is set aside, so that the others go on. What was made of it waits on its own branch.
+
+A nonstop run does not stand still while CI has a story: it builds the next one, on top of that when Overseer merges. Never more
+than one: this next one is not pushed before the first is merged, or is out of the way.
 """
 
 from __future__ import annotations
@@ -11,11 +14,12 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tupl
 
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
 from .decisions import _question_digest
-from .forge import Check, ForgeError, GitHub, Pull, has_workflows, link_in, place_of
+from .forge import ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
 from .history import closing_of
 from .media import Gallery, has_media
 from .providers import parse_review_verdict
+from .pull_watch import ASIDE, CLOSED, COMMENTS, CONFLICTS, GOES_BACK, MERGED, PASSED, PullWatch, Verdict
 from .stories import (
     BRANCH_FOLDER,
     REVIEWER_RULE,
@@ -45,22 +49,20 @@ from .stories import (
     tasks_of,
     when_done,
     where_ideas_go,
+    without,
     write_request,
 )
 from .ui import format_notice, format_rule, plain_line, supports_color
-from .words import listed, name_of, plural, span
+from .words import listed, name_of, plural
 
 if TYPE_CHECKING:
     from .orchestrator import Overseer, TurnOutcome
 
-CI_LOOK_SECONDS = 20.0
-CI_LIMIT_SECONDS = 2 * 3600.0
-CI_STARTS_SECONDS = 180.0  # how long the first check may take to show up, where the repository has workflows for it
-NO_CI_SECONDS = 45.0
 MERGE_LOOK_SECONDS = 300.0
 REST_SECONDS = 1800.0
 MAX_ASIDE = 3  # stories in a row that needed the user: then something is wrong with more than one story
 MAX_CI_FIXES = 3
+MERGED_LOOKS, MERGED_LOOK_SECONDS = 6, 2.0  # GitHub may take a moment to show what it has just merged
 
 
 class StoryTurns:
@@ -152,6 +154,8 @@ class StoryLoop:
         self._seen = self.book.stamp(), 0  # the stories and the answers as this run last looked at them
         self._unwritten: List[int] = []  # epics that could not be written out in this run
         self._guide_done = False  # so the planner looks for what comes next by itself
+        self._ahead: Optional[PullWatch] = None  # the story that CI has while the next one is built
+        self._behind = False  # something was merged that the local base does not have
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
 
     def _tell(self, text: str, kind: str = "info", *, more: str = "", about: str = "") -> None:
@@ -185,6 +189,10 @@ class StoryLoop:
         finally:
             o.config.auto_push = pushes
             o._story = None
+            if self._ahead:
+                self._ahead.stop()
+                if not self._ahead.landed:
+                    self._tell(f"“{self._read(self._ahead.story)['title']}” is in its pull request, and not merged yet", more="The next run goes on with it")
             begun = self.book.of_branch(o.current_branch())
             if begun and begun["status"] == "doing":
                 self._tell(f"The checkout stays on {begun['branch']}, because “{begun['title']}” is not finished", more=f"The next run goes on with it. `git switch {begun['base']}` goes back")
@@ -221,23 +229,31 @@ class StoryLoop:
         return ""
 
     def _go_on(self) -> None:
-        o, aside = self.o, 0
+        o, aside, result = self.o, 0, ""
+        self._watch_again()
         while not self._asked_to_end():
             answers = self._answers()
+            self._drop_landed()
+            self._follow_base()
             self._settle()
+            self.book.put_back()
             self._seen = self.book.stamp(), answers  # before the reading: what the user does from now on is news
             data = self.book.read()
-            stories = data["stories"]
-            story = None if data["changes"] else self.book.next()
-            if not (story and story["status"] == "doing"):
-                wanted = self._to_write_out()
-                if wanted and not (self._home() and self._write(wanted)):
-                    return
-            if story:
-                result = self._build(story)
+            stories, here = data["stories"], o.current_branch()
+            story = None if data["changes"] else self._next()
+            unfinished = bool(here != self._base and o._dirty_agent_paths())  # nothing else can go before that
+            if self._ahead and not unfinished and (self._ahead.verdict or not self._may_begin(story)):
+                result = self._conclude()
+            else:
+                if not (story and story["status"] == "doing"):
+                    wanted = self._to_write_out()
+                    if wanted and not (self._home() and self._write(wanted)):
+                        return
+                result = self._build(story) if story else ""
+            if result:
                 if result == "stopped":
                     return
-                if not o._goes_on():
+                if not o._goes_on() and not self._ahead and not self.book.one_is_built():
                     break
                 aside = aside + 1 if result == "aside" else 0
                 if aside >= MAX_ASIDE:
@@ -326,8 +342,9 @@ class StoryLoop:
 
     # --- One story
 
-    def _build(self, story: Story) -> str:
-        """Returns done, ready (the user merges it), aside, or stopped."""
+    def _build(self, story: Story, back: Optional[Verdict] = None, fixes: int = 0) -> str:
+        """Returns done, ready (the user merges it), aside, stopped, ahead (CI has it, and the next one can begin), or later (it
+        waits for the one that CI has). `back` is why it goes back to an agent, for the `fixes`th time."""
         o = self.o
         o._emit("")
         o._emit(format_rule(f"Story: {plain_line(story['title'])}", cols=o._cols(), color=supports_color(o.out)))
@@ -341,15 +358,38 @@ class StoryLoop:
             if not self.by_pull and not self._home():
                 return "stopped"
             turns = StoryTurns(o, self.book, story["id"], may_leave=self._may_leave)
-            failed: Optional[Check] = None
-            o._goes_into = f"refs/remotes/{self._remote}/{self._base}" if self.by_pull else ""
-            result, both, fixes = "", [], 0
+            o._goes_into = self._there if self.by_pull else ""
+            both: List[str] = []
             while True:
+                failed = back.check if back else None
+                if back and back.result == COMMENTS:
+                    if self._asked_to_end():
+                        return "stopped"
+                    self._tell(f"You commented on “{story['title']}”, so an agent reads that first", about="story")
+                    self.book.update(story["id"], built="", stage="")
+                elif back:
+                    if fixes == MAX_CI_FIXES:
+                        why = "CI still fails" if failed else f"It still has conflicts with {self._base}"
+                        return "aside" if self._set_aside(story, f"{why} after {plural(MAX_CI_FIXES, 'fix', 'fixes')}", []) else "stopped"
+                    fixes += 1
+                    if failed:
+                        log = self._github.log_of(failed) if self._github else ""
+                        turns.extra = ci_problem(failed.name, log, (self._read(story["id"])["pr"] or {"url": ""})["url"])
+                        self._tell(f"CI does not pass: {failed.name}. It goes back to an agent", "warn", about="back")
+                    else:
+                        self._tell(f"The pull request has a conflict with {self._base}. It goes back to an agent", "warn", about="back")
                 opened = set(map(_question_digest, o.decisions.load_items()))
                 story = self._read(story["id"])
-                if self.by_pull and (result == "conflicts" or not story["built"]):
+                if self.by_pull and story["upon"]:
+                    if not self.book.goes_before(story["id"]) and not o._dirty_agent_paths():
+                        result, both = self._leave_what_is_under(story, turns)
+                        if result:
+                            return result
+                        story = self._read(story["id"])
+                elif self.by_pull and ((back and back.result == CONFLICTS) or not story["built"]):
                     both = self._bring_in(story)
                     turns.extra = conflict_with(self._base, both) if both else turns.extra
+                back = None
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
                     self.book.update(story["id"], built="", stage="")
                     o._story = turns
@@ -371,53 +411,121 @@ class StoryLoop:
                         return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
                     story = self.book.update(story["id"], built=o.head_sha())
                     self.book.opened_by(story["id"], [found for found in map(_question_digest, self._open()) if found not in opened])
-                result, failed, turns.extra = "comments", None, ""
-                if not turns.comments.waiting():
-                    if not self.by_pull:
-                        return self._finish(story, None)
-                    result, failed = self._deliver(story, turns.comments)
-                if result == "comments":
-                    if self._asked_to_end():
-                        return "stopped"
-                    self._tell(f"You commented on “{story['title']}”, so an agent reads that first", about="story")
-                    self.book.update(story["id"], built="", stage="")
+                turns.extra = ""
+                if turns.comments.waiting():
+                    back = Verdict(COMMENTS)
                     continue
-                if failed is None and result != "conflicts":
+                if not self.by_pull:
+                    return self._finish(story)
+                first = self._read(self._ahead.story) if self._ahead and not self._ahead.landed else self.book.goes_before(story["id"])
+                if first:
+                    self.book.update(story["id"], stage="later")
+                    self._tell(f"“{story['title']}” is built. It goes next, once " + (f"“{first['title']}” is merged" if self._merges else f"CI is through with “{first['title']}”"), "ok", about="story")
+                    return "later" if self._home() else "stopped"
+                self._drop_landed()
+                if story["upon"]:
+                    continue  # what was under it is merged, or out of the way
+                result, back = self._deliver(story, turns.comments, fixes)
+                if not back:
                     return result
-                if fixes == MAX_CI_FIXES:
-                    break
-                fixes += 1
-                if failed is None:
-                    self._tell(f"The pull request has a conflict with {self._base}. It goes back to an agent", "warn", about="back")
-                    continue
-                log = self._github.log_of(failed) if self._github else ""
-                pull = self._read(story["id"])["pr"] or {"url": ""}
-                turns.extra = ci_problem(failed.name, log, pull["url"])
-                self._tell(f"CI does not pass: {failed.name}. It goes back to an agent", "warn", about="back")
-            why = f"It still has conflicts with {self._base}" if failed is None else "CI still fails"
-            return "aside" if self._set_aside(story, f"{why} after {plural(MAX_CI_FIXES, 'fix', 'fixes')}", []) else "stopped"
         finally:
             o._goes_into = ""
             o.live.tell(story=None)
 
+    @property
+    def _there(self) -> str:
+        """The base of the pull requests, as it was last seen on the remote."""
+        return f"refs/remotes/{self._remote}/{self._base}"
+
     def _bring_in(self, story: Story) -> List[str]:
         """A branch that waited gets what was merged since, or its pull request would have a conflict. Returns the files
         that both changed in the same place: they are committed as git leaves them, for an agent to bring together."""
-        o, there = self.o, f"refs/remotes/{self._remote}/{self._base}"
-        if o._dirty_agent_paths() or not self._fetch() or o._is_settled(there, o.head_sha()):
+        o = self.o
+        if o._dirty_agent_paths() or not self._fetch() or o._is_settled(self._there, o.head_sha()):
             return []
-        said = f"Merge {self._base} into {story['branch']}"
-        rc, _, err = o._git("merge", "--no-edit", "-m", said, there)
-        both: List[str] = []
-        if rc != 0:
-            both = [name for name in o._git("diff", "--name-only", "--diff-filter=U", "-z")[1].split("\0") if name]
-            if not both or o._git("--literal-pathspecs", "add", "--", *both)[0] != 0 or o._git("commit", "--no-verify", "-m", f"{said}, with conflicts to resolve")[0] != 0:
-                o._git("merge", "--abort")
-                self._tell(f"{story['branch']} did not get what is new on {self._base}: {plain_line(err) or 'git did not merge it'}", "warn")
-                return []
+        both, problem = self._merge_into(story, self._there)
+        if problem:
+            self._tell(f"{story['branch']} did not get what is new on {self._base}: {problem}", "warn")
+            return []
         self._moved()
         self._tell(f"{story['branch']} has what was merged into {self._base} since" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
         return both
+
+    def _merge_into(self, story: Story, what: str, *how: str) -> Tuple[List[str], str]:
+        """The files with conflicts, which are committed too, and why git did not merge at all."""
+        o, said = self.o, f"Merge {self._base} into {story['branch']}"
+        rc, _, err = o._git("merge", "--no-edit", *how, "-m", said, what)
+        if rc == 0:
+            return [], ""
+        both = [name for name in o._git("diff", "--name-only", "--diff-filter=U", "-z")[1].split("\0") if name]
+        if both and o._git("--literal-pathspecs", "add", "--", *both)[0] == 0 and o._git("commit", "--no-verify", "-m", f"{said}, with conflicts to resolve")[0] == 0:
+            return both, ""
+        o._git("merge", "--abort")
+        return [], plain_line(err) or "git did not merge it"
+
+    def _leave_what_is_under(self, story: Story, turns: StoryTurns) -> Tuple[str, List[str]]:
+        """The story was built on top of another one. That is merged now, or is out of the way: this one gets what it goes
+        into in the place of that. Its branch was never pushed, so it becomes one commit there. Returns the result of the story
+        when it cannot go on, and the files with conflicts."""
+        o, old = self.o, story["upon"]["sha"]
+        under = next((s for s in self.book.read()["stories"] if s["id"] == story["upon"]["story"]), None)
+        merged, looks = False, MERGED_LOOKS if under and under["status"] == "done" else 1
+        while looks and not merged:
+            while not self._fetch():
+                if not self._again_later(f"{self._remote} does not answer"):
+                    return "stopped", []
+            looks -= 1
+            # Only what is there counts: taking the base as it was before would take the work of that story out of this one.
+            merged = bool(under and under["status"] == "done") and o._is_settled(under["sha"] if under else "", self._there)
+            if looks and not merged:
+                time.sleep(MERGED_LOOK_SECONDS)
+        base, work = (o._git("rev-parse", "--verify", f"{ref}^{{commit}}")[1] for ref in (self._there, "HEAD"))
+        approved = bool(story["built"]) and story["built"] == work
+        both, problem, made = [], "", work
+        if o._is_settled(old, base):  # it was merged as it is, so git knows what both have
+            if not o._is_settled(base, work):
+                both, problem = self._merge_into(story, base)
+                made = o.head_sha()
+        elif o._is_settled(old, work):
+            messages = o._git("log", "--reverse", "--format=%B", f"{old}..{work}")[1]
+            if self._tree(old) != self._tree(base):
+                # With this commit in the place of the base, git sees what is new there beyond the story under this one, and
+                # not the work of that one a second time.
+                _, beyond, problem = o._git("commit-tree", f"{base}^{{tree}}", "-p", old, "-m", f"{self._base}, on top of {old[:7]}")
+                if beyond:
+                    both, problem = self._merge_into(story, beyond, "--no-verify", "--no-gpg-sign")
+            if not problem:
+                made, problem = self._as_one(messages or story["title"], base)
+        if problem:
+            why = f"Git did not bring {self._base} into {story['branch']}: {plain_line(problem)}"
+            return ("aside" if self._set_aside(story, why, []) else "stopped"), []
+        self._moved()
+        good = approved and merged and not both
+        o._work_is_now(made, base, waits=not good, authors=story["built_by"])
+        title = under["title"] if under else "another story"
+        self.book.update(story["id"], upon=None, built=made if good else "", stage="")
+        if merged:
+            turns.extra = conflict_with(self._base, both) if both else turns.extra
+            self._tell(f"“{title}” is merged, and {story['branch']} goes on from there" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
+        else:
+            turns.extra = without(title, self._base, both)
+            self._tell(f"“{title}” is not merged, so {story['branch']} goes on without it", "warn", more="An agent looks at what that changes")
+        return "", both
+
+    def _tree(self, commit: str) -> str:
+        return self.o._git("rev-parse", "--verify", f"{commit}^{{tree}}")[1]
+
+    def _as_one(self, message: str, base: str) -> Tuple[str, str]:
+        """What is checked out becomes one commit on top of `base`. Returns it, and why git did not do that."""
+        o, tree = self.o, self._tree("HEAD")
+        made, problem = base, ""
+        if tree != self._tree(base):
+            signs = ["-S"] if o._git("config", "--type=bool", "--get", "commit.gpgsign")[1] == "true" else []
+            rc, made, problem = o._git("commit-tree", *signs, tree, "-p", base, "-m", message)
+            if rc != 0:
+                return "", problem or "git did not commit it"
+        rc, _, problem = o._git("reset", "--soft", made)
+        return made, "" if rc == 0 else problem or "git did not move the branch"
 
     def _still_marked(self, names: List[str]) -> List[str]:
         """Which of these files still have the markers of a conflict."""
@@ -472,14 +580,19 @@ class StoryLoop:
                 return False
         if self.by_pull:
             self._keep(story["id"], asked)
-        story = self.book.update(story["id"], status="waiting", why=why or "It could not be finished", decisions=[] if self.by_pull else [str(item.get("id")) for item in asked], questions=asked if self.by_pull else [], stage="")
+        story = self._hold(story, why, asked)
         o.loop_failed = False
-        self._tell(f"“{story['title']}” needs you: {why or 'it could not be finished'}", "warn", more="/stories shows what waits")
         if not self._home():
             return False
         if story["questions"]:
             self.book.found_at_home(story["id"], {_question_digest(item): str(item.get("id")) for item in self._open()})
         return True
+
+    def _hold(self, story: Story, why: str, asked: List[Dict[str, Any]], *, about: str = "") -> Story:
+        """It needs the user."""
+        story = self.book.update(story["id"], status="waiting", why=why or "It could not be finished", decisions=[] if self.by_pull else [str(item.get("id")) for item in asked], questions=asked if self.by_pull else [], stage="")
+        self._tell(f"“{story['title']}” needs you: {why or 'it could not be finished'}", "warn", more="/stories shows what waits", about=about)
+        return story
 
     def _keep(self, number: int, asked: List[Dict[str, Any]]) -> None:
         """What the questions show goes with the branch: a copy of it stays."""
@@ -494,23 +607,116 @@ class StoryLoop:
             listing = o._git("--literal-pathspecs", "ls-files", "-z", "--", *paths)[1] if paths else ""
             gallery.keep(place, [paths[name] for name in listing.split("\0") if name in paths])
 
-    def _finish(self, story: Story, pull: Optional[Pull]) -> str:
-        o = self.o
-        if story["branch"]:
-            tip = o._git("rev-parse", "--verify", "--quiet", f"refs/heads/{story['branch']}^{{commit}}")[1]
-            if not self._home(update=True):
-                self.book.update(story["id"], status="done", ended=time.time(), stage="", sha=pull.merged_as if pull else story["built"])
-                return "stopped"
-            if tip and tip == story["built"] and story["branch"].startswith(BRANCH_FOLDER):  # only what went into the pull request
-                o._git("branch", "-D", story["branch"])
-                if self._github and pull:
-                    self._github.drop_branch(story["branch"])
-        self.book.update(story["id"], status="done", ended=time.time(), stage="", why="", sha=(pull.merged_as if pull else "") or story["built"])
+    def _finish(self, story: Story, pull: Optional[Pull] = None) -> str:
+        went = not story["branch"] or self._home(update=True)
+        self._done(story, pull)
+        self._drop_branches()
+        return "done" if went else "stopped"
+
+    def _drop_branches(self) -> None:
+        """Of what is done, when all that they have went into the pull request."""
+        o, here = self.o, self.o.current_branch()
+        listing = o._git("for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", f"refs/heads/{BRANCH_FOLDER}")[1]
+        tips = dict(line.split(" ") for line in listing.splitlines())
+        stories = self.book.read()["stories"] if tips else []
+        for story in stories:
+            name = story["branch"]
+            if story["status"] != "done" or name not in tips or tips[name] != story["built"] or name == here or any(s["branch"] == name and s["status"] != "done" for s in stories):
+                continue
+            o._git("branch", "-D", name)
+            if self._github and story["pr"] and story["pr"]["number"]:
+                self._github.drop_branch(name)
+
+    def _done(self, story: Story, pull: Optional[Pull]) -> None:
+        self.book.update(story["id"], status="done", ended=time.time(), stage="", why="", built=story["built"], sha=(pull.merged_as if pull else "") or story["built"])
         data = self.book.read()
         epic = epic_of(data, story)
         mine = [s for s in data["stories"] if s["epic"] == story["epic"] and s["status"] in ("todo", "doing", "waiting", "ready", "done")]
         self._tell(f"“{story['title']}” is done." + (f" That makes {sum(s['status'] == 'done' for s in mine)} of {len(mine)} in “{epic['title']}”" if epic else ""), "ok", about="story")
-        return "done"
+
+    # --- The story that CI has while the next one is built
+
+    def _next(self) -> Optional[Story]:
+        ahead = self._ahead.story if self._ahead else 0
+        return self.book.next(here=self.o.current_branch() if self.by_pull else "", ahead=ahead, on_top=self._on_top())
+
+    def _on_top(self) -> bool:
+        """Whether the next story is built on top of the one that CI has. Not when the user merges, or GitHub leaves it to them:
+        then that may take long, and each pull request has to be there by itself."""
+        return self._merges and not any(s["status"] == "ready" for s in self.book.read()["stories"])
+
+    def _may_begin(self, story: Optional[Story]) -> bool:
+        """Whether this one can be built while CI has another. One that is built already waits for that."""
+        return bool(story and not story["built"] and self.o._goes_on() and not self._to_write_out())
+
+    def _watch(self, story: Story, comments: Comments) -> PullWatch:
+        assert self._github is not None
+        live = self.o.live
+        return PullWatch(
+            self._github, story["pr"]["number"], story["built"], story=story["id"], has_ci=self._has_ci(), needs_ci=self._merges, commented=lambda: bool(comments.waiting()),
+            told=lambda done, of: live.tell(detail=f"{done} of {plural(of, 'check')} finished" if of else ""),
+        )
+
+    def _go_ahead(self, watch: PullWatch) -> None:
+        """CI has it, and is looked at in the background from here on."""
+        about = {"story": watch.story, "pull": watch.number, "done": 0, "of": 0, "back": ""}
+        self._ahead = watch
+        self.o.live.tell(ahead=about)
+
+        def told(done: int, of: int) -> None:
+            about.update(done=done, of=of)
+            self.o.live.tell(ahead=dict(about))
+
+        def judged() -> None:
+            story = self._read(watch.story)
+            back = self._land(story, watch)
+            if back:
+                about["back"] = "You commented on it" if back.result == COMMENTS else f"CI does not pass: {back.check.name}" if back.check else f"It has a conflict with {self._base}"
+                self._tell(f"“{story['title']}” goes back to an agent after this story. {about['back']}", "warn", about="again")
+            self.o.live.tell(ahead=dict(about))
+            self.o._wake.set()
+
+        watch.told = told
+        watch.behind(judged)
+
+    def _watch_again(self) -> None:
+        """The one that CI had when the last run ended."""
+        story = next((s for s in self.book.read()["stories"] if s["status"] == "doing" and s["stage"] in ("ci", "merge") and s["built"] and s["pr"] and s["pr"]["number"]), None)
+        if self.by_pull and self._github and story:
+            self._tell(f"Pull request {story['pr']['number']} is looked at again, for “{story['title']}”", about="push")
+            self._go_ahead(self._watch(story, Comments(self.book, story["id"])))
+
+    def _drop_landed(self) -> None:
+        if self._ahead and self._ahead.landed:
+            self._ahead.stop()
+            self._behind = self._behind or self._ahead.landed == "done"
+            self._ahead = None
+            self.o.live.tell(ahead=None)
+
+    def _follow_base(self) -> None:
+        """What was merged in the background comes to the local base too, once that is checked out again."""
+        if self._behind and self.o.current_branch() == self._base:
+            self._behind = not self._catch_up()
+            self.o.loop_failed = False  # it matters when a story begins from there, and is told then
+            self._drop_branches()
+
+    def _conclude(self) -> str:
+        """Nothing else can be done before that one: waits for it, or takes it back to an agent."""
+        watch = self._ahead
+        assert watch is not None
+        watch.stop()
+        self._ahead = None
+        self.o.live.tell(ahead=None)
+        if watch.landed:
+            self._behind = self._behind or watch.landed == "done"
+            return watch.landed
+        story = self._read(watch.story)
+        self.o.live.tell(story=story["id"], goal=story["title"])
+        try:
+            result, back = self._judge(story, watch)
+        finally:
+            self.o.live.tell(story=None)
+        return self._build(self._read(story["id"]), back, watch.fixes) if back else result
 
     # --- Its branch and its pull request
 
@@ -548,7 +754,7 @@ class StoryLoop:
 
     def _catch_up(self) -> bool:
         """The local branch gets what was merged, and never anything but a fast-forward."""
-        o, there = self.o, f"refs/remotes/{self._remote}/{self._base}"
+        o, there = self.o, self._there
         if not self._fetch():
             return False
         head = o.head_sha()
@@ -572,7 +778,8 @@ class StoryLoop:
             return o.current_branch() == story["branch"] or self._switch("--no-guess", story["branch"])
         if not self._home():
             return False
-        while not self._catch_up():
+        ahead = self._ahead if self._ahead and not self._ahead.landed and self._on_top() else None
+        while not ahead and not self._catch_up():
             if o.loop_failed or not self._again_later(f"{self._remote} does not answer"):
                 return False
         wanted = f"{BRANCH_FOLDER}{slug(story['title']) or story['id']}"
@@ -583,9 +790,9 @@ class StoryLoop:
             return False
         taken = {line.split("\t")[-1] for line in listing.splitlines()} | set(o._git("for-each-ref", "--format=%(refname)", f"refs/heads/{BRANCH_FOLDER}")[1].splitlines())
         name = next(n for n in (wanted, *(f"{wanted}-{i}" for i in range(2, 1000))) if f"refs/heads/{n}" not in taken)
-        if not self._switch("--no-track", "-c", name):
+        if not self._switch("--no-track", "-c", name, *([ahead.sha] if ahead else [])):
             return False
-        self.book.update(story["id"], branch=name, base=self._base)
+        self.book.update(story["id"], branch=name, base=self._base, upon={"story": ahead.story, "sha": ahead.sha} if ahead else None)
         return True
 
     def _again_later(self, why: str) -> bool:
@@ -596,13 +803,13 @@ class StoryLoop:
         self.o.loop_failed = False
         return self.o._wait_for_next_round(REST_SECONDS, why, "network")
 
-    def _deliver(self, story: Story, comments: Comments) -> Tuple[str, Optional[Check]]:
-        """Pushes the story, opens its pull request, waits for CI, and merges it or leaves that to the user. With
-        the check that failed, when an agent has to fix it. It ends early when the user comments on the story."""
+    def _deliver(self, story: Story, comments: Comments, fixes: int) -> Tuple[str, Optional[Verdict]]:
+        """Pushes the story, opens its pull request, waits for CI, and merges it or leaves that to the user. When there is
+        something else to build it does not wait. With the verdict, when an agent has to go back to it."""
         o, sha, branch = self.o, story["built"], story["branch"]
-        if o._is_settled(sha, f"refs/remotes/{self._remote}/{self._base}"):
+        if o._is_settled(sha, self._there):
             self._tell(f"“{story['title']}” needed no change")
-            return self._finish(story, None), None
+            return self._finish(story), None
         while not o._push(sha, branch, color=supports_color(o.out)):
             if not self._again_later("The push did not get through"):
                 return "stopped", None
@@ -623,34 +830,84 @@ class StoryLoop:
         if not story["pr"]:
             self._tell(f"Pull request {pull.number} is open: {pull.url}", "ok", about="push")
         story = self.book.update(story["id"], pr={"number": pull.number, "url": pull.url}, stage="ci")
-        verdict, seen, check = self._watch_ci(pull, sha, comments)
-        if verdict in ("stopped", "failed", "conflicts", "comments"):
-            return "stopped" if verdict == "failed" else verdict, check
-        if verdict == "aside":
-            return ("aside" if self._set_aside(story, str(seen), []) else "stopped"), None
-        if isinstance(seen, Pull) and seen.state == "MERGED":
-            return self._finish(story, seen), None
-        if isinstance(seen, Pull) and seen.state == "CLOSED":
+        watch = self._watch(story, comments)
+        watch.fixes = fixes
+        self._ahead = watch  # for what can begin on top of it
+        begins = self._next()
+        self._ahead = None
+        if self._may_begin(begins) and not self.book.read()["changes"]:
+            self._go_ahead(watch)
+            self._tell(f"CI has pull request {pull.number}. Meanwhile the next story is built", about="wait")
+            return ("ahead" if self._home() else "stopped"), None
+        return self._judge(story, watch)
+
+    def _judge(self, story: Story, watch: PullWatch) -> Tuple[str, Optional[Verdict]]:
+        """Waits until CI has judged it, and does what comes of that. With the verdict, when an agent has to go back to it."""
+        o = self.o
+        o.live.tell(command="")
+        news = f"Waiting for CI on pull request {watch.number}"
+        if not watch.verdict and not o._wait_for_next_round(watch.left(), news, "ci", news, helped=watch.judged, goes_on=lambda: not self._asked_to_end(), phase="ci"):
+            return "stopped", None
+        watch.verdict = watch.verdict or watch.too_long()
+        back = self._land(story, watch)
+        if back:
+            return "", back
+        away = o.current_branch() == story["branch"]
+        if watch.landed == "done":
+            self._behind = not (away and self._home(update=True))
+            self._drop_branches()
+            return ("stopped" if away and self._behind else "done"), None
+        return (watch.landed if not away or self._home() else "stopped"), None
+
+    def _land(self, story: Story, watch: PullWatch) -> Optional[Verdict]:
+        """Does what comes of the verdict, or returns it when that needs an agent. Another one may be at work in the checkout,
+        so nothing in here touches that, and what it tells is not the trouble of the story that is built there."""
+        verdict, number = watch.verdict, watch.number
+        assert verdict is not None and self._github is not None
+        if verdict.result == PASSED:
+            self._tell("This repository has no CI for pull requests, so the checks and the review here are what counts" if verdict.no_ci else f"CI passed on pull request {number}", "info" if verdict.no_ci else "ok", about="checks")
+            if Comments(self.book, story["id"]).waiting():
+                verdict = watch.verdict = Verdict(COMMENTS)
+        if verdict.result in GOES_BACK:
+            return verdict
+        story = {**story, "built": watch.sha}
+        if verdict.result == ASIDE:
+            self._hold(story, verdict.why, [], about="story")
+            watch.landed = "aside"
+            return None
+        if verdict.result == CLOSED:
             self.book.update(story["id"], status="dropped", ended=time.time(), stage="")
             self._tell(f"“{story['title']}” is out of the list, because its pull request was closed")
-            return ("done" if self._home() else "stopped"), None
-        if comments.waiting():
-            return "comments", None
-        why = ""
-        if self._merges:
-            self.book.update(story["id"], stage="merge")
-            try:
-                self._github.merge(pull.number, sha)
-                merged = self._github.look(pull.number)
-                if merged.state == "MERGED":
-                    self._tell(f"Pull request {pull.number} is merged", "ok", about="push")
-                    return self._finish(story, merged), None
-                why = "GitHub merges it when its own rules are met"
-            except ForgeError as exc:
-                why = str(exc)
+            watch.landed = "dropped"
+            return None
+        merged, why = (verdict.pull, "") if verdict.result == MERGED else self._merge(story, watch) if self._merges else (None, "")
+        if merged:
+            self._tell(f"Pull request {number} is merged", "ok", about="push")
+            self._done(story, merged)
+            watch.landed = "done"
+            return None
         self.book.update(story["id"], status="ready", stage="merge", why=why)
-        self._tell(f"Pull request {pull.number} passed and waits for you to merge it{f': {why}' if why else ''}", "warn" if why else "ok", more=pull.url)
-        return ("ready" if self._home() else "stopped"), None
+        self._tell(f"Pull request {number} passed and waits for you to merge it{f': {why}' if why else ''}", "warn" if why else "ok", more=str((story["pr"] or {}).get("url") or ""), about="push")
+        watch.landed = "ready"
+        return None
+
+    def _merge(self, story: Story, watch: PullWatch) -> Tuple[Optional[Pull], str]:
+        """The pull request as it is once it is merged, or why it is not."""
+        assert self._github is not None
+        self.book.update(story["id"], stage="merge")
+        why = "GitHub merges it when its own rules are met"
+        try:
+            self._github.merge(watch.number, watch.sha)
+        except ForgeError as exc:
+            why = str(exc)
+        try:
+            seen = self._github.look(watch.number)  # also after an error: the answer may be what got lost
+            if seen.state == "MERGED" and not seen.merged_as:
+                time.sleep(MERGED_LOOK_SECONDS)
+                seen = self._github.look(watch.number)
+        except ForgeError as exc:
+            return None, str(exc)
+        return (seen, "") if seen.state == "MERGED" else (None, why)
 
     def _body(self, story: Story) -> str:
         who = [f"Built by {listed([name_of(n) for n in story['built_by']])}" if story["built_by"] else "", f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story["reviewed_by"] else ""]
@@ -668,77 +925,8 @@ class StoryLoop:
         story began."""
         if has_workflows(self.o.repo_root):
             return True
-        there = f"refs/remotes/{self._remote}/{self._base}"
         folder = ":(glob).github/workflows/*"
-        return self._fetch() and self.o._git("grep", "-qwE", "pull_request(_target)?", there, "--", f"{folder}.yml", f"{folder}.yaml")[0] == 0
-
-    def _watch_ci(self, pull: Pull, sha: str, comments: Comments) -> Tuple[str, Any, Optional[Check]]:
-        """Waits until CI has judged that commit: passed, failed with the check, aside with the reason, or stopped. A comment
-        of the user ends it, because the commit may not be the last one then."""
-        assert self._github is not None
-        o, github, began = self.o, self._github, time.monotonic()
-        has_ci = self._has_ci()
-        starts = CI_STARTS_SECONDS if has_ci else NO_CI_SECONDS
-        state: Dict[str, Any] = {"seen": None, "at": None, "errors": 0, "done": ""}
-
-        def judged() -> bool:
-            if comments.waiting():
-                state["done"] = "comments"
-                return True
-            if state["at"] is not None and time.monotonic() - state["at"] < CI_LOOK_SECONDS:
-                return False
-            state["at"] = time.monotonic()
-            try:
-                seen = github.look(pull.number)
-            except ForgeError as exc:
-                state["errors"] += 1
-                state["done"] = f"!{exc}" if state["errors"] >= 15 else ""
-                return bool(state["done"])
-            state.update(seen=seen, errors=0)
-            if seen.state != "OPEN":
-                state["done"] = "gone"
-            elif seen.head and seen.head != sha:
-                state["done"] = "" if time.monotonic() - began < 60 else "!Somebody pushed to its branch since it was approved"
-            elif seen.conflicts:
-                state["done"] = "conflicts"
-            elif seen.checks:
-                state["done"] = "" if any(c.state == "running" for c in seen.checks) else "judged"
-            elif time.monotonic() - began >= starts:
-                state["done"] = "none"
-            running = [c.name for c in seen.checks if c.state == "running"]
-            o.live.tell(detail=f"{len(seen.checks) - len(running)} of {plural(len(seen.checks), 'check')} finished" if seen.checks else "")
-            return bool(state["done"])
-
-        o.live.tell(command="")
-        news = f"Waiting for CI on pull request {pull.number}"
-        on_time = o._wait_for_next_round(CI_LIMIT_SECONDS, news, "ci", news, helped=judged, goes_on=lambda: not self._asked_to_end(), phase="ci")
-        seen, done = state["seen"], state["done"]
-        if not on_time:
-            return "stopped", None, None
-        if not done:
-            return "aside", f"CI did not finish in {span(CI_LIMIT_SECONDS)}", None
-        if done.startswith("!"):
-            return "aside", done[1:], None
-        if done == "gone":
-            return "passed", seen, None
-        if done in ("conflicts", "comments"):
-            return done, seen, None
-        if done == "none":
-            if has_ci and self._merges:
-                return "aside", f"CI did not start on pull request {pull.number}, and nothing is merged without it", None
-            self._tell("This repository has no CI for pull requests, so the checks and the review here are what counts")
-            return "passed", seen, None
-        failed = next((c for c in seen.checks if c.state == "failed"), None)
-        if failed:
-            why = github.not_started(failed)
-            if why:
-                return "aside", f"GitHub did not run CI ({failed.name}): {why}", None
-            return "failed", seen, failed
-        stopped = next((c for c in seen.checks if c.state == "stopped"), None)
-        if stopped:
-            return "aside", f"CI was stopped before it ended: {stopped.name}", None
-        self._tell("CI passed", "ok", about="checks")
-        return "passed", seen, None
+        return self._fetch() and self.o._git("grep", "-qwE", "pull_request(_target)?", self._there, "--", f"{folder}.yml", f"{folder}.yaml")[0] == 0
 
     # --- The plan of an epic
 

@@ -192,6 +192,34 @@ class TestTheBook(BookCase):
         self.book.remove(a["id"])  # nobody waits for a story that will not be built
         self.assertEqual(self.book.next()["title"], "B")  # type: ignore[index]
 
+    def test_what_can_be_built_while_ci_has_another(self) -> None:
+        a, b, c, d = self.plan(planned("A", "B", "C", "D", after={"B": [0], "D": [0]}))
+        self.book.update(a["id"], status="doing", branch="overseer/a", stage="ci", built="1" * 40)
+
+        def title(**how: Any) -> str:
+            return str((self.book.next(**how) or {"title": ""})["title"])
+
+        self.assertEqual((title(), title(ahead=a["id"]), title(ahead=a["id"], on_top=True)), ("A", "C", "B"))  # with its work, B has what it needs
+        self.book.update(b["id"], status="doing", branch="overseer/b", upon={"story": a["id"], "sha": "1" * 40})
+        self.assertEqual((title(), title(ahead=a["id"], on_top=True)), ("A", "B"))
+        self.assertEqual(title(here="overseer/b"), "A")  # that needs A, wherever the checkout is
+        self.book.update(c["id"], status="doing", branch="overseer/c", upon={"story": a["id"], "sha": "1" * 40})
+        self.assertEqual((title(), title(here="overseer/c")), ("A", "C"))  # what may be unfinished there goes first
+
+        def before(story: Any) -> object:
+            found = self.book.goes_before(story["id"])
+            return found and found["title"]
+
+        self.assertEqual([before(story) for story in (a, b, c, d)], [None, "A", "A", None])
+        self.book.update(a["id"], status="waiting", why="CI was stopped", stage="")
+        self.assertEqual([before(story) for story in (b, c)], ["A", None])
+        self.book.put_back()
+        self.assertEqual({s["title"]: s["status"] for s in self.book.read()["stories"]}, {"A": "waiting", "B": "todo", "C": "doing", "D": "todo"})
+        self.book.reply(a["id"], "Again")
+        self.assertEqual((before(c), title()), ("A", "A"))
+        self.book.update(a["id"], status="done")
+        self.assertEqual([before(story) for story in (b, c)], [None, None])
+
     def test_the_column_of_each(self) -> None:
         def board() -> Dict[str, str]:
             return {s["title"]: s["column"] for s in stories.view(self.book.read())["stories"]}
