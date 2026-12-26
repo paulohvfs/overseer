@@ -212,7 +212,7 @@ function drawing(agent, role, state, buried) {
 }
 // In the pro look the light tells whether it is on, and one mark in the corner what its job is or why it has none. A large
 // picture has its job in words next to it, so there the mark only tells what is wrong.
-const JOBS = { chat: 'i-note', implement: 'i-code', implement_strong: 'i-bolt', review: 'i-search', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug', plan: 'i-plan' };
+const JOBS = { chat: 'i-note', implement: 'i-code', implement_strong: 'i-bolt', review: 'i-eye', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug', plan: 'i-plan' };
 const LIGHTS = { resting: 'rest', away: 'off', left_out: 'off', gone: 'gone' };
 const MARKS = { resting: 'i-clock', away: 'i-warn', locked: 'i-key', left_out: 'i-minus' };
 const shots = new Map(); // each is asked for once: the panel lets the browser keep nothing
@@ -413,7 +413,7 @@ function drawRail() {
         h('button', { title: 'Look', 'aria-label': 'Look', 'data-k': 'look', class: 'btn bare bell', onclick: showLooks }, icon('i-look')),
         h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: openAlerts }, icon('i-bell'))),
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
-      overview && h('a', { class: 'go of-overseer', href: link(route.project, STORIES), 'aria-current': route.agent === STORIES && 'page', 'data-k': STORIES }, h('span', { class: 'face of-overseer' }, icon('i-epic')), h('span', {}, h('b', {}, 'Plan'), h('span', { class: 'small' }, t.needs ? `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` : far)), t.needs ? h('span', { class: 'badge', title: `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` }, String(t.needs)) : ''),
+      overview && h('a', { class: 'go of-overseer', href: link(route.project, STORIES), 'aria-current': route.agent === STORIES && 'page', 'data-k': STORIES }, h('span', { class: 'face of-overseer' }, icon('i-board')), h('span', {}, h('b', {}, 'Plan'), h('span', { class: 'small' }, t.needs ? `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` : far)), t.needs ? h('span', { class: 'badge', title: `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` }, String(t.needs)) : ''),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
         face(a[0], { role: a[1] === 'working' ? a[2] : '', state: stateOf(a[1], a[5]) }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
       h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
@@ -444,7 +444,7 @@ function chooser() {
   return [h('header', { class: 'top' }, h('div', {}, h('h1', {}, 'Which project?'), h('p', { class: 'soft' }, projects.length ? `${asApp ? 'They' : 'Each opens in its own tab, and they'} can all run at the same time.` : 'Pick a repository to start with.')), h('button', { class: 'btn', onclick: addProject, 'data-k': 'other' }, icon('i-plus'), 'Add a folder')),
     installer(), h('div', { class: 'projects' }, projects.map((p) => h('div', { class: `project${p.running ? ` on ${p.provider ? ownOf(p.provider) : 'of-overseer'}` : ''}` }, h('a', { href: link(p.id), target: !asApp && `overseer-${p.id}`, 'data-k': `pick-${p.id}` }, p.running && p.provider ? face(p.provider, { role: p.role, state: 'working' }) : crest(p),
       h('span', {}, h('b', {}, p.name), h('span', { class: 'small' }, lately(p)), h('span', { class: 'small', title: p.path }, p.shown)), p.waiting ? h('span', { class: 'badge', title: plural(p.waiting, 'decision waits', 'decisions wait') }, String(p.waiting)) : ''),
-      p.running ? '' : h('button', { class: 'btn bare', title: 'Remove from this list', 'aria-label': `Remove ${p.name} from this list`, onclick: () => drop(p) }, icon('i-close'))))),
+      p.running ? '' : h('button', { class: 'btn bare', title: 'Remove from this list', 'aria-label': `Remove ${p.name} from this list`, onclick: () => drop(p) }, icon('i-remove'))))),
     h('section', { class: 'card found' }, h('header', {}, h('h2', {}, 'Other repositories')), !data.found ? h('p', { class: 'empty' }, 'Looking…') : data.found.length ? h('div', {}, data.found.map((r) => h('button', { 'data-k': r.path, title: r.path, onclick: () => useProject(r.path) }, h('b', {}, r.name), h('span', { class: 'small soft' }, r.used ? 'Overseer ran here before' : r.shown)))) : h('p', { class: 'empty' }, 'No other repositories found.'))];
 }
 function addProject() {
@@ -559,18 +559,18 @@ function drawOverview(o) {
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
   paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
   paint(parts.top, [o.name, o.pages, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
-    h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { title: live.goal || '' }, o.stories.base ? [icon('i-branch'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
+    h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { title: live.goal || '' }, o.stories.base ? [icon('i-git'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
   drawStage(o);
   paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks], () => team(o));
-  paint(parts.links, [o.id], () => h('header', {}, h('div', {}, h('h2', {}, 'Connections'), h('p', { class: 'soft small' }, 'What the agents can use besides the project, such as Figma or an issue tracker.')), h('button', { class: 'btn', 'data-k': 'services', onclick: () => openServices(o) }, icon('i-web'), 'Manage')));
+  paint(parts.links, [o.id], () => h('header', {}, h('div', {}, h('h2', {}, 'Connections'), h('p', { class: 'soft small' }, 'What the agents can use besides the project, such as Figma or an issue tracker.')), h('button', { class: 'btn', 'data-k': 'services', onclick: () => openServices(o) }, icon('i-plug'), 'Manage')));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   // Nothing gets to CI before a review approved it
   const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
   paint(parts.path, [phase, byPull, o.gates, o.waiting_commits, o.changed], () => [
-    ...[['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-search'], ...(byPull ? [['ci', 'CI', true, 'i-run'], ['merge', 'Merge', true, 'i-branch']] : [['push', 'Push', o.gates.push, 'i-push']])].map(([key, label, on, sign]) => h('li', { class: `${phase === key ? 'at' : ''}${on ? '' : ' off'}`, 'aria-current': phase === key && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon(sign), label, on ? '' : ' is off'))),
+    ...[['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-eye'], ...(byPull ? [['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].map(([key, label, on, sign]) => h('li', { class: `${phase === key ? 'at' : ''}${on ? '' : ' off'}`, 'aria-current': phase === key && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon(sign), label, on ? '' : ' is off'))),
     h('li', { class: 'end small' }, [passed && 'Approved', o.waiting_commits && `${plural(o.waiting_commits, 'commit')} to review`, o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · ') || 'Nothing changed yet'),
   ]);
   const worker = o.agents.find((a) => a.state === 'working');
@@ -592,7 +592,7 @@ function drawOverview(o) {
       const s = o.stories.stories.find((each) => each.id === live.story);
       return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, s ? [`Waiting for CI on “${s.title}”.`] : 'Waiting for CI.'),
         h('p', {}, `${o.gates.review ? 'The work is approved and its' : 'Its'} pull request is open. ${o.stories.merge === 'overseer' ? 'Overseer merges it when CI passes' : 'When CI passes, it waits for you to merge it'}. No agent works meanwhile, and there is nothing you need to do${o.stories.merge === 'overseer' ? '' : ' until then'}.`),
-        h('div', { class: 'doing' }, icon('i-branch'), h('span', {}, s?.pr ? pullOf(s) : '', live.detail ? `${s?.pr ? ' · ' : ''}${live.detail}` : ''), timer(live.since)))];
+        h('div', { class: 'doing' }, icon(s?.pr ? 'i-pull' : 'i-git'), h('span', {}, s?.pr ? pullOf(s) : '', live.detail ? `${s?.pr ? ' · ' : ''}${live.detail}` : ''), timer(live.since)))];
     }
     if (live.phase === 'verify') {
       const last = o.turns[0];
@@ -606,7 +606,7 @@ function drawOverview(o) {
   });
   parts.commits.hidden = !o.commits.length;
   paint(parts.commits, [o.commits, opened.has('commits')], () => [h('header', {}, h('h2', {}, 'What changed'), h('span', { class: 'soft small' }, 'Open one to see its files')), h('div', { class: 'steps' }, some(o.commits, 'commits', 5).map((c) =>
-    h('button', { class: 'step', 'data-k': c.sha, onclick: () => showCommit(o, c) }, icon('i-git'), h('span', {}, c.subject, c.waiting ? h('span', { class: 'tag' }, 'To review') : c.pushed === false ? h('span', { class: 'tag' }, 'Not pushed') : ''), h('span', { class: 't num' }, clock(c.at))))), more(o.commits, 'commits', 5)]);
+    h('button', { class: 'step', 'data-k': c.sha, onclick: () => showCommit(o, c) }, icon('i-commit'), h('span', {}, c.subject, c.waiting ? h('span', { class: 'tag' }, 'To review') : c.pushed === false ? h('span', { class: 'tag' }, 'Not pushed') : ''), h('span', { class: 't num' }, clock(c.at))))), more(o.commits, 'commits', 5)]);
   parts.fresh.hidden = !o.assets.length;
   paint(parts.fresh, [o.assets, passed, o.waiting_commits > 0], () => [h('header', {}, h('h2', {}, 'New assets'), h('span', { class: 'soft small' }, passed ? 'Approved' : o.waiting_commits ? 'To review' : '')), h('div', { class: 'strip', 'data-scroll': 'fresh' }, o.assets.map((a) => asset(o, a)))]);
   paint(parts.relay, [o.turns, live.log, live.phase === 'turn', opened.has('relay')], () => [h('header', {}, h('h2', {}, 'Who did what')), o.turns.length ? h('ol', { class: 'relay' }, some(o.turns, 'relay', 6).map((t) => h('li', {}, h('a', { href: link(o.id, t.provider, 'story', t.log), 'data-k': t.log },
@@ -641,7 +641,7 @@ const PLAIN = [
   [/^running verify command: /, () => 'Running the checks', 'i-test'],
   [/^verify: PASS/, () => 'The checks passed', 'i-ok'],
   [/^verify: FAIL(?: \((.*)\))?/, (m) => `The checks failed${m[1] ? `: ${m[1]}` : ''}`, 'i-warn'],
-  [/^local commit created: (\w+) \((.*)\)$/s, (m) => `Committed ${m[1]}: ${m[2]}`, 'i-git'],
+  [/^local commit created: (\w+) \((.*)\)$/s, (m) => `Committed ${m[1]}: ${m[2]}`, 'i-commit'],
   [/^starting \w+ \(cross-review\) with (\S+)/, (m) => `${nameOf(m[1])} is reviewing`, 'i-search'],
   [/^starting \w+ with (\S+), in a new session/, (m) => `${nameOf(m[1])} is reviewing its own work: no one else can right now`, 'i-search'],
   [/^pushed: (\S+) (\w+):(\S+)$/, (m) => `Pushed ${m[2]} to ${m[1]}/${m[3]}`, 'i-push'],
@@ -669,7 +669,7 @@ const PLAIN = [
   [/^approved by (\w+), which wrote (?:it|part of it), and by no other provider/, (m) => `Approved by ${nameOf(m[1])}, which worked on it. No other agent reviewed it`, 'i-ok'],
   [/^the wait is over/, () => 'The run ended', 'i-stop'],
 ];
-const SIGNS = { story: 'i-checks', epic: 'i-epic', idea: 'i-plus', checks: 'i-ok', push: 'i-push', back: 'i-again', wait: 'i-clock', reset: 'i-again', commit: 'i-git', read: 'i-read', agent: 'i-agent', step: 'i-play' };
+const SIGNS = { story: 'i-story', epic: 'i-epic', idea: 'i-idea', checks: 'i-ok', push: 'i-push', back: 'i-again', wait: 'i-clock', reset: 'i-again', commit: 'i-commit', read: 'i-read', agent: 'i-agent', step: 'i-play' };
 function plainly(event) {
   if (event.about !== undefined) return [event.text.split('\n')[0], SIGNS[event.about] || { ok: 'i-ok', warn: 'i-warn', error: 'i-warn' }[event.kind] || 'i-note'];
   for (const [form, words, sign] of PLAIN) {
@@ -829,7 +829,7 @@ const wide = matchMedia('(min-width: 1100px)');
 wide.addEventListener('change', () => draw());
 function kinds(o) {
   const kind = (tab, sign, what, at) => h('a', { href: link(o.id, STORIES, tab), 'aria-current': at && 'page', 'data-k': `kind-${what}` }, icon(sign), what);
-  return h('nav', { class: 'seg kinds', 'aria-label': 'What to show' }, kind('', 'i-checks', 'Stories', route.tab !== EPICS), kind(EPICS, 'i-epic', 'Epics', route.tab === EPICS));
+  return h('nav', { class: 'seg kinds', 'aria-label': 'What to show' }, kind('', 'i-story', 'Stories', route.tab !== EPICS), kind(EPICS, 'i-epic', 'Epics', route.tab === EPICS));
 }
 // A list says how much more there is and opens on a press. It stays open while the page draws it again.
 function fold(key, says, build) {
@@ -1089,7 +1089,7 @@ function drawEpic(o) {
   paint(parts.list, [page?.stories, id, e?.state, waits, o.stories.ideas, around(o)], () => {
     const ideas = id ? ideasOf(o, id) : [];
     const says = e?.state === 'later' ? `When its turn comes, an agent divides it into stories by what it says here.${page?.stories.length ? '' : ' You can add some yourself before that.'}` : !page?.stories.length && !waits ? 'There are no stories.' : '';
-    return [ideas.length ? h('section', { class: 'card column is-backlog' }, h('header', {}, icon('i-plus'), h('h2', {}, 'Ideas to decide'), h('span', { class: 'num soft' }, String(ideas.length))), h('p', { class: 'soft small' }, `The agents noticed ${ideas.length === 1 ? 'this' : 'these'} in this epic. It stays open until you add or dismiss ${ideas.length === 1 ? 'it' : 'each'}.`), h('ul', {}, ideas.map((s) => ideaCard(o, s)))) : '', columnsOf(o, page?.stories || []), says ? h('p', { class: 'soft small' }, says) : ''];
+    return [ideas.length ? h('section', { class: 'card column is-backlog' }, h('header', {}, icon('i-idea'), h('h2', {}, 'Ideas to decide'), h('span', { class: 'num soft' }, String(ideas.length))), h('p', { class: 'soft small' }, `The agents noticed ${ideas.length === 1 ? 'this' : 'these'} in this epic. It stays open until you add or dismiss ${ideas.length === 1 ? 'it' : 'each'}.`), h('ul', {}, ideas.map((s) => ideaCard(o, s)))) : '', columnsOf(o, page?.stories || []), says ? h('p', { class: 'soft small' }, says) : ''];
   });
   if (shows('facts', Boolean(e && page))) {
     const begun = page.stories.some((s) => ['doing', 'ready', 'done'].includes(s.status) || s.branch);
@@ -1146,7 +1146,7 @@ function opens(o, s, row) {
 const doneWhen = (s) => s.done_when.split('\n').filter(Boolean);
 // What stands at the foot of a card: its number, its pull request, and who works or worked on it
 function footOf(o, s, agents, ...more) {
-  const pull = /^https?:/.test(s.pr?.url || '') && s.pr.number ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer', title: `Pull request ${s.pr.number}` }, icon('i-branch'), `PR ${s.pr.number}`) : '';
+  const pull = /^https?:/.test(s.pr?.url || '') && s.pr.number ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer', title: `Pull request ${s.pr.number}` }, icon('i-pull'), `PR ${s.pr.number}`) : '';
   return h('div', { class: 'foot' }, h('span', { class: 'num' }, `#${s.id}`), pull, more, s.by === 'user' ? h('span', {}, 'Yours') : '', s.tasks?.length ? h('span', { title: s.tasks.map((task) => task.title).join('\n') }, plural(s.tasks.length, 'task')) : '', agents.length ? h('span', { class: 'by' }, agents.map(([agent, says]) => h('span', { title: says }, face(agent, { tiny: true })))) : '');
 }
 // Of a story in the list that an agent has worked on
@@ -1206,7 +1206,7 @@ function toApprove(o) {
   show();
   return [h('header', {}, h('h2', {}, `${plural(t.proposed.length, 'story', 'stories')} to approve`), h('span', { class: 'soft small' }, t.is_new ? `Proposed by ${nameOf(t.planned_by)}${t.source ? ': the guide has nothing left' : ''}` : `Planned by ${nameOf(t.planned_by)}${t.source ? ` from ${t.source}` : ''}`)),
     epic ? tagOf(o, epic) : '', epic && t.is_new && (epic.goal || epic.about) ? h('div', { class: 'prose' }, epic.goal ? h('p', {}, inline(epic.goal)) : '', prose(epic.about)) : '',
-    h('ol', {}, t.proposed.map((s, i) => opens(o, s, h('li', {}, h('span', { class: 'n' }, String(i + 1)), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', title: 'Change it', 'aria-label': `Change ${s.title}`, 'data-k': `edit-${s.id}`, onclick: () => writeStory(o, s) }, icon('i-edit')), h('button', { class: 'btn', title: 'Remove it', 'aria-label': `Remove ${s.title}`, 'data-k': `remove-${s.id}`, onclick: () => change(o, 'remove', { id: s.id }) }, icon('i-close'))),
+    h('ol', {}, t.proposed.map((s, i) => opens(o, s, h('li', {}, h('span', { class: 'n' }, String(i + 1)), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', title: 'Change it', 'aria-label': `Change ${s.title}`, 'data-k': `edit-${s.id}`, onclick: () => writeStory(o, s) }, icon('i-edit')), h('button', { class: 'btn', title: 'Remove it', 'aria-label': `Remove ${s.title}`, 'data-k': `remove-${s.id}`, onclick: () => change(o, 'remove', { id: s.id }) }, icon('i-remove'))),
       doneWhen(s).length > 1 ? h('p', {}, `${plural(doneWhen(s).length, 'thing')} to be true when it is done`) : h('p', {}, `Done when: ${sentence(s.done_when)}`), s.after.length ? h('p', {}, `After ${s.after.length === 1 ? 'story' : 'stories'} ${listed(s.after.map(String))}`) : '', s.asks ? h('p', { class: 'tag' }, icon('i-warn'), ` Needs you: ${s.asks}`) : '')))),
     t.changes ? h('p', { class: 'note calm' }, `Your changes go to the planner${o.running ? '' : ' when a run starts'}: ${t.changes}`) : '', h('div', { class: 'say plain' }, text, h('div', { class: 'acts' }, t.changes ? '' : approve, send))];
 }
@@ -1398,7 +1398,7 @@ function serviceRow(o, name, service, one) {
     !one ? h('button', { class: 'btn', 'data-k': `${key}-add`, onclick: () => addService(o, service, [name]) }, icon('i-plus'), 'Connect') : '',
     one && ['login', 'failed'].includes(one.state) && LOGS_IN.includes(name) && !login && /^https?:/.test(service.where) ? h('button', { class: `btn${one.state === 'login' ? ' main of-overseer' : ''}`, 'data-k': `${key}-login`, onclick: () => logInTo(o, name, service.name) }, icon('i-key'), 'Log in') : '',
     one?.state === 'asks' ? h('button', { class: 'btn', 'data-k': `${key}-allow`, onclick: () => does('allow', `${nameOf(name)} uses it without asking`) }, 'Allow') : '',
-    one && !one.fixed ? h('button', { class: 'btn bare', 'data-k': `${key}-remove`, 'aria-label': `Remove ${service.name} from ${nameOf(name)}`, title: 'Remove', onclick: () => { if (confirm(`Remove ${service.name} from ${nameOf(name)}?${name === 'claude' ? '' : ` It goes from every project of ${accountOf(o.agents.find((a) => a.name === name))}.`}`)) does('remove', `${nameOf(name)} does not have it any more`); } }, icon('i-close')) : '',
+    one && !one.fixed ? h('button', { class: 'btn bare', 'data-k': `${key}-remove`, 'aria-label': `Remove ${service.name} from ${nameOf(name)}`, title: 'Remove', onclick: () => { if (confirm(`Remove ${service.name} from ${nameOf(name)}?${name === 'claude' ? '' : ` It goes from every project of ${accountOf(o.agents.find((a) => a.name === name))}.`}`)) does('remove', `${nameOf(name)} does not have it any more`); } }, icon('i-remove')) : '',
   ];
   return h('li', { class: ownOf(name) }, face(name, { tiny: true }), h('div', {}, h('b', {}, nameOf(name)), h('p', { class: `small how is-${one ? one.state : 'none'}` }, icon(sign), h('span', {}, word, one?.tools != null ? `, ${plural(one.tools, 'tool')}` : '')), told ? h('p', { class: 'small soft' }, told) : ''), h('div', { class: 'acts' }, acts), login ? loginSteps(o, name, service.name, login) : '');
 }
@@ -1631,7 +1631,7 @@ function drawSay(o, agent) {
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send('next'); } });
     const help = deaf ? 'Restart Overseer here to message its agents.' : working ? `Interrupting keeps the changes ${nameOf(agent.name)} already made.` : o.running ? `${nameOf(agent.name)} takes the next step, if it has quota.` : 'A one-off task. Changes stay uncommitted.';
     return [box, h('div', { class: 'row' }, role, h('span', { class: 'small soft' }, help),
-      working ? h('button', { class: 'btn', disabled: deaf, onclick: () => send('now'), 'data-k': 'now' }, icon('i-bolt'), 'Interrupt now') : '',
+      working ? h('button', { class: 'btn', disabled: deaf, onclick: () => send('now'), 'data-k': 'now' }, icon('i-stop'), 'Interrupt now') : '',
       h('button', { class: 'btn main', disabled: deaf || agent.state === 'away' || (!o.running && agent.state === 'resting'), title: 'Cmd or Ctrl + Enter', onclick: () => send('next'), 'data-k': 'send' }, icon('i-send'), o.running ? 'Queue for next step' : 'Send')),
     queue.length ? h('ul', { class: 'queued' }, queue.map((q) => h('li', {}, h('p', { class: 'soft small' }, `Queued for the next step${ROLES[q.role] ? `, as ${ROLES[q.role].toLowerCase()}` : ''}`), h('p', {}, q.text)))) : ''];
   });

@@ -51,6 +51,18 @@ class ScaleTests(unittest.TestCase):
     def test_weights(self) -> None:
         self.found([f"{name}: {where} {{ {key}: {value} }}" for name in ("panel.css", "pro.css") for where, key, value in rules(name) if key == "font-weight" and value not in WEIGHTS])
 
+    def test_a_sign_has_one_of_five_sizes(self) -> None:
+        self.found([f"{name}: {where} {{ {key}: {value} }}" for name in ("panel.css", "pro.css") for where, key, value in rules(name)
+                    if re.search(r"\.icon$", where) and ".mark" not in where and key in ("width", "height", "--icon") and value not in ("var(--icon)", "12px", "16px", "20px", "24px", "32px")])
+
+    def test_each_sign_has_a_drawing_of_its_own_and_is_used(self) -> None:
+        drawn = re.findall(r'<symbol id="(i-[\w-]+)"[^>]*>(.*?)</symbol>', (WEB / "art" / "icons.svg").read_text(encoding="utf-8"), re.S)
+        self.assertEqual(len({drawing for _, drawing in drawn}), len(drawn))
+        script = (WEB / "panel.js").read_text(encoding="utf-8")
+        kinds = re.search(r"const KINDS = \{([^}]*)\}", script)
+        named = set(re.findall(r"'(i-[\w-]+)'", script)) | {f"i-{kind}" for kind in re.findall(r"(\w+):", kinds[1] if kinds else "")} | {"i-planned", "i-todo"}
+        self.assertEqual(named, {name for name, _ in drawn})
+
     def test_a_token_is_given_once(self) -> None:
         # The deck in the drawing once took the name of the border of a field, and changed its color in the whole page.
         text = (WEB / "panel.css").read_text(encoding="utf-8")
