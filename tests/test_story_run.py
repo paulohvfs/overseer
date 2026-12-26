@@ -68,19 +68,26 @@ class FakeGitHub:
         self.as_merge_commit = False  # and not one commit for each pull request
         self.shows_late = False  # the branch does not have it at once
         self.hidden: Tuple[str, ...] = ()
+        self.stacks = True
+        self.needs_checks = False  # by the rules of the repository, on the last commit
+        self.merged_heads: List[str] = []
+        self.withdrawn: List[int] = []
 
     def connect(self) -> "FakeGitHub":
         return self
 
     def open(self, *, branch: str, base: str, title: str, body: str) -> Pull:
-        number = next((n for n, p in self.pulls.items() if p["branch"] == branch), len(self.pulls) + 1)
+        number = next((n for n, p in self.pulls.items() if p["branch"] == branch and p["state"] == "OPEN"), len(self.pulls) + 1)
         self.pulls.setdefault(number, {"branch": branch, "base": base, "title": title, "body": body, "state": "OPEN", "merged": ""})
         return Pull(number, f"https://github.com/a/b/pull/{number}")
 
     def look(self, number: int) -> Pull:
         pull = self.pulls[number]
         head = git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}", check=False)
-        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head), self.conflicts())  # type: ignore[arg-type]
+        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head), self.conflicts() or bool(head and pull["state"] == "OPEN" and self.clash(pull, head)))  # type: ignore[arg-type]
+
+    def clash(self, pull: Dict[str, object], sha: str) -> bool:
+        return subprocess.run(["git", "-C", str(self.origin), "merge-tree", "--write-tree", f"refs/heads/{pull['base']}", sha], capture_output=True, check=False).returncode != 0
 
     def not_started(self, _check: Check) -> str:
         return self.out_of_minutes
@@ -88,20 +95,38 @@ class FakeGitHub:
     def log_of(self, check: Check) -> str:
         return "AssertionError: the lamp is off" if check.url else ""
 
-    def merge(self, number: int, sha: str) -> None:
+    def merge(self, number: int, sha: str, said: Optional[Tuple[str, str]] = None) -> None:
         if self.refuses:
             raise ForgeError(self.refuses)
         pull = self.pulls[number]
         ref = f"refs/heads/{pull['base']}"
+        if self.clash(pull, sha) or sha != git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}"):
+            raise ForgeError(f"Pull request {number} was not merged: it is not mergeable")
+        self.merged_heads.append(sha)
         tree = git(self.origin, "merge-tree", "--write-tree", ref, sha).splitlines()[0]
         made = subprocess.run(
-            ["git", "-C", str(self.origin), "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit-tree", tree, "-p", ref, *(["-p", sha] if self.as_merge_commit else []), "-m", str(pull["title"])],
+            ["git", "-C", str(self.origin), "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit-tree", tree, "-p", ref, *(["-p", sha] if self.as_merge_commit else []), "-m", "\n\n".join(said) if said else str(pull["title"])],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
         self.hidden = ("update-ref", ref, made)
         if not self.shows_late:
             git(self.origin, *self.hidden)
         pull.update(state="MERGED", merged=made)
+
+    def rest_on(self, number: int, branch: str, sha: str, *, under: str, merged: str) -> str:
+        if self.as_merge_commit or self.needs_checks:
+            return ""
+        kept, new, tree = (git(self.origin, "rev-parse", f"{commit}^{{tree}}") for commit in (under, merged, sha))
+        if kept != new:
+            return ""
+        made = git(self.origin, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit-tree", tree, "-p", sha, "-p", merged, "-m", "Bring them together [skip ci]")
+        git(self.origin, "update-ref", f"refs/heads/{branch}", made, sha)
+        return made
+
+    def withdraw(self, number: int, branch: str, _why: str) -> None:
+        self.withdrawn.append(number)
+        self.pulls[number].update(state="CLOSED")
+        git(self.origin, "update-ref", "-d", f"refs/heads/{branch}")
 
     def drop_branch(self, branch: str) -> None:
         self.dropped.append(branch)
@@ -846,7 +871,7 @@ class TestTheNextOneMeanwhile(StoryCase):
         def watched(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
             if role.startswith("implement") and "nothing beyond it" in prompt and title_in(prompt) == "Ring the bell":
                 self.sha_of_the_first = self.sha_of_the_first or str(self.book.read()["stories"][0]["built"])
-                wait_for(lambda: bool((self.told("ahead") or {}).get("of")) or bool(self.shown))
+                wait_for(lambda: bool((self.told("ahead") or [{}])[0].get("of")) or bool(self.shown))
                 self.when_second(h)
                 self.shown.append(self.told("ahead"))
             return turn(h, provider, role, prompt, out)
@@ -880,7 +905,7 @@ class TestTheNextOneMeanwhile(StoryCase):
         self.when_second = lambda h: there.append((h.repo / "light-the-pier.txt").exists())
         self.go(always=True)
         self.assertEqual(self.status(), {"Light the pier": "done", "Ring the bell": "done"}, self.h.notices())
-        self.assertEqual(self.shown, [{"story": 1, "pull": 1, "done": 1, "of": 2, "back": ""}])
+        self.assertEqual(self.shown, [[{"story": 1, "pull": 1, "done": 1, "of": 2, "back": "", "agent": True}]])
         self.assertEqual((there, self.built()), ([True], ["Light the pier", "Ring the bell"]))
         self.assertEqual(self.seen_in, {1: ["feat: light the pier"], 2: ["feat: ring the bell"]})  # and nothing of the first a second time
         self.assertEqual(git(self.h.origin, "log", "--format=%s", "-2", "main").splitlines(), ["Ring the bell", "Light the pier"])
@@ -1055,6 +1080,7 @@ class TestTheNextOneMeanwhile(StoryCase):
         self.plans = [a_plan("Light the pier", "Ring the bell")]
         self.then = (Check("tests", "running"),)
         self.github.shows_late = True
+        self.github.stacks = False  # so the second waits here for the first
         run, fetched = self.h.ov._git, []
 
         def fetches(*args: str, **how: Any) -> Any:

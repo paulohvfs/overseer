@@ -108,13 +108,31 @@ class TestRows(BoardCase):
         self.book.update(3, status="doing", stage="")
         stages = ["Write", "Check", "Review", "CI", "Merge"]
         ahead = {"story": 2, "pull": 14, "done": 1, "of": 3, "back": ""}
-        text = "\n".join(self.rows(doing=Doing(3, stages, "Write", "claude", ahead)))
+        text = "\n".join(self.rows(doing=Doing(3, stages, "Write", "claude", [ahead])))
         self.assertIn("pull request 14\n       Write ─ Check ─ Review ─ CI runs ─ Merge\n       1 of 3 checks finished\n", text)
         self.assertIn("  ◈ 3  Stars over the bay\n       Claude writes ─ Check ─ Review ─ CI ─ Merge", text)
-        text = "\n".join(self.rows(doing=Doing(3, stages, "Write", "claude", {**ahead, "back": "CI does not pass: tests"})))
+        text = "\n".join(self.rows(doing=Doing(3, stages, "Write", "claude", [{**ahead, "back": "CI does not pass: tests"}])))
         self.assertIn("       CI does not pass: tests. An agent goes back to it after the story that is built now\n", text)
         self.book.update(3, stage="later")
-        self.assertIn("       It is built, and goes next, after the one in CI\n", "\n".join(self.rows(doing=Doing(2, stages, "CI", ""))))
+        self.assertIn("       It is built, and waits for its turn in CI\n", "\n".join(self.rows(doing=Doing(2, stages, "CI", ""))))
+
+    def test_two_in_ci_while_a_third_is_built(self) -> None:
+        self.fill()
+        self.book.update(3, status="doing", stage="ci", pr={"number": 15, "url": "https://x/15"})
+        first = {"story": 2, "pull": 14, "done": 1, "of": 3, "back": "", "agent": True}
+        second = {"story": 3, "pull": 15, "done": 3, "of": 3, "back": "", "agent": True}
+
+        def said(*ahead: object, merge: str = "overseer") -> str:
+            live = {"phase": "turn", "role": "implement", "provider": "claude", "story": 5, "ahead": list(ahead)}
+            doing = doing_now(live, {**self.book.read(), "deliver": "pr", "merge": merge}, checks=True, review=True, push=True)
+            return "\n".join(self.rows(doing=doing))
+
+        text = said(first, second)
+        self.assertIn("       1 of 3 checks finished\n", text)
+        self.assertIn("       3 of 3 checks finished, and pull request 14 goes first\n", text)
+        self.assertNotIn("goes first", said(first, second, merge="you"))
+        self.assertNotIn("goes first", said(first, {**second, "done": 2}))
+        self.assertIn("       “A” changed before it was merged. It goes to CI again after the story that is built now\n", said({**second, "back": "“A” changed before it was merged", "agent": False}))
 
     def test_what_is_shown_of_each(self) -> None:
         self.fill()

@@ -1,0 +1,297 @@
+"""Two pull requests in CI at the same time: the second is on top of the first, and both change the same place of a file."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import subprocess
+import unittest
+from typing import Any, Callable, Dict, List, Tuple
+
+from overseer import live
+from overseer.forge import Check, ForgeError, Pull
+from overseer.providers import ProviderResult
+
+from .helpers import Harness, git, wait_for
+from .test_story_run import FAILED, PASSED, StoryCase, a_plan, title_in
+
+RUNNING = (Check("tests", "running"),)
+PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
+
+
+class TestTwoInCI(StoryCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.h.repo / "NEWS.txt").write_text("News\n", encoding="utf-8")
+        git(self.h.repo, "add", "NEWS.txt")
+        git(self.h.repo, "commit", "-qm", "docs: what is new")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        self.book.choose(deliver="pr", merge="overseer")
+        self.says: Dict[int, Callable[[str], Tuple[Check, ...]]] = {1: lambda _sha: PASSED if len(self.github.pulls) > 1 else RUNNING}  # by pull request; the others pass
+        self.github.checks = lambda number, sha: self.says.get(number, lambda _sha: PASSED)(sha)
+        self.shows: Dict[int, List[str]] = {}  # the commits that a pull request had when it was opened
+        self.heads: Dict[int, List[str]] = {}  # what CI had to look at, one after the other
+        self.when: Dict[str, Callable[[], object]] = {}  # by title: what happens while an agent builds it
+        self.rewrites = False  # whether an agent that goes back to a story changes its line of the news too
+        self.ahead: Dict[str, List[Dict[str, Any]]] = {}  # by title: what CI had when an agent began with it
+        opened, merge, turn = self.github.open, self.github.merge, self.turn
+
+        def opens(**what: str) -> Pull:
+            pull = opened(**what)
+            self.heads.setdefault(pull.number, []).append(git(self.h.origin, "rev-parse", what["branch"]))
+            self.shows.setdefault(pull.number, git(self.h.origin, "log", "--format=%s", f"main..{what['branch']}").splitlines())
+            return pull
+
+        def news(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and "nothing beyond it" in prompt:
+                title = title_in(prompt)
+                self.ahead.setdefault(title, (live.read_json(h.repo / ".overseer" / live.LIVE_NAME) or {}).get("ahead") or [])
+                self.when.get(title, lambda: None)()
+                file = h.repo / "NEWS.txt"
+                there = re.sub(r"(?ms)^<<<<<<<.*?^=======\n(.*?)^>>>>>>>.*?\n", r"\1", file.read_text(encoding="utf-8"))  # of a conflict it takes what was merged
+                lines = [line for line in there.splitlines() if not (self.rewrites and line.startswith(title))]
+                if not any(line.startswith(title) for line in lines):
+                    lines.append(f"{title} {len(h.calls)}")
+                file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return turn(h, provider, role, prompt, out)
+
+        self.merge = merge
+        self.github.open = opens  # type: ignore[method-assign]
+        self.turn_with_news = news
+        self.h.new_overseer(news)
+
+    def news(self, where: str = "main") -> List[str]:
+        return [line.rsplit(" ", 1)[0] for line in git(self.h.origin, "show", f"{where}:NEWS.txt").splitlines()[1:]]
+
+    def log(self) -> List[str]:
+        return git(self.h.origin, "log", "--reverse", "--format=%s", "main~3..main").splitlines()
+
+    def all_done(self, *titles: str) -> None:
+        self.assertEqual(self.status(), dict.fromkeys(titles, "done"), self.h.notices())
+        self.assertEqual(self.news(), list(titles))
+        self.assertEqual(git(self.h.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines(), ["main"])
+        self.assertEqual((self.h.origin_ref(), git(self.h.repo, "status", "--porcelain")), (self.h.head(), ""))
+
+    def test_the_third_is_built_while_ci_has_two(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP, after={BELL: [1], LAMP: [2]})]
+        self.says[1] = self.says[2] = lambda _sha: PASSED if LAMP in self.built() else RUNNING
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(self.built(), [PIER, BELL, LAMP])
+        self.assertEqual([(w["story"], w["pull"]) for w in self.ahead[LAMP]], [(1, 1), (2, 2)])
+        self.assertEqual((self.shows[1], self.shows[2]), (["feat: light the pier"], ["feat: ring the bell", "feat: light the pier"]))
+        self.assertIn("- On top of #1, which is merged first", str(self.github.pulls[2]["body"]))
+        self.assertNotIn("On top of", str(self.github.pulls[1]["body"]))
+        self.assertEqual(self.log(), ["Light the pier", "feat: ring the bell (#2)", str(git(self.h.origin, "log", "-1", "--format=%s", "main"))])  # one commit for each
+        self.assertEqual([len(heads) for heads in self.heads.values()], [1, 1, 1])  # CI looked at each of them once
+        self.assertIn("CI has pull request 1 and pull request 2. Meanwhile the next story is built", self.h.notices())
+        self.assertEqual(len(self.h.review_prompts()), 3)
+
+    def test_it_never_has_more_than_two(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP, "Hang the flags")]
+        self.says[1] = self.says[2] = lambda _sha: PASSED if self.book.one_is_built() or len(self.github.merged_heads) else RUNNING
+        most: List[int] = []
+        opened = self.github.open
+
+        def opens(**what: str) -> Pull:
+            pull = opened(**what)
+            most.append(sum(p["state"] == "OPEN" for p in self.github.pulls.values()))
+            return pull
+
+        self.github.open = opens  # type: ignore[method-assign]
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP, "Hang the flags")
+        self.assertEqual(max(most), 2)
+        self.assertIn("“Paint the lamp” is built. It goes next, once “Light the pier” is merged", self.h.notices())
+
+    def test_where_the_last_commit_needs_checks_ci_looks_again(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.github.needs_checks = True
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built(), len(self.heads[2])), ([PIER, BELL], 2))  # no agent had to do anything
+        self.assertIn("“Light the pier” is merged, and overseer/ring-the-bell goes on from there", self.h.notices())
+        self.assertEqual(git(self.h.origin, "merge-base", "--is-ancestor", *self.heads[2]), "")  # nothing was taken back on GitHub
+
+    def test_what_others_merged_meanwhile_comes_along(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        rest_on = self.github.rest_on
+        asked: List[str] = []
+        self.github.rest_on = lambda *args, **how: asked.append(rest_on(*args, **how)) or asked[-1]  # type: ignore[method-assign, func-returns-value]
+
+        def merges(number: int, sha: str, said: Any = None) -> None:
+            if number == 1:  # somebody was faster, and changed something else
+                tip = git(self.h.origin, "rev-parse", "main")
+                blob = git(self.h.origin, "hash-object", "-w", str(self.h.repo / "PLAN.md"))
+                listing = git(self.h.origin, "ls-tree", "main") + f"\n100644 blob {blob}\ttheirs.txt\n"
+                tree = subprocess.run(["git", "-C", str(self.h.origin), "mktree"], input=listing, capture_output=True, text=True, check=True).stdout.strip()
+                git(self.h.origin, "update-ref", "refs/heads/main", git(self.h.origin, "-c", "user.name=Ada", "-c", "user.email=a@b.c", "commit-tree", tree, "-p", tip, "-m", "Theirs"))
+            self.merge(number, sha, said)
+
+        self.github.merge = merges  # type: ignore[method-assign]
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((asked, self.built(), len(self.heads[2])), ([""], [PIER, BELL], 2))  # the files are not the ones that CI saw
+        self.assertIn("“Ring the bell” goes to CI again after this story. main has something else that is new", self.h.notices())
+        self.assertIn("theirs.txt", self.h.origin_files())
+
+    def test_when_the_first_has_to_be_fixed_the_second_gets_that(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda sha: RUNNING if len(self.github.pulls) == 1 else FAILED if sha == self.heads[1][0] else PASSED
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built(), [PIER, BELL, PIER])
+        self.assertIn("“Ring the bell” goes to CI again after this story. “Light the pier” changed before it was merged", self.h.notices())
+        self.assertEqual((len(self.heads[2]), len(self.github.pulls)), (2, 2))
+        self.assertEqual(git(self.h.origin, "show", "main:light-the-pier.txt"), git(self.h.origin, "show", f"{self.heads[1][1]}:light-the-pier.txt"))  # as the fix left it
+
+    def test_without_the_first_the_second_gets_a_new_pull_request(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        stopped = [True]
+        self.says[1] = lambda _sha: RUNNING if len(self.github.pulls) == 1 else (Check("tests", "stopped"),) if stopped[0] else PASSED
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}), self.h.notices())
+        self.assertEqual((self.github.withdrawn, self.built()), ([2], [PIER, BELL, BELL]))
+        self.assertEqual((self.news(), "light-the-pier.txt" in self.h.origin_files()), ([BELL], False))
+        self.assertEqual([title for title in self.shows[3] if "light" in title], [])
+        self.assertIn("Pull request 2 is closed, because it has the work of “Light the pier” too. “Ring the bell” gets a new one", self.h.notices())
+        stopped[0] = False
+        self.book.reply(1, "It runs now")
+        self.assertTrue(wait_for(lambda: self.status()[PIER] == "done"), self.h.notices())  # and it was not taken for merged
+        self.assertEqual(sorted(self.news()), sorted([PIER, BELL]))
+
+    def test_one_that_needs_the_first_waits_with_it_and_keeps_its_pull_request(self) -> None:
+        self.plans = [a_plan(PIER, BELL, after={BELL: [1]})]
+        self.rewrites = True  # where the second one added its own
+        stopped = [True]
+        self.says[1] = lambda _sha: RUNNING if len(self.github.pulls) == 1 else (Check("tests", "stopped"),) if stopped[0] else PASSED
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "todo"} and self.phase() == "waiting"), self.h.notices())
+        self.assertEqual((live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("ahead"), None)
+        stopped[0] = False
+        self.book.reply(1, "It runs now")
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "done"}), self.h.notices())
+        self.assertEqual((self.built(), len(self.github.pulls), self.news()), ([PIER, BELL, PIER, BELL], 2, [PIER, BELL]))
+        self.assertIn("“Light the pier” is merged, and overseer/ring-the-bell goes on from there. Both changed NEWS.txt, so the agent brings that together first", self.h.notices())
+        self.assertEqual(git(self.h.origin, "show", "main:NEWS.txt").splitlines()[1], git(self.h.origin, "show", f"{self.heads[1][1]}:NEWS.txt").splitlines()[1])
+
+    def test_a_check_that_fails_for_both_is_first_a_matter_of_the_first(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda sha: RUNNING if len(self.github.pulls) == 1 else FAILED if sha == self.heads[1][0] else PASSED
+        self.says[2] = lambda sha: FAILED if sha == self.heads[2][0] else PASSED
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built(), [PIER, BELL, PIER])  # the second needed nothing of its own
+
+    def test_a_check_that_fails_only_for_the_second(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[2] = lambda sha: FAILED if sha == self.heads[2][0] else PASSED
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built(), len(self.github.pulls)), ([PIER, BELL, BELL], 2))
+        self.assertIn("AssertionError: the lamp is off", [text for _p, role, text in self.h.prompts if role.startswith("implement")][-1])
+
+    def test_a_comment_on_the_second_is_read_before_it_is_merged(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        said: List[bool] = []
+
+        def checks(_sha: str) -> Tuple[Check, ...]:
+            if len(self.github.pulls) < 2:
+                return RUNNING
+            if not said:
+                said.append(True)
+                self.book.comment(2, "Softer, please")
+            return PASSED
+
+        self.says[1] = checks
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built(), [PIER, BELL, BELL])
+        self.assertIn("Softer, please", [text for _p, role, text in self.h.prompts if role.startswith("implement")][-1])
+
+    def test_a_run_that_was_stopped_looks_at_both_again(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.says[1] = self.says[2] = lambda _sha: RUNNING
+        self.when[LAMP] = lambda: self.h.ov.handle_live_line("/stop")
+        self.go(always=True)
+        self.assertEqual(self.status(), {PIER: "doing", BELL: "doing", LAMP: "doing"}, self.h.notices())
+        for title in (PIER, BELL):
+            self.assertIn(f"“{title}” is in its pull request, and not merged yet", self.h.notices())
+        self.says.clear()
+        self.when.clear()
+        self.h.new_overseer(self.turn_with_news)
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(([len(heads) for heads in self.heads.values()], len(self.github.pulls)), ([1, 1, 1], 3))
+
+    def test_what_went_wrong_in_the_background_is_done_again(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        broke: List[int] = []
+        self.when[LAMP] = lambda: self.assertTrue(wait_for(lambda: bool(broke)))
+
+        def merges(number: int, sha: str, said: Any = None) -> None:
+            if number == 2 and not broke:
+                broke.append(number)
+                raise RuntimeError("the computer went to sleep")
+            self.merge(number, sha, said)
+
+        self.github.merge = merges  # type: ignore[method-assign]
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((broke, self.built()), ([2], [PIER, BELL, LAMP]))
+
+    def test_one_that_was_not_merged_in_the_end_goes_on_from_what_github_has(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+
+        def merges(number: int, sha: str, said: Any = None) -> None:
+            if number == 2 and self.github.refuses:
+                raise ForgeError(self.github.refuses)
+            self.merge(number, sha, said)
+
+        self.github.merge = merges  # type: ignore[method-assign]
+        self.says[1] = lambda _sha: self.refuse_from_now_on() if len(self.github.pulls) > 1 else RUNNING
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "ready"}), self.h.notices())
+        self.github.refuses = ""
+        self.book.comment(2, "Softer, please")
+        self.assertTrue(wait_for(lambda: self.status()[BELL] == "done"), self.h.notices())
+        self.assertEqual((self.built(), self.news(), len(self.github.pulls)), ([PIER, BELL, BELL], [PIER, BELL], 2))
+
+    def refuse_from_now_on(self) -> Tuple[Check, ...]:
+        merge = self.merge
+
+        def first_only(number: int, sha: str, said: Any = None) -> None:
+            merge(number, sha, said)
+            self.github.refuses = "Pull request 2 was not merged: a review is required"
+
+        if not self.github.refuses and not self.github.merged_heads:
+            self.merge = first_only
+        return PASSED
+
+    def test_one_without_a_change_of_its_own_needs_no_pull_request(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda _sha: PASSED if self.book.one_is_built() else RUNNING
+        self.answers[BELL] = ["only:It rings already.\nOVERSEER_NEXT: DONE"]
+        self.h.new_overseer(self.turn)
+        self.go(always=True)
+        self.assertEqual((self.status(), len(self.github.pulls)), ({PIER: "done", BELL: "done"}, 1), self.h.notices())
+        self.assertIn("“Ring the bell” needed no change", self.h.notices())
+
+    def test_when_the_user_merges_each_one_is_there_by_itself(self) -> None:
+        self.book.choose(merge="you")
+        self.plans = [a_plan(PIER, BELL)]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "ready", BELL: "ready"}), self.h.notices())
+        self.assertEqual((self.shows[2], self.built()), (["feat: ring the bell"], [PIER, BELL]))
+
+    def test_where_a_rebase_is_all_that_is_allowed_they_go_one_by_one(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.github.stacks = False
+        self.says[1] = lambda _sha: PASSED if self.book.one_is_built() else RUNNING
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.shows[2], ["feat: ring the bell"])
+
+
+if __name__ == "__main__":
+    unittest.main()

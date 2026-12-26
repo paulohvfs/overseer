@@ -612,7 +612,7 @@ function drawOverview(o) {
   const worker = o.agents.find((a) => a.state === 'working');
   parts.now.className = `card ${worker ? ownOf(worker.name) : 'of-overseer'}`;
   const why = worker && live.why ? whyOf(o, worker.name, live.why, /review/.test(live.role || '') ? 'review' : 'build') : '';
-  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, aheadOf(o) && [live.ahead, aheadOf(o)], o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => [rightNow()].flat().concat(besides(o) || []));
+  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, aheadOf(o), o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => [rightNow()].flat().concat(besides(o)));
   function rightNow() {
     if (!o.running) return starter(o);
     if (live.phase === 'waiting') {
@@ -851,15 +851,16 @@ const HELD = {
   merge: (o) => [sentence(o.live.detail), 'It goes on as soon as one is merged.'],
   network: (o) => [sentence(o.live.detail), `It tries again at ${clock(o.live.until)}. There is nothing you need to do.`],
 };
-// The story that CI has while an agent builds the next one
-const aheadOf = (o) => (o.running && o.live.ahead && o.stories.stories.find((s) => s.id === o.live.ahead.story && s.status === 'doing')) || null;
-const checksOf = ({ done, of }) => (of ? `${done} of ${plural(of, 'check')} finished` : 'CI is about to begin');
-function besides(o) {
-  const s = aheadOf(o);
-  if (!s) return '';
-  const { ahead } = o.live;
-  return h('div', { class: `doing besides${ahead.back ? ' back' : ''}` }, icon(ahead.back ? 'i-again' : 'i-ci'), h('div', {}, h('b', {}, `“${s.title}” ${ahead.back ? 'goes back to an agent after this story' : 'is in CI'}`), h('p', { class: 'soft small' }, `${ahead.back || checksOf(ahead)} · `, pullOf(s))));
+// The stories that CI has while an agent builds another one, in the order in which they are merged
+const aheadOf = (o) => (o.running ? [o.live.ahead || []].flat() : []).map((at) => ({ ...at, s: o.stories.stories.find((s) => s.id === at.story && s.status === 'doing') })).filter((at) => at.s);
+const inCi = (o, s) => aheadOf(o).find((at) => at.s === s || at.story === s.id);
+function checksOf(o, at) {
+  const line = aheadOf(o);
+  const before = o.stories.merge === 'overseer' && at.done === at.of && line[line.findIndex((other) => other.story === at.story) - 1];
+  return at.of ? `${at.done} of ${plural(at.of, 'check')} finished${before ? `, and PR ${before.pull} goes first` : ''}` : 'CI is about to begin';
 }
+const besides = (o) => aheadOf(o).map((at) => h('div', { class: `doing besides${at.back ? ' back' : ''}` }, icon(at.back ? 'i-again' : 'i-ci'),
+  h('div', {}, h('b', {}, `“${at.s.title}” ${!at.back ? 'is in CI' : at.agent === false ? 'goes to CI again after this story' : 'goes back to an agent after this story'}`), h('p', { class: 'soft small' }, `${at.back || checksOf(o, at)} · `, pullOf(at.s)))));
 // Where the work is between writing and the end
 function stepOf(o) {
   const live = o.live;
@@ -1207,8 +1208,9 @@ const builders = (s) => [...s.built_by.map((a) => [a, `Built by ${nameOf(a)}`]),
 // Where a story that has begun is, and that in words
 function goingOf(o, s) {
   const live = o.live;
-  if (aheadOf(o)?.id === s.id) return { mine: true, step: s.stage === 'merge' ? 'merge' : 'ci', says: live.ahead.back ? `${live.ahead.back}. An agent goes back to it after “${live.goal}”.` : live.ahead.of ? `In CI: ${checksOf(live.ahead)}` : checksOf(live.ahead) };
-  const first = o.running && s.stage === 'later' && o.stories.stories.find((other) => other.status === 'doing' && other.id !== s.id);
+  const at = inCi(o, s);
+  if (at) return { mine: true, step: s.stage === 'merge' ? 'merge' : 'ci', says: at.back ? `${at.back}. ${at.agent === false ? 'It goes to CI again' : 'An agent goes back to it'} after “${live.goal}”.` : at.of ? `In CI: ${checksOf(o, at)}` : checksOf(o, at) };
+  const first = o.running && s.stage === 'later' && (aheadOf(o)[0]?.s || o.stories.stories.find((other) => other.status === 'doing' && other.id !== s.id));
   if (first) return { mine: false, step: '', says: `It is built. It goes next, once ${o.stories.merge === 'overseer' ? `“${first.title}” is merged` : `CI is through with “${first.title}”`}.` };
   const mine = o.running && live.story === s.id;
   const step = mine ? stepOf(o) : '';
@@ -1327,7 +1329,7 @@ function whoReads(o, s) {
   if (s.status === 'ready') return 'It is ready to merge. An agent goes back to it when you comment.';
   if (agent) return `${nameOf(agent)} reads it as soon as its command ends.`;
   if (o.running && o.live.story === s.id) return 'An agent reads it in the next step, before the story is delivered.';
-  if (aheadOf(o)?.id === s.id) return 'It is in CI. An agent goes back to it with your comment before it is merged, after the story that is built now.';
+  if (inCi(o, s)) return 'It is in CI. An agent goes back to it with your comment before it is merged, after the story that is built now.';
   return s.status === 'doing' || s.branch ? 'The agent that goes on with it reads it first.' : 'The agent that builds it reads it before it begins.';
 }
 function drawComments(o) {

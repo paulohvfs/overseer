@@ -139,6 +139,9 @@ class TestGitHub(unittest.TestCase):
         self.assertFalse(self.github().look(7).conflicts)
         self.answers["pr view"] = {"state": "OPEN", "mergeable": "CONFLICTING"}
         self.assertTrue(self.github().look(7).conflicts)
+        self.assertFalse(self.github().look(7).behind)
+        self.answers["pr view"] = {"state": "OPEN", "mergeStateStatus": "BEHIND"}
+        self.assertTrue(self.github().look(7).behind)
         self.answers["pr view"] = {"state": "OPEN", "mergeCommit": None, "statusCheckRollup": None}
         self.assertEqual(self.github().look(7).checks, ())
         self.answers["pr view"] = [1]
@@ -154,6 +157,65 @@ class TestGitHub(unittest.TestCase):
         self.assertEqual(there.log_of(Check("other", "failed", "https://ci.example.com/1")), "")
         self.answers["run view"] = (1, "", "gone")
         self.assertEqual(there.log_of(Check("tests", "failed", "https://github.com/ada/bay/actions/runs/55")), "")
+
+    def squash(self, **files: str) -> GitHub:
+        """A repository that squashes. `files` says by commit which files it has."""
+        def api(_env: Mapping[str, str]) -> Any:
+            command = self.asked[-1][0]
+            path = next(part for part in command if part.startswith("repos/"))
+            if path == "repos/ada/bay":
+                return {"permissions": {"push": True}, "allow_squash_merge": True}
+            if path == "repos/ada/bay/git/commits":
+                return {"sha": "made"}
+            return {"tree": {"sha": files[path.rpartition("/")[2]]}} if "/commits/" in path else {}
+
+        self.answers["api"] = api
+        self.answers["pr checks"] = (1, "", "no required checks reported on the 'overseer/b' branch\n")
+        return self.github()
+
+    def test_a_pull_request_after_the_one_it_was_built_on(self) -> None:
+        there = self.squash(under="t1", merged="t1", mine="t2")
+        self.assertTrue(there.stacks)
+        self.assertEqual(there.rest_on(8, "overseer/b", "mine", under="under", merged="merged"), "made")
+        commit, moved = self.asked[-2][0], self.asked[-1][0]
+        self.assertEqual(commit[:4], ["api", "--hostname", "github.com", "repos/ada/bay/git/commits"])
+        self.assertEqual([part for part in commit[4:] if part != "-f"], ["message=Bring overseer/b together with what was merged [skip ci]", "tree=t2", "parents[]=mine", "parents[]=merged"])
+        self.assertEqual(moved[3:], ["-X", "PATCH", "repos/ada/bay/git/refs/heads/overseer/b", "-f", "sha=made"])  # and nothing is forced
+
+        self.answers["pr merge"] = (0, "", "")
+        there.merge(8, "made", ("feat: b (#8)", "* one"))
+        self.assertEqual(self.asked[-1][0][5:], ["--squash", "--match-head-commit", "made", "--subject", "feat: b (#8)", "--body", "* one"])
+
+    def test_where_ci_has_to_look_at_it_again(self) -> None:
+        def changed(there: GitHub) -> List[List[str]]:
+            before = len(self.asked)
+            self.assertEqual(there.rest_on(8, "overseer/b", "mine", under="under", merged="merged"), "")
+            return [command for command, _env in self.asked[before:] if "-X" in command or "-f" in command]
+
+        self.assertEqual(changed(self.squash(under="t1", merged="t9", mine="t2")), [])  # something else was merged besides
+        there = self.squash(under="t1", merged="t1", mine="t2")
+        for answer in ((0, '[{"name": "tests"}]', ""), (8, "", ""), (1, "", "unknown flag: --required")):
+            self.answers["pr checks"] = answer
+            self.assertEqual(changed(there), [], answer)
+        self.answers["api"] = {"permissions": {"push": True}, "allow_squash_merge": False, "allow_merge_commit": False, "allow_rebase_merge": True}
+        self.assertEqual((self.github().stacks, changed(self.github())), (False, []))
+
+    def test_a_pull_request_that_is_taken_back(self) -> None:
+        there = self.squash()
+        self.answers["pr view"] = {"state": "OPEN"}
+        self.answers["pr close"] = (0, "", "")
+        there.withdraw(8, "overseer/b", "It was built on another one.")
+        asked = [command for command, _env in self.asked if command[0] == "pr"]
+        self.assertEqual(asked[-1], ["pr", "close", "8", "-R", "ada/bay", "--comment", "It was built on another one."])
+        self.assertEqual(self.asked[-1][0][3:], ["-X", "DELETE", "repos/ada/bay/git/refs/heads/overseer/b"])
+        self.answers["pr view"] = {"state": "CLOSED"}
+        self.answers["api"] = (1, "", "gh: Not Found (HTTP 404)")
+        before = len(self.asked)
+        there.withdraw(8, "overseer/b", "It was built on another one.")  # it was taken back before, and that did not get through to here
+        self.assertEqual([command[:2] for command, _env in self.asked[before:]], [["pr", "view"], ["api", "--hostname"]])
+        self.answers["pr view"] = {"state": "OPEN"}
+        self.answers["pr close"] = (1, "", "no")
+        self.assertRaisesRegex(ForgeError, "Pull request 8 was not closed: no", there.withdraw, 8, "overseer/b", "")
 
     def test_a_check_that_never_ran(self) -> None:
         there = self.github()

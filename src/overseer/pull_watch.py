@@ -1,12 +1,11 @@
-"""A pull request while CI has it. The run waits for it, or an agent builds the next story meanwhile and it is looked at in the
-background. Nothing in here touches the checkout."""
+"""The pull requests while CI has them. The run waits for one, or an agent builds the next story meanwhile and they are looked
+at in the background. Nothing in here touches the checkout."""
 
 from __future__ import annotations
 
-import contextlib
 import threading
 import time
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Collection, List, NamedTuple, Optional
 
 from .forge import Check, ForgeError, GitHub, Pull
 from .words import span
@@ -20,7 +19,8 @@ MAX_ERRORS = 15  # in a row
 
 MERGED, CLOSED, PASSED, ASIDE = "merged", "closed", "passed", "aside"
 FAILED, CONFLICTS, COMMENTS = "failed", "conflicts", "comments"
-GOES_BACK = (FAILED, CONFLICTS, COMMENTS)  # to an agent
+CHANGED = "changed"  # the one under it was not merged, or not as this one has it
+GOES_BACK = (FAILED, CONFLICTS, COMMENTS, CHANGED)  # the run takes the story up again
 
 
 class Verdict(NamedTuple):
@@ -34,16 +34,19 @@ class Verdict(NamedTuple):
 class PullWatch:
     """What becomes of one commit of a pull request."""
 
-    def __init__(self, github: GitHub, number: int, sha: str, *, story: int, has_ci: bool, needs_ci: bool, commented: Callable[[], bool], told: Callable[[int, int], None]) -> None:
+    def __init__(self, github: GitHub, number: int, sha: str, *, story: int, upon: int, has_ci: bool, needs_ci: bool, commented: Callable[[], bool], told: Callable[[], None]) -> None:
         self.number, self.sha, self.story = number, sha, story
-        self.told = told  # how many checks have finished, and of how many
+        self.upon = upon  # the story that this one was built on top of, or 0
+        self.done = self.of = 0  # how many checks have finished, and of how many
+        self.told = told  # after each look
         self.verdict: Optional[Verdict] = None
-        self.landed = ""  # what became of the story, when no agent has to go back to it
-        self.fixes = 0  # how often one went back to it already
+        self.alone = False  # looked at since the one under it is merged
+        self.landed = ""  # what became of the story, when the run has not to take it up again
+        self.back, self.to_agent = "", True  # why it has to, and whether an agent is needed for that
+        self.stuck = False  # it waits for the run to do so
+        self.fixes = 0  # how often an agent went back to it already
         self._github, self._has_ci, self._needs_ci, self._commented = github, has_ci, needs_ci, commented
         self._began, self._looked, self._errors = time.monotonic(), float("-inf"), 0
-        self._over = threading.Event()
-        self._thread: Optional[threading.Thread] = None
 
     def left(self) -> float:
         return max(0.0, self._began + CI_LIMIT_SECONDS - time.monotonic())
@@ -53,6 +56,10 @@ class PullWatch:
         if self.verdict is None:
             self.verdict = self._look()
         return self.verdict is not None
+
+    def look_again(self) -> None:
+        """What was seen may not hold any more."""
+        self.verdict, self._looked = None, float("-inf")
 
     def _look(self) -> Optional[Verdict]:
         # The user wrote something, so this commit may not be the last one. Unless it was merged before that.
@@ -71,12 +78,13 @@ class PullWatch:
         if commented:
             return Verdict(COMMENTS)
         running = sum(check.state == "running" for check in seen.checks)
-        self.told(len(seen.checks) - running, len(seen.checks))
+        self.done, self.of = len(seen.checks) - running, len(seen.checks)
+        self.told()
         if seen.state != "OPEN":
             return Verdict(CLOSED, pull=seen)
         if seen.head and seen.head != self.sha:
             return Verdict(ASIDE, "Somebody pushed to its branch since it was approved") if waited >= HEAD_SECONDS else None
-        if seen.conflicts:
+        if seen.conflicts and not self.alone:  # with what was merged under it that is only how it looks, until both are together
             return Verdict(CONFLICTS, pull=seen)
         if seen.checks and not running:
             return self._of(seen)
@@ -98,20 +106,40 @@ class PullWatch:
     def too_long() -> Verdict:
         return Verdict(ASIDE, f"CI did not finish in {span(CI_LIMIT_SECONDS)}")
 
-    # --- In the background
 
-    def behind(self, then: Callable[[], None]) -> None:
-        """Goes on looking while something else is done, and calls `then` once it is judged."""
+class Line:
+    """The pull requests that CI has while something else is done, in the order in which they are merged. They are looked at in
+    the background, where `land` does what comes of one when it is time to. It is only changed while nothing happens there."""
 
-        def look() -> None:
-            while not self._over.wait(min(1.0, CI_LOOK_SECONDS)):
-                if self.judged():
-                    with contextlib.suppress(Exception):  # the run does what is left of it when it comes back to this story
-                        then()
-                    return
+    def __init__(self, land: Callable[[PullWatch], None]) -> None:
+        self._land = land
+        self._all: List[PullWatch] = []
+        self._over = threading.Event()
+        self._thread: Optional[threading.Thread] = None
 
-        self._thread = threading.Thread(target=look, name="overseer-ci", daemon=True)
-        self._thread.start()
+    @property
+    def all(self) -> List[PullWatch]:
+        return list(self._all)
+
+    @property
+    def open(self) -> List[PullWatch]:
+        return [watch for watch in self._all if not watch.landed]
+
+    @property
+    def stuck(self) -> Optional[PullWatch]:
+        return next((watch for watch in self.open if watch.stuck), None)
+
+    def add(self, watch: PullWatch) -> None:
+        """At the end, or before the one that was built on top of it."""
+        self.stop()
+        at = next((n for n, other in enumerate(self._all) if other.upon == watch.story), len(self._all))
+        self._all.insert(at, watch)
+        self._go_on()
+
+    def take_out(self, watches: Collection[PullWatch]) -> None:
+        self.stop()
+        self._all = [watch for watch in self._all if watch not in watches]
+        self._go_on()
 
     def stop(self) -> None:
         """Nothing happens in the background after this. What it was in the middle of is done first."""
@@ -119,3 +147,22 @@ class PullWatch:
         if self._thread:
             self._thread.join()
             self._thread = None
+
+    def _go_on(self) -> None:
+        if self.open:
+            self._over = threading.Event()
+            self._thread = threading.Thread(target=self._look, args=(self._over,), name="overseer-ci", daemon=True)
+            self._thread.start()
+
+    def _look(self, over: threading.Event) -> None:
+        while not over.wait(min(1.0, CI_LOOK_SECONDS)):
+            left = [watch for watch in self.open if not watch.stuck]
+            if not left:
+                return
+            for watch in left:
+                if over.is_set():
+                    return
+                try:
+                    self._land(watch)
+                except Exception:  # the run comes to it, and does what is left of it where the user sees what is wrong
+                    watch.stuck = True

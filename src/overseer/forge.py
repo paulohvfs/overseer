@@ -58,6 +58,7 @@ class Pull:
     merged_as: str = ""
     checks: Tuple[Check, ...] = ()
     conflicts: bool = False  # with the branch that it goes into: GitHub runs no CI then
+    behind: bool = False  # that branch has something new, and GitHub merges only what has it too
 
 
 def _named_in_ssh(host: str) -> str:
@@ -212,12 +213,12 @@ class GitHub:
         return Pull(int(made[1]), made[0])
 
     def look(self, number: int) -> Pull:
-        data = self._json("pr", "view", str(number), "-R", self._repo, "--json", "number,url,state,headRefOid,mergeCommit,mergeable,statusCheckRollup", what=f"GitHub does not tell how pull request {number} is")
+        data = self._json("pr", "view", str(number), "-R", self._repo, "--json", "number,url,state,headRefOid,mergeCommit,mergeable,mergeStateStatus,statusCheckRollup", what=f"GitHub does not tell how pull request {number} is")
         if not isinstance(data, dict):
             raise ForgeError(f"GitHub does not tell how pull request {number} is")
         merged = data.get("mergeCommit")
         checks = [_check(raw) for raw in data.get("statusCheckRollup") or [] if isinstance(raw, dict)]
-        return Pull(number, str(data.get("url") or ""), str(data.get("state") or "OPEN"), str(data.get("headRefOid") or ""), str(merged.get("oid") or "") if isinstance(merged, dict) else "", _latest(checks), data.get("mergeable") == "CONFLICTING")
+        return Pull(number, str(data.get("url") or ""), str(data.get("state") or "OPEN"), str(data.get("headRefOid") or ""), str(merged.get("oid") or "") if isinstance(merged, dict) else "", _latest(checks), data.get("mergeable") == "CONFLICTING", data.get("mergeStateStatus") == "BEHIND")
 
     def log_of(self, check: Check) -> str:
         """The end of what a check that failed said, or "" when it does not run in GitHub Actions."""
@@ -248,9 +249,44 @@ class GitHub:
                 return _reason("\n".join(said))
         return ""
 
-    def merge(self, number: int, sha: str) -> None:
-        """Merges exactly that commit: nothing that was pushed since goes along."""
-        self._ask("pr", "merge", str(number), "-R", self._repo, self._method, "--match-head-commit", sha, what=f"Pull request {number} was not merged")
+    def merge(self, number: int, sha: str, said: Optional[Tuple[str, str]] = None) -> None:
+        """Merges exactly that commit: nothing that was pushed since goes along. `said` is the message, where GitHub would
+        take one that also speaks of the pull request under this one."""
+        message = ["--subject", said[0], "--body", said[1]] if said and self._method == "--squash" else []
+        self._ask("pr", "merge", str(number), "-R", self._repo, self._method, "--match-head-commit", sha, *message, what=f"Pull request {number} was not merged")
+
+    @property
+    def stacks(self) -> bool:
+        """Whether a pull request can be merged after another one that it was built on top of. A rebase makes that one anew."""
+        return self._method != "--rebase"
+
+    def rest_on(self, number: int, branch: str, sha: str, *, under: str, merged: str) -> str:
+        """The pull request was built on `under`, which is `merged` now, as one new commit. To git, both of them changed the
+        same places then. So `sha` gets that commit as a parent, when it has the same files as `under`. No file is
+        different after that: what CI said holds, and it does not run again. Returns the new commit, or "" when that is
+        not so, or when GitHub asks for checks on the last commit."""
+        if self._method != "--squash" or self._needs_checks(number):
+            return ""
+        there = ("api", "--hostname", self.place.host)
+        kept, new, tree = (str(self._json(*there, f"repos/{self.place.path}/git/commits/{commit}", what=f"GitHub does not show {commit[:7]}")["tree"]["sha"]) for commit in (under, merged, sha))
+        if kept != new:
+            return ""
+        told = ["-f", f"message=Bring {branch} together with what was merged [skip ci]", "-f", f"tree={tree}", "-f", f"parents[]={sha}", "-f", f"parents[]={merged}"]
+        made = str(self._json(*there, f"repos/{self.place.path}/git/commits", *told, what="GitHub did not make the commit")["sha"])
+        self._ask(*there, "-X", "PATCH", f"repos/{self.place.path}/git/refs/heads/{branch}", "-f", f"sha={made}", what=f"{branch} did not get what was merged")
+        return made
+
+    def _needs_checks(self, number: int) -> bool:
+        """Whether the rules of the repository ask for checks. Without a clear answer they do."""
+        code, _, err = self._call([self._gh, "pr", "checks", str(number), "-R", self._repo, "--required", "--json", "name"], self._env)
+        return code == 0 or "no required checks" not in err
+
+    def withdraw(self, number: int, branch: str, why: str) -> None:
+        """Closes a pull request that is not merged, and takes its branch away, so that the story can have a new one."""
+        if self.look(number).state == "OPEN":
+            self._ask("pr", "close", str(number), "-R", self._repo, "--comment", why, what=f"Pull request {number} was not closed")
+        if self._call([self._gh, "api", "--hostname", self.place.host, f"repos/{self.place.path}/git/ref/heads/{branch}"], self._env)[0] == 0:
+            self._ask("api", "--hostname", self.place.host, "-X", "DELETE", f"repos/{self.place.path}/git/refs/heads/{branch}", what=f"{branch} stays on GitHub")
 
     def drop_branch(self, branch: str) -> None:
         with contextlib.suppress(ForgeError):  # GitHub may do it by itself

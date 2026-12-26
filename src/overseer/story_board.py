@@ -55,7 +55,8 @@ class Doing(NamedTuple):
     stages: List[str]
     stage: str  # one of them, or ""
     provider: str
-    ahead: Mapping[str, Any] = {}  # the story that CI has meanwhile
+    ahead: Sequence[Mapping[str, Any]] = ()  # the stories that CI has meanwhile, in the order in which they are merged
+    in_order: bool = False  # Overseer merges them
 
 
 def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool, review: bool, push: bool) -> Doing:
@@ -66,7 +67,7 @@ def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool,
     number = live.get("story")
     if not stage and any(s["id"] == number and s["stage"] == "merge" for s in book["stories"]):
         stage = "Merge"
-    return Doing(number if type(number) is int else None, [name for name, on in wanted if on], stage, str(live.get("provider") or "") if phase == "turn" else "", live.get("ahead") or {})
+    return Doing(number if type(number) is int else None, [name for name, on in wanted if on], stage, str(live.get("provider") or "") if phase == "turn" else "", tuple(one for one in live.get("ahead") or () if isinstance(one, dict)), book["merge"] == "overseer")
 
 
 def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, cols: int, doing: Optional[Doing] = None, shell: bool = False, color: bool = True) -> List[str]:
@@ -117,10 +118,11 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
             elif column == "working":
                 here = doing is not None and doing.story == story["id"]
                 rows += line(style("◈", provider_color(doing.provider) if here and doing and doing.provider else FG_CYAN, enabled=color), story, bold(title), soft(", ".join(filter(None, (number, elsewhere(story))))), wide)
-                if doing and doing.ahead.get("story") == story["id"]:
-                    rows += [f"{under}{_path(doing._replace(stage='Merge' if story['stage'] == 'merge' else 'CI', provider=''), color=color)}", *fold(f"{under}{soft(_in_ci(doing.ahead))}", cols - 1)]
+                in_ci = _in_ci(doing, story["id"]) if doing else ""
+                if doing and in_ci:
+                    rows += [f"{under}{_path(doing._replace(stage='Merge' if story['stage'] == 'merge' else 'CI', provider=''), color=color)}", *fold(f"{under}{soft(in_ci)}", cols - 1)]
                 elif doing and story["stage"] == "later":
-                    rows += fold(f"{under}{soft('It is built, and goes next, after the one in CI')}", cols - 1)
+                    rows += fold(f"{under}{soft('It is built, and waits for its turn in CI')}", cols - 1)
                 else:
                     rows += [f"{under}{_path(doing, color=color)}"] if here and doing else [f"{under}{soft('It is not finished. The next run goes on with it')}"]
             elif column != "done":
@@ -221,8 +223,16 @@ def _path(doing: Doing, *, color: bool) -> str:
     return style(" ─ ", FG_GRAY, enabled=color).join(shown)
 
 
-def _in_ci(ahead: Mapping[str, Any]) -> str:
-    return f"{plain_line(ahead['back'])}. An agent goes back to it after the story that is built now" if ahead.get("back") else f"{ahead['done']} of {plural(ahead['of'], 'check')} finished" if ahead.get("of") else "CI is about to begin"
+def _in_ci(doing: Doing, number: int) -> str:
+    """How far a story is that CI has while another one is built, or "" when it has not."""
+    at = next((n for n, one in enumerate(doing.ahead) if one.get("story") == number), -1)
+    if at < 0:
+        return ""
+    one = doing.ahead[at]
+    if one.get("back"):
+        return f"{plain_line(one['back'])}. {'It goes to CI again' if one.get('agent') is False else 'An agent goes back to it'} after the story that is built now"
+    waits = f", and pull request {doing.ahead[at - 1]['pull']} goes first" if at and doing.in_order and one["of"] == one["done"] else ""
+    return f"{one['done']} of {plural(one['of'], 'check')} finished{waits}" if one.get("of") else "CI is about to begin"
 
 
 def asked_by(story: Mapping[str, Any]) -> Mapping[str, Any]:

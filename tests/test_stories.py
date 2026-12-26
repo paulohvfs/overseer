@@ -199,11 +199,12 @@ class TestTheBook(BookCase):
         def title(**how: Any) -> str:
             return str((self.book.next(**how) or {"title": ""})["title"])
 
-        self.assertEqual((title(), title(ahead=a["id"]), title(ahead=a["id"], on_top=True)), ("A", "C", "B"))  # with its work, B has what it needs
-        self.book.update(b["id"], status="doing", branch="overseer/b", upon={"story": a["id"], "sha": "1" * 40})
-        self.assertEqual((title(), title(ahead=a["id"], on_top=True)), ("A", "B"))
+        self.assertEqual((title(), title(ahead=[a["id"]]), title(ahead=[a["id"]], under=[a["id"]])), ("A", "C", "B"))  # with its work, B has what it needs
+        self.book.update(b["id"], status="doing", branch="overseer/b", upon={"story": a["id"], "sha": "1" * 40, "made": ""})
+        self.assertEqual((title(), title(ahead=[a["id"]], under=[a["id"]])), ("A", "B"))
+        self.assertEqual(title(ahead=[a["id"], b["id"]], under=[b["id"], a["id"]]), "C")  # which needs nothing of them
         self.assertEqual(title(here="overseer/b"), "A")  # that needs A, wherever the checkout is
-        self.book.update(c["id"], status="doing", branch="overseer/c", upon={"story": a["id"], "sha": "1" * 40})
+        self.book.update(c["id"], status="doing", branch="overseer/c", upon={"story": a["id"], "sha": "1" * 40, "made": ""})
         self.assertEqual((title(), title(here="overseer/c")), ("A", "C"))  # what may be unfinished there goes first
 
         def before(story: Any) -> object:

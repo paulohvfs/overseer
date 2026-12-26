@@ -273,8 +273,10 @@ def _story(raw: Any) -> Optional[Story]:
     story["part_of"] = raw["part_of"] if type(raw.get("part_of")) is int else 0  # of an idea: the story that it belongs to
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
-    upon = raw.get("upon")  # the story that its branch was made on top of, before that one was merged, and the commit
-    story["upon"] = {"story": upon["story"], "sha": upon["sha"]} if isinstance(upon, dict) and type(upon.get("story")) is int and isinstance(upon.get("sha"), str) else None
+    # The story that its branch was made on top of, before that one was merged, and the commit. `made` is what GitHub has
+    # on its branch since that was merged: the same files, next to that.
+    upon = raw.get("upon")
+    story["upon"] = {"story": upon["story"], "sha": upon["sha"], "made": str(upon.get("made") or "")} if isinstance(upon, dict) and type(upon.get("story")) is int and isinstance(upon.get("sha"), str) else None
     for name in ("added", "began", "ended", "answered"):
         story[name] = float(raw[name]) if isinstance(raw.get(name), (int, float)) else 0.0
     return story
@@ -598,13 +600,12 @@ class StoryBook:
         """The story that is built on the branch, unless it is done."""
         return next((s for s in self.read()["stories"] if branch and s["branch"] == branch and s["status"] not in CLOSED), None)
 
-    def next(self, *, here: str = "", ahead: int = 0, on_top: bool = False) -> Optional[Story]:
+    def next(self, *, here: str = "", ahead: Collection[int] = (), under: Collection[int] = ()) -> Optional[Story]:
         """The one to build now: first what was begun, then what the user has answered, then the list in its order. Those
         of an epic that is still to come wait for its turn. `here` is the branch that is checked out, where something may be
-        unfinished. `ahead` is a story that CI has. With `on_top`, the next one has its work and may need it."""
+        unfinished. `ahead` are the stories that CI has. The next one has the work of those `under` it, and may need it."""
         data = self.read()
-        free = _free(data, ahead if on_top else 0)
-        free = [s for s in free if s["id"] != ahead]
+        free = [s for s in _free(data, under) if s["id"] not in ahead]
         numbers = {s["id"] for s in free}
         return min(free, key=lambda s: (not (here and s["branch"] == here), _under(s) in numbers, s["status"] != "doing", not s["branch"], data["stories"].index(s)), default=None)
 
@@ -849,10 +850,10 @@ def _under(story: Story) -> int:
     return int(story["upon"]["story"]) if story["upon"] else 0
 
 
-def _free(data: Mapping[str, Any], ahead: int = 0) -> List[Story]:
-    """What can be built now. `ahead` counts as done."""
+def _free(data: Mapping[str, Any], under: Collection[int] = ()) -> List[Story]:
+    """What can be built now. Those `under` it count as done."""
     stories, later = data["stories"], _later(data)
-    closed = {ahead, *(s["id"] for s in stories if s["status"] in CLOSED), *({n for s in stories for n in s["after"]} - {s["id"] for s in stories})}
+    closed = {*under, *(s["id"] for s in stories if s["status"] in CLOSED), *({n for s in stories for n in s["after"]} - {s["id"] for s in stories})}
     return [s for s in stories if s["status"] in ("doing", "todo") and s["epic"] not in later and closed.issuperset(s["after"])]
 
 

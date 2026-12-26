@@ -19,7 +19,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 ### Changed
 
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
-- A nonstop run with pull requests builds the next story while CI has the one before it, instead of waiting. It is never more than one story ahead, and they are still merged in their order. If CI fails, or you comment on the story in CI, an agent goes back to that one before the next is delivered. The overview, the board and `/stories` show both.
+- A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have two stories at the same time, and a third one is built meanwhile. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
 - The page of an agent has a small header, and room for the conversation. The numbers of a turn and the files that it edited are under "Commands", and "Retire" is under "Roles and effort".
 - In the terminal too, what you type while Claude or Codex works is read during its turn. `/steer` still stops it at once.
 - A reviewer is told what you said to the author of the work while it was done, so that it does not send back what you asked for.
