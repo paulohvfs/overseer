@@ -18,8 +18,9 @@ from .state import atomic_write_json, encodable, guard_for, private_dir
 MESSAGES_NAME = "messages.json"
 MAX_KEPT = 40  # with an answer, or that nobody got. Those that wait are all kept.
 MAX_REPLY_CHARS = 4000
-WAITS, TAKEN, ANSWERED, DROPPED = "waits", "taken", "answered", "dropped"
-_REPLY_RE = re.compile(r"(?im)^[ \t>#*_-]*(?P<quoted>`)?OVERSEER_REPLY[*_]*:[ \t*_]*(?:(?P<number>\d{1,3})[ \t]*\|[ \t]*)?(?P<said>.+?)(?(quoted)`?)[ \t]*$")
+# HANDED is between the two before and after it: the agent that works has it, and reads it when its present step ends.
+WAITS, HANDED, TAKEN, ANSWERED, DROPPED = "waits", "handed", "taken", "answered", "dropped"
+_REPLY_RE = re.compile(r"(?im)^[ \t>#*_-]*(?P<quoted>`)?OVERSEER_(?P<kind>REPLY|LATER)[*_]*:[ \t*_]*(?:(?P<number>\d{1,3})[ \t]*\|[ \t]*)?(?P<said>.+?)(?(quoted)`?)[ \t]*$")
 
 Message = Dict[str, Any]
 
@@ -33,7 +34,7 @@ def _message(data: Any) -> Optional[Message]:
         return None
     turns = data.get("turns")
     return {
-        "id": data["id"], "text": data["text"], "state": data["state"] if data.get("state") in (TAKEN, ANSWERED, DROPPED) else WAITS,
+        "id": data["id"], "text": data["text"], "state": data["state"] if data.get("state") in (HANDED, TAKEN, ANSWERED, DROPPED) else WAITS,
         "at": float(data["at"]) if isinstance(data.get("at"), (int, float)) else 0.0, "ended": float(data["ended"]) if isinstance(data.get("ended"), (int, float)) else 0.0,
         "turns": [t for t in turns if isinstance(t, dict) and isinstance(t.get("provider"), str)] if isinstance(turns, list) else [],
         **{name: str(data.get(name) or "") for name in ("to", "role", "reply", "why")},
@@ -103,8 +104,9 @@ class Messages:
 
     # --- What becomes of them
 
-    def waiting(self) -> List[QueuedPrompt]:
-        return [_prompt(m) for m in self.all() if m["state"] == WAITS]
+    def waiting(self, *, handed: bool = False) -> List[QueuedPrompt]:
+        """With `handed` also those that an agent has, and did not read yet."""
+        return [_prompt(m) for m in self.all() if m["state"] == WAITS or (handed and m["state"] == HANDED)]
 
     def take(self, *, alike: bool) -> List[QueuedPrompt]:
         """The next one that waits, for the agent that begins now. With `alike` also those after it that are for the same
@@ -134,11 +136,19 @@ class Messages:
             with self._change() as found:
                 for one in found:
                     if one["id"] in ids:
-                        one.update(state=TAKEN, turns=[*one["turns"], {**turn, "at": time.time()}][-20:])
+                        one.update(state=TAKEN, why="", turns=[*one["turns"], {**turn, "at": time.time()}][-20:])
 
-    def wait_again(self, ids: Iterable[str]) -> None:
-        """Nobody could do what they ask, so the next step gets them."""
-        self._set(ids, state=WAITS)
+    def hand(self, message_id: str) -> bool:
+        """It goes to the agent that works now. False when the user took it back at the last moment."""
+        with self._change() as found:
+            one = next((m for m in found if m["id"] == message_id and m["state"] == WAITS), None)
+            if one is not None:
+                one["state"] = HANDED
+        return one is not None
+
+    def wait_again(self, ids: Iterable[str], why: str = "") -> None:
+        """Nobody could do what they ask, so the next step gets them. `why` is what the agent that had it says."""
+        self._set(ids, state=WAITS, why=why[:MAX_REPLY_CHARS], reply="", ended=0.0)
 
     def drop(self, ids: Iterable[str], why: str) -> None:
         self._set(ids, state=DROPPED, why=why, ended=time.time())
@@ -153,7 +163,7 @@ class Messages:
 
     def run_begins(self, but: Iterable[str] = ()) -> None:
         """What an earlier run had taken when it died goes to this one."""
-        lost = [m["id"] for m in self.all() if m["state"] == TAKEN and m["id"] not in set(but)]
+        lost = [m["id"] for m in self.all() if m["state"] in (HANDED, TAKEN) and m["id"] not in set(but)]
         self.wait_again(lost)
 
 
@@ -165,7 +175,7 @@ def _still(found: List[Message], message_id: str, running: bool) -> Message:
     one = next((m for m in found if m["id"] == message_id), None)
     if one is None:
         raise MessageGone("this message is not in the list any more")
-    if one["state"] == TAKEN and running:
+    if one["state"] in (HANDED, TAKEN) and running:
         raise MessageGone("an agent has this message already")
     if one["state"] in (ANSWERED, DROPPED):
         raise MessageGone("this message was answered already" if one["state"] == ANSWERED else "this message does not wait any more")
@@ -187,10 +197,36 @@ def as_instruction(prompts: Sequence[str]) -> str:
     return f"{numbered}\n\nWhen you are done, answer each of them in a line of its own: `OVERSEER_REPLY: <its number> | <answer>`. {_ANSWER}"
 
 
-def replies_in(text: str) -> Dict[int, str]:
-    found: Dict[int, List[str]] = {}
+def meanwhile(prompt: str, number: int, *, reads_only: bool) -> str:
+    """A message for an agent in the middle of its turn."""
+    parts = [
+        "The user says this to you while you work:",
+        prompt,
+        f"First answer in a line of its own, before you go on: `OVERSEER_REPLY: {number} | <answer>`. {_ANSWER.replace('say what you did about it', 'say what you do about it')}",
+        "Then go on with what you were doing. Where the message changes that, the message counts.",
+    ]
+    if reads_only:
+        parts[3] = (
+            "Then go on with what you were doing. This turn only reads, so change no file for it: when the message asks for a change that you cannot make here, "
+            f"write `OVERSEER_LATER: {number} | <to the user, one sentence: who gets it>` in place of the answer, and the next step gets it."
+        )
+    return "\n\n".join(parts)
+
+
+def replies_apart(text: str) -> Tuple[str, List[Tuple[str, int, str]]]:
+    """What an agent said without the lines that are for the user, and those: "reply" or "later", the number of the message,
+    and the words."""
+    found: List[Tuple[str, int, str]] = []
     for match in _REPLY_RE.finditer(text):
         said = match["said"].strip().rstrip("*_").strip()
         if said and not re.fullmatch(r"<[^>]*>", said):
-            found.setdefault(int(match["number"] or 0), []).append(said)
+            found.append((match["kind"].lower(), int(match["number"] or 0), said))
+    return _REPLY_RE.sub("", text), found
+
+
+def replies_in(text: str) -> Dict[int, str]:
+    found: Dict[int, List[str]] = {}
+    for kind, number, said in replies_apart(text)[1]:
+        if kind == "reply":
+            found.setdefault(number, []).append(said)
     return {number: "\n\n".join(said) for number, said in found.items()}

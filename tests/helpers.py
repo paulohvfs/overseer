@@ -557,6 +557,7 @@ class Sandbox:
             "HOME": str(self.home),
             "FAKE_AGENT_DIR": str(self.agent_dir),
             "NO_COLOR": "1",
+            "OVERSEER_LIVE_MESSAGES": "off",  # these fakes take their prompt as an argument
             "GIT_CONFIG_NOSYSTEM": "1",
         }
 
@@ -642,7 +643,7 @@ class ScriptedClis:
         (self.bin / "_fakecli.py").write_text(SCRIPTED_CLI, encoding="utf-8")
         for name in AGENT_NAMES:
             self.install(name, stdout=f"plain answer from {name}\n")
-        self.env = {"PATH": str(self.bin), "HOME": str(self.home)}
+        self.env = {"PATH": str(self.bin), "HOME": str(self.home), "OVERSEER_LIVE_MESSAGES": "off"}  # these fakes take their prompt as an argument
         self.out = io.StringIO()
 
     def install(self, name: str, **behavior: object) -> None:

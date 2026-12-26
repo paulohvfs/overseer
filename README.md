@@ -58,7 +58,7 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
   <img src="docs/overseer-demo.png" alt="Overseer in the terminal: the quotas of each agent with the mark of even use, a step written by one agent, the checks, the review by another, and the push" width="760" />
 </p>
 
-**In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, write epics and stories, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
+**In the browser, as an app on your computer, and on your phone**, see who works on what, talk to an agent while it works, read what was done while you were away, write epics and stories, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
 
 <p align="center">
   <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories on a board: one that waits for another, one that is being built, one that needs an answer, and those that are merged" width="100%" />

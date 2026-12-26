@@ -307,7 +307,7 @@ class TestAgentCommandLines(_Base):
         prompt = self.root / "prompt.md"
         prompt.write_text("do it", encoding="utf-8")
         out = self.root / "out.md"
-        adapter = adapter_cls(self.root, env or {})
+        adapter = adapter_cls(self.root, env or {"OVERSEER_LIVE_MESSAGES": "off"})
         return adapter.build_command(role, prompt, out, pathlib.Path(f"{out}.log"))
 
     def test_codex_reviews_run_in_the_read_only_sandbox(self) -> None:

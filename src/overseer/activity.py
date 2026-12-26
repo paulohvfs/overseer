@@ -15,6 +15,7 @@ import re
 import shlex
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .events import LIVE_LINE
 from .providers import SAID_MARK, STEP_MARK, STORY_LINE_RE, TOOL_MARK, EventStream, parse_control_signal
 from .ui import _LogTail, _unquote_arg, strip_control, summarize_exec_command
 from .words import listed, plural
@@ -185,6 +186,9 @@ _PARTS_RE = re.compile(r"\n[ \t]*\n|^[ \t]*(?:[-*•]|\d+[.)])[ \t]", re.MULTILI
 _SIGNAL_RE = re.compile(r"\s*\bOVERSEER_(?:STATUS|REVIEW): [A-Z_]+(?=\s|$)")  # for Overseer. The page shows the verdict in its own way.
 
 
+TALK = ("say", "you", "reply")  # what is said, and no step: by the agent, by the user, and by the agent to the user
+
+
 class TurnLog:
     """Follows the log of one turn. `entries` grows with it: what the agent said, and each step with its details."""
 
@@ -202,7 +206,8 @@ class TurnLog:
         self._transcript: Optional[_LogTail] = None
         self._carry = {"log": "", "transcript": ""}
         self._steps: Dict[str, Dict[str, Any]] = {}
-        self._block, self._gathered = "", []  # of codex: which part of its log this is
+        self._block, self._gathered = "", []  # of `codex exec`: which part of its log this is
+        self._live = self.provider != "codex"  # its log is in the marked form
         self._app_dir = str(pathlib.Path.home() / ".gemini" / "antigravity-cli")
 
     def _source(self) -> Optional[pathlib.Path]:
@@ -228,7 +233,7 @@ class TurnLog:
             if self._events is not None:
                 for note in self._events.notes_of(line):
                     self._take_marked(note)
-            elif self.provider == "codex":
+            elif self.provider == "codex" and not self._live and line != LIVE_LINE:
                 self._take_codex(line)
             elif self.provider == "antigravity":
                 self._take_agy(line)
@@ -266,7 +271,7 @@ class TurnLog:
             self._say(line.removeprefix(SAID_MARK))
         elif line.startswith(TOOL_MARK):
             label = line.removeprefix(TOOL_MARK)
-            command = label.removeprefix("$ ") if label.startswith("$ ") else ""
+            command = unwrap_command(label.removeprefix("$ ")) if label.startswith("$ ") else ""
             self._step(label_of(command) if command else label, command=command)
             if not command:  # until its details come, the label is all there is
                 self.entries[-1]["kind"] = _kind_of_label(label)
@@ -275,7 +280,13 @@ class TurnLog:
                 told = json.loads(line.removeprefix(STEP_MARK))
             except ValueError:
                 return
-            if isinstance(told, dict):
+            if isinstance(told, dict) and told.get("live"):
+                self._live = True
+            elif isinstance(told, dict) and told.get("heard"):
+                self._add("you", "", id=str(told["heard"]), at=_epoch(told.get("at")))
+            elif isinstance(told, dict) and told.get("reply"):
+                self._add("reply", str(told["reply"]), number=told.get("number"), later=told.get("kind") == "later", at=_epoch(told.get("at")))
+            elif isinstance(told, dict):
                 self._take_step(told)
         elif line.startswith("session id: "):
             self.session = line.removeprefix("session id: ").strip()
@@ -283,10 +294,13 @@ class TurnLog:
     def _take_step(self, told: Dict[str, Any]) -> None:
         name, at = str(told.get("id") or ""), _epoch(told.get("at"))
         if "ok" in told:
-            self._finish(self._steps.pop(name, None), bool(told["ok"]), at)
-        elif self.entries and self.entries[-1]["kind"] != "say":
+            entry = self._steps.pop(name, None)
+            self._finish(entry, bool(told["ok"]), at)
+            if entry is not None and told.get("exit"):
+                entry["exit"] = told["exit"]
+        elif self.entries and self.entries[-1]["kind"] not in TALK:
             entry = self.entries[-1]
-            tool, command = str(told.get("tool") or ""), str(told.get("command") or "")
+            tool, command = str(told.get("tool") or ""), unwrap_command(str(told.get("command") or ""))
             entry["kind"] = kind_of(tool, command)
             entry.update({k: v for k, v in (("tool", tool), ("command", strip_control(command)), ("path", told.get("path")), ("query", told.get("query")), ("at", at)) if v})
             entry["running"] = True
@@ -456,7 +470,7 @@ def headline(who: str, role: str, *, gate: str = "", authors: Iterable[str] = ()
 
 def summarize(entries: List[Dict[str, Any]], *, running: bool, answer: str = "") -> Dict[str, Any]:
     """The turn in plain words, from what it did: no model is asked, so this costs no quota."""
-    steps = [e for e in entries if e["kind"] != "say"]
+    steps = [e for e in entries if e["kind"] not in TALK]
     counts = collections.Counter(e["kind"] for e in steps)
     failed = [e for e in steps if e.get("ok") is False]
     files = files_of(entries)
@@ -497,14 +511,18 @@ def summarize(entries: List[Dict[str, Any]], *, running: bool, answer: str = "")
     }
 
 
-def chapters_of(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The steps under what the agent said before them: its own words tell why it does them."""
+def chapters_of(entries: List[Dict[str, Any]], answer: str = "") -> List[Dict[str, Any]]:
+    """The steps under what was said before them: the agent's own words tell why it does them. A message that it read, with
+    its `id`, and what it answered to it are among them. `answer` is how the turn ended: some logs have it too."""
     chapters: List[Dict[str, Any]] = []
     for entry in entries:
-        if entry["kind"] == "say":
-            chapters.append({"n": entry["n"], "said": entry.get("text") or entry["label"], "at": entry.get("at"), "steps": []})
+        if entry["kind"] in TALK:
+            chapters.append({"n": entry["n"], "kind": entry["kind"], "said": entry.get("text") or entry["label"], "at": entry.get("at"), **{k: entry[k] for k in ("id", "number", "later") if k in entry}, "steps": []})
         else:
             if not chapters:
-                chapters.append({"n": 0, "said": "", "at": entry.get("at"), "steps": []})
+                chapters.append({"n": 0, "kind": "say", "said": "", "at": entry.get("at"), "steps": []})
             chapters[-1]["steps"].append(entry)
+    whole = " ".join(answer.split())
+    while whole and chapters and chapters[-1]["kind"] == "say" and not chapters[-1]["steps"] and " ".join(chapters[-1]["said"].split())[:200] in whole:
+        chapters.pop()
     return chapters

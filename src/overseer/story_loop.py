@@ -73,6 +73,10 @@ class StoryTurns:
         data = self._book.read()
         return data, next(s for s in data["stories"] if s["id"] == self.number)
 
+    @property
+    def title(self) -> str:
+        return str(self._story()[1]["title"])
+
     def goal(self) -> str:
         data, story = self._story()
         return goal_of(story, epic_of(data, story), self.extra)

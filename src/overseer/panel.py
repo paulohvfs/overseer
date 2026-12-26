@@ -34,10 +34,10 @@ from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
 from .forge import home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
-from .history import REVIEWS, commits_of, done_since, turns_of
+from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
-from .messages import ANSWERED, TAKEN, WAITS, MessageGone, Messages
+from .messages import ANSWERED, HANDED, TAKEN, WAITS, MessageGone, Messages
 from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
@@ -398,7 +398,7 @@ class Project:
         entries = self._entries_of(turn) if turn else []  # it has just begun
         story = summarize(entries, running=True)
         story["headline"] = headline(str(live["provider"]).capitalize(), str(live.get("role") or ""), gate=str(live.get("gate") or ""), authors=live.get("authors") or [], step=live.get("step"))
-        return {**story, "recent": entries[-14:]}
+        return {**story, "recent": [e for e in entries if e["kind"] not in ("you", "reply")][-14:]}
 
     def guide(self, changes: Dict[str, Any]) -> Dict[str, Any]:
         """The document that says what comes next, and what it says."""
@@ -489,7 +489,7 @@ class Project:
         if prompt:
             self._texts[str(prompt)] = prompt
         return {
-            "turns": turns, "turn": {**turn, "running": running}, "story": story, "chapters": chapters_of(entries), "answer": answer[:60_000],
+            "turns": turns, "turn": {**turn, "running": running}, "story": story, "chapters": chapters_of(entries, answer), "closing": closing_of(answer, turn["role"]),
             "assets": self._assets(entries, turn, running), "prompt": str(prompt) if prompt else "",
         }
 
@@ -869,7 +869,7 @@ class Project:
         """What the user told the agents, the newest first."""
         found = Messages(self.root).all()
         if not self.running():  # the run that had it is gone, and the next one gets it
-            found = [{**m, "state": WAITS} if m["state"] == TAKEN else m for m in found]
+            found = [{**m, "state": WAITS} if m["state"] in (HANDED, TAKEN) else m for m in found]
         older = [{"id": "", "text": q.get("text"), "to": q.get("to"), "role": q.get("role"), "state": WAITS, "turns": []} for q in live.get("queue") or [] if isinstance(q, dict)]
         return [*older, *reversed(found)]
 
@@ -891,7 +891,7 @@ class Project:
                 raise Refused("unknown action, or a message that is not in the list any more")
         except MessageGone as exc:
             had = one["turns"][-1]["provider"] if one and one["turns"] else ""
-            raise Refused(f"{name_of(had)} has this message already" if one and one["state"] == TAKEN and had else str(exc), 409) from exc
+            raise Refused(f"{name_of(had)} has this message already" if one and one["state"] in (HANDED, TAKEN) and had else str(exc), 409) from exc
         return ""
 
     def write_guide(self, about: str) -> str:

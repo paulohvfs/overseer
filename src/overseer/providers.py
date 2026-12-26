@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
 
+from .events import SAID_MARK, STEP_MARK, TOOL_MARK, CodexEvents, EventStream, Hooks, append_private as _append_private
 from .specialists import ROLE_ALIASES, SpecialistProfile, get_specialist
 from .state import atomic_write_text
 
@@ -79,11 +80,6 @@ _ERROR_LINE = re.compile(
     r"(?![+@-])(?:[EF]\d{4} "
     r"|.{0,60}?(?:\b\w*(?i:error|failed|fatal)\s*(?::\s+\S|\(\d{3}\b)|\b(?:ERROR|FATAL|AGY_ERROR)\b))"
 )
-# How the log of an agent that prints events tells what it did: the tools that it used, and its own words.
-TOOL_MARK, SAID_MARK = "▸ ", "◦ "
-# What the label of a tool leaves out, as JSON: the command or the path it was called with, and later how it ended.
-# The panel shows it; the terminal does not.
-STEP_MARK = "· "
 # glog info/warning lines: routine noise (agy logs "not logged into Antigravity" on every run).
 _ROUTINE_LOG_LINE = re.compile(rf"[IWD]\d{{4}} \d\d:|{TOOL_MARK}|{SAID_MARK}|{STEP_MARK}")
 # The message that explains why a CLI stopped is at the end of its log; what comes before it is the
@@ -145,7 +141,7 @@ def parse_control_signal(text: str) -> Tuple[str, str]:
     return found
 
 
-STORY_LINE_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_(?:IDEA|DONE_WHEN|REPLY){SIGNAL_COLON}.*$")  # what a turn says about the stories, and to the user
+STORY_LINE_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_(?:IDEA|DONE_WHEN|REPLY|LATER){SIGNAL_COLON}.*$")  # what a turn says about the stories, and to the user
 REJECTED_RE = re.compile(rf"(?im){SIGNAL_LEAD}OVERSEER_REVIEW{SIGNAL_COLON}REJECTED(?![a-z0-9])")
 # Narrower than the others, because it releases a push: no quote, list, diff or indented code marker
 # before it, and nothing after it.
@@ -477,14 +473,6 @@ def _read_text(path: pathlib.Path) -> str:
     return path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
 
 
-def _append_private(path: pathlib.Path, text: str) -> None:
-    """Creates the file, and its directory, again when the agent removed them during the turn. JSON can carry half of
-    a character, which no encoding takes: it becomes a question mark."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8", errors="replace") as fh:
-        fh.write(text)
-
-
 @contextlib.contextmanager
 def _removed_on_exit(*paths: pathlib.Path) -> Iterator[None]:
     try:
@@ -508,154 +496,6 @@ def _record_output(
     if added:
         _append_private(log_path, added)
     return stdout_text, log_text
-
-
-_TOOL_LABELS = {  # what the tool does, and which of its arguments tells with what
-    "Read": ("Reading", "file_path"),
-    "Edit": ("Editing", "file_path"),
-    "Write": ("Writing", "file_path"),
-    "NotebookEdit": ("Editing", "notebook_path"),
-    "Grep": ("Searching", "pattern"),
-    "Glob": ("Searching", "pattern"),
-    "WebFetch": ("Reading", "url"),
-    "WebSearch": ("Searching web:", "query"),
-    "Agent": ("Agent:", "description"),
-    "Task": ("Agent:", "description"),
-    "Skill": ("Running skill", "skill"),
-}
-
-
-def _tool_label(name: str, arguments: object) -> str:
-    """What a call of a tool does, on one line. A command without a description of its own is after a `$`."""
-
-    def told(key: str) -> str:
-        value = arguments.get(key) if isinstance(arguments, dict) else None
-        return " ".join(value.split())[:2000] if isinstance(value, str) else ""
-
-    if name == "Bash" and told("command"):
-        return told("description") or f"$ {told('command')}"
-    verb, key = _TOOL_LABELS.get(name, ("", ""))
-    if told(key):
-        return f"{verb} {pathlib.Path(told(key)).name if key.endswith('_path') else told(key)}"
-    return f"Running {name.removeprefix('mcp__').replace('__', ' ')}"
-
-
-def _step_note(**told: object) -> str:
-    return STEP_MARK + json.dumps({name: value for name, value in told.items() if value not in (None, "")}, ensure_ascii=True)
-
-
-def _step_details(name: str, arguments: object) -> Dict[str, str]:
-    """What a tool was called with, in full where the label has only a description or the name of a file."""
-    values = arguments if isinstance(arguments, dict) else {}
-    details = {"tool": name}
-    for key, names in (("command", ("command",)), ("path", ("file_path", "notebook_path")), ("query", ("pattern", "query", "url"))):
-        value = next((values[n] for n in names if isinstance(values.get(n), str)), "")
-        if value:
-            details[key] = value[:4000]
-    return details
-
-
-class EventStream:
-    """Follows a CLI that prints what happens as it happens, one JSON object to a line (Claude Code, with
-    `--output-format stream-json`). What the agent does goes to the log, for the activity panel, and the answer
-    is kept. Lines that are no events are the answer of a CLI that does not know that format."""
-
-    def __init__(self, printed: TextIO, log_path: pathlib.Path, tell_usage: Callable[[Mapping[str, Any]], None] = lambda windows: None) -> None:
-        self._printed = printed
-        self._tell_usage = tell_usage
-        self._log_path = log_path
-        self._unfinished = b""
-        self._session = ""
-        self._said = ""  # not in the log yet: when nothing follows, it is the answer
-        self._plain: List[str] = []
-        self._answers: Optional[List[str]] = None  # one for each result; None before the first
-
-    def read(self, *, last: bool = False) -> None:
-        """Takes in what was printed since the last time."""
-        # As bytes: a read may end inside a character.
-        *lines, self._unfinished = (self._unfinished + self._printed.buffer.read()).split(b"\n")  # type: ignore[attr-defined]
-        if last:
-            lines.append(self._unfinished)
-            self._unfinished = b""
-        notes = [note for line in lines for note in self.notes_of(line.decode("utf-8", "replace"))]
-        if last:
-            notes += self._say("")
-            if self._answers is not None:  # then these are messages of the CLI
-                notes += [line for line in self._plain if line.strip()]
-        if notes:
-            with contextlib.suppress(OSError):  # no reason to stop the agent
-                _append_private(self._log_path, "".join(f"{note}\n" for note in notes))
-
-    def answer(self) -> str:
-        return "\n".join(self._plain) if self._answers is None else "\n\n".join(self._answers)
-
-    def _say(self, text: str) -> List[str]:
-        """Holds this text back, and returns the line for the one that was."""
-        before, self._said = self._said, " ".join(text.split())
-        return [f"{SAID_MARK}{before[:2000]}"] if before else []
-
-    def notes_of(self, line: str) -> List[str]:
-        """The lines that the log gets for this one."""
-        try:
-            event = json.loads(line)
-        except (ValueError, RecursionError):
-            event = None
-        kind = event.get("type") if isinstance(event, dict) else None
-        if not isinstance(event, dict) or not isinstance(kind, str):
-            self._plain.append(line)
-            return []
-        if kind == "system":
-            return self._system(event)
-        if kind == "result":
-            return self._result(event)
-        if kind == "rate_limit_event":
-            info = event.get("rate_limit_info")
-            windows = info.get("unifiedWindows") if isinstance(info, dict) else None
-            if isinstance(windows, dict):
-                self._tell_usage(windows)
-            return []
-        message = event.get("message")
-        blocks = message.get("content") if kind in ("assistant", "user") and isinstance(message, dict) else None
-        if kind == "user":  # what the tools answered
-            return [
-                _step_note(id=block.get("tool_use_id"), at=event.get("timestamp"), ok=not block.get("is_error"))
-                for block in (blocks if isinstance(blocks, list) else ())
-                if isinstance(block, dict) and block.get("type") == "tool_result"
-            ]
-        notes: List[str] = []
-        for block in blocks if isinstance(blocks, list) else ():
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "tool_use":
-                name = str(block.get("name") or "a tool")
-                notes += [
-                    *self._say(""),
-                    f"{TOOL_MARK}{_tool_label(name, block.get('input'))}",
-                    _step_note(id=block.get("id"), at=event.get("timestamp"), **_step_details(name, block.get("input"))),
-                ]
-            text = block.get("text") or block.get("thinking")
-            if isinstance(text, str) and text.strip() and not event.get("parent_tool_use_id"):  # not of an agent of the agent
-                notes += self._say(text)
-        return notes
-
-    def _system(self, event: Dict[str, Any]) -> List[str]:
-        session = event.get("session_id")
-        if event.get("subtype") == "init" and isinstance(session, str) and session != self._session:
-            self._session = session
-            return [f"session id: {session}"]
-        if event.get("subtype") == "api_retry":
-            return [f"{TOOL_MARK}The API did not answer: trying again ({event.get('attempt')} of {event.get('max_retries')})"]
-        return []
-
-    def _result(self, event: Dict[str, Any]) -> List[str]:
-        """The end of a turn of the agent. Another may follow, as when something that it left running ended."""
-        text, errors = event.get("result"), event.get("errors")
-        self._answers = self._answers or []
-        if isinstance(text, str) and text.strip():
-            self._answers.append(text)
-            if self._said in " ".join(text.split()):
-                self._said = ""
-        return [*self._say(""), *(f"error: {' '.join(str(error).split())}" for error in (errors if isinstance(errors, list) else ()))]
 
 
 def _with_descendants(groups: List[int]) -> List[int]:
@@ -822,8 +662,11 @@ class ProviderAdapter:
     binary: str = ""
     # True when the CLI itself writes to the `log_path` it receives in build_command.
     cli_writes_log: bool = False
-    # True when the CLI prints events (see EventStream), and not only its answer when it is done.
+    # True when the CLI prints events (see `events`), and not only its answer when it is done.
     prints_events: bool = False
+    # True when it can take in what the user says in the middle of a turn. Then it gets its prompt on its stdin too.
+    can_listen: bool = False
+    hooks: Hooks = Hooks()
 
     def __init__(
         self,
@@ -874,6 +717,14 @@ class ProviderAdapter:
 
     def used(self, windows: Mapping[str, Any]) -> None:
         """Called by `run` when the CLI says how much of its quota is used. Overseer puts its own function here too."""
+
+    @property
+    def listens(self) -> bool:
+        return self.can_listen and self.env.get("OVERSEER_LIVE_MESSAGES", "").strip().lower() not in ("off", "no", "false", "0")
+
+    def follow(self, role: str, printed: TextIO, log_path: pathlib.Path, hooks: Hooks) -> EventStream:
+        """What reads the events of this CLI."""
+        return EventStream(printed, log_path, hooks)
 
     def build_command(
         self,
@@ -927,7 +778,7 @@ class ProviderAdapter:
             _open_to_read(stderr_path) as err_reader,
             _open_to_read(stdout_path) as out_reader,
         ):
-            events = EventStream(out_reader, log_path, lambda windows: self.used(windows)) if self.prints_events else None
+            events = self.follow(role, out_reader, log_path, dataclasses.replace(self.hooks, usage=lambda windows: self.used(windows))) if self.prints_events else None
 
             def answer() -> TextIO:
                 if events is None:
@@ -942,7 +793,7 @@ class ProviderAdapter:
                     env=run_env,
                     # The terminal belongs to Overseer's live input, and a CLI that reads an open pipe
                     # to its end would hang.
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE if events is not None and self.listens else subprocess.DEVNULL,
                     stdout=out_fh,
                     stderr=err_fh,
                     text=True,
@@ -952,9 +803,12 @@ class ProviderAdapter:
             else:
                 try:
                     self.started(proc.pid)
+                    if events is not None and proc.stdin is not None:
+                        events.begin(proc.stdin.buffer, effective_prompt.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
                     while proc.poll() is None:
                         if events is not None:
                             events.read()
+                            events.pass_on()
                         steered = cancel_event is not None and cancel_event.is_set()
                         timed_out = not steered and time.monotonic() >= deadline
                         if steered or timed_out:
@@ -966,6 +820,9 @@ class ProviderAdapter:
                     with contextlib.suppress(OSError):
                         _record_output(log_path, answer(), err_reader, stderr_in_log=stderr_in_log)
                     raise
+                finally:
+                    if events is not None:
+                        events.close()
                 exit_code = proc.returncode if proc.returncode is not None else 0
 
             note = ""
@@ -977,6 +834,8 @@ class ProviderAdapter:
             stdout_full, log_text = _record_output(
                 log_path, answer(), err_reader, note, stderr_in_log=stderr_in_log
             )
+            if events is not None and events.error:  # last, where the reason of a failure is looked for
+                exit_code, log_text = exit_code or 1, f"{log_text}\nERROR: {events.error}\n"
 
         if launch_error:
             return ProviderResult(
@@ -1020,6 +879,7 @@ class ClaudeAdapter(ProviderAdapter):
     name = "claude"
     binary = "claude"
     prints_events = True
+    can_listen = True
 
     def build_command(
         self,
@@ -1036,7 +896,7 @@ class ClaudeAdapter(ProviderAdapter):
         cmd = [
             self.binary,
             "-p",
-            prompt_text,
+            *(["--input-format", "stream-json", "--replay-user-messages"] if self.listens else [prompt_text]),
             "--model",
             model,
             "--effort",
@@ -1053,8 +913,40 @@ class ClaudeAdapter(ProviderAdapter):
 
 
 class CodexAdapter(ProviderAdapter):
+    """With `codex exec` it takes no message before its turn ends. So the turn runs in its app server when that works here."""
+
     name = "codex"
     binary = "codex"
+    prints_events = True
+    can_listen = True
+    _by_exec = False
+
+    @property
+    def listens(self) -> bool:
+        return super().listens and not self._by_exec
+
+    def _settings(self, role: str) -> Tuple[str, str, str]:
+        profile = self.profile_for(role)
+        return profile.codex_model, self.env.get("OVERSEER_CODEX_EFFORT", profile.codex_effort), self.env.get("OVERSEER_CODEX_SANDBOX", profile.codex_sandbox)
+
+    def follow(self, role: str, printed: TextIO, log_path: pathlib.Path, hooks: Hooks) -> CodexEvents:  # type: ignore[override]
+        model, effort, sandbox = self._settings(role)
+        thread = {"cwd": str(self.repo_root), "approvalPolicy": "never", "sandbox": sandbox, **({"model": model} if model else {})}
+        self._turn = CodexEvents(printed, log_path, hooks, thread=thread, effort=effort)
+        return self._turn
+
+    def run(self, role: str, prompt_path: pathlib.Path, out_path: pathlib.Path, resume_id: Optional[str] = None, timeout: int = 1800, cancel_event: Optional[threading.Event] = None) -> ProviderResult:
+        if self.listens and not resume_id:
+            result = super().run(role, prompt_path, out_path, timeout=timeout, cancel_event=cancel_event)
+            if self._turn.began or result.status != "CRASH" or result.exit_code == 127:
+                return result
+        self._by_exec = True
+        self.prints_events = False
+        try:
+            return super().run(role, prompt_path, out_path, resume_id=resume_id, timeout=timeout, cancel_event=cancel_event)
+        finally:
+            self._by_exec = False
+            self.prints_events = True
 
     def build_command(
         self,
@@ -1064,10 +956,10 @@ class CodexAdapter(ProviderAdapter):
         log_path: pathlib.Path,
         resume_id: Optional[str] = None,
     ) -> List[str]:
-        profile = self.profile_for(role)
+        if self.listens and not resume_id:
+            return [self.binary, "app-server"]
         prompt_text = prompt_path.read_text(encoding="utf-8")
-        effort = self.env.get("OVERSEER_CODEX_EFFORT", profile.codex_effort)
-        sandbox = self.env.get("OVERSEER_CODEX_SANDBOX", profile.codex_sandbox)
+        model, effort, sandbox = self._settings(role)
         cmd = [
             self.binary,
             "exec",
@@ -1077,7 +969,7 @@ class CodexAdapter(ProviderAdapter):
             sandbox,
             "-c",
             f'model_reasoning_effort="{effort}"',
-            *(["-m", profile.codex_model] if profile.codex_model else []),
+            *(["-m", model] if model else []),
             "-o",
             str(out_path),
             prompt_text,

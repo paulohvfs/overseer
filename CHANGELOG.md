@@ -6,12 +6,16 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Added
 
-- "Your messages", on the page of each agent and on the overview, says where each message that you sent is: it waits, an agent is working on it, or it has an answer. The agent answers in a few sentences what it did about it, and you can open all that it did.
+- A live conversation with each agent. Its page shows what it says and does as it happens, after its last turns in short, with a field for your message below. Claude and Codex read a message while they work, as soon as the command that they are in ends, answer it there, and go on. Antigravity reads it when its step ends.
+- Each message says where it is, in the conversation and under "Your messages" on the overview: it waits, an agent has it, or it has an answer. The agent answers in a few sentences what it does about it, and you can open all that it did.
 - You can edit a message, or take it back, until an agent has it. In the terminal: `/queue edit <number> <text>` and `/queue remove <number>`.
 - An alert when an agent answers a message of yours and you are not at the panel.
 
 ### Changed
 
+- The page of an agent has a small header, and room for the conversation. The numbers of a turn and the files that it edited are under "Commands", and "Retire" is under "Roles and effort".
+- In the terminal too, what you type while Claude or Codex works is read during its turn. `/steer` still stops it at once.
+- A reviewer is told what you said to the author of the work while it was done, so that it does not send back what you asked for.
 - When a run is stopped, the messages that nobody got stay in the list as not answered, and "Send again" puts one back.
 
 ### Fixed

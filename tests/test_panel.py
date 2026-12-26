@@ -337,6 +337,7 @@ class TestWhileItRuns(PanelCase):
         self.assertEqual((ended["turn"]["running"], ended["turn"]["role"], ended["turn"]["step"]), (False, "implement", 1))
         self.assertIn("was", ended["story"]["headline"])
         self.assertNotIn("running", ended["chapters"][-1]["steps"][-1])
+        self.assertNotIn("OVERSEER_", ended["closing"])
 
     def test_a_message_reaches_the_agent_and_the_role_that_the_user_chose(self) -> None:
         h = self.start()

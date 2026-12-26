@@ -15,9 +15,16 @@ const DOING = {
   chat: 'Answering you', implement: 'Building', implement_strong: 'Building a hard part', review: 'Reviewing', re_review: 'Checking the fixes', final_review: 'Final review',
   visual: 'Checking the look', explore: 'Exploring', investigate: 'Investigating', plan: 'Planning the stories',
 };
+// What a turn is doing, what it did, and on what when no story tells it
+const TASKS = {
+  chat: ['talking with you', 'talked with you'], explore: ['looking around the code', 'looked around the code'], plan: ['planning the next stories', 'planned the next stories'],
+  implement: ['building', 'built', 'the next piece'], implement_strong: ['building', 'built', 'a hard piece'], fix: ['fixing', 'fixed', 'what was found'],
+  review: ['reviewing', 'reviewed', 'the work'], re_review: ['checking the fixes in', 'checked the fixes in', 'the work'], final_review: ['doing the final review of', 'did the final review of', 'the whole block'],
+  visual: ['checking the look of', 'checked the look of', 'the work'], investigate: ['looking into', 'looked into', 'a problem'],
+};
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum' };
 const KINDS = { read: 'Read', search: 'Searched', edit: 'Edited', test: 'Ran checks', build: 'Built', run: 'Ran commands', git: 'Used git', web: 'Browsed the web', agent: 'Used helpers', skill: 'Used skills' };
-const TABS = [['story', 'Story'], ['commands', 'Commands'], ['assets', 'Assets'], ['answer', 'Answer'], ['roles', 'Roles and effort'], ['skills', 'Skills'], ['instructions', 'Instructions']];
+const TABS = [['story', 'Conversation'], ['commands', 'Commands'], ['assets', 'Assets'], ['roles', 'Roles and effort'], ['skills', 'Skills'], ['instructions', 'Instructions']];
 
 // --- The key in the address that Overseer opened. It leaves the address bar, and this browser keeps it: the bare address is enough later.
 const told = new URLSearchParams(location.hash.slice(1));
@@ -110,13 +117,21 @@ const inline = (text) => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part) =>
 function prose(text) {
   const made = [];
   let last = null;
+  let code = null;
   for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) { if (!code) made.push(code = h('pre', {})); else code = null; last = null; continue; }
+    if (code) { code.append(`${line}\n`); continue; }
     const heading = line.match(/^(#{1,6})\s+(.+)/);
     const item = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]?\]\s+)?(.+)/);
+    const row = line.match(/^\s*\|(.+)\|\s*$/);
     if (!line.trim()) { last = null; continue; }
-    if (heading) { made.push(h(heading[1].length > 2 ? 'h4' : 'h3', {}, inline(heading[2]))); last = null; }
+    if (row) {
+      if (/^[\s|:-]+$/.test(line)) continue;
+      if (last?.tagName !== 'TABLE') made.push(last = h('table', {}));
+      last.append(h('tr', {}, row[1].split(/(?<!\\)\|/).map((cell) => h(last.rows.length ? 'td' : 'th', {}, inline(cell.trim())))));
+    } else if (heading) { made.push(h(heading[1].length > 2 ? 'h4' : 'h3', {}, inline(heading[2]))); last = null; }
     else if (item) { if (last?.tagName !== 'UL') made.push(last = h('ul', {})); last.append(h('li', {}, inline(item[1]))); }
-    else if (last) (last.tagName === 'UL' ? last.lastChild : last).append(' ', ...inline(line.trim()));
+    else if (last && last.tagName !== 'TABLE') (last.tagName === 'UL' ? last.lastChild : last).append(' ', ...inline(line.trim()));
     else made.push(last = h('p', {}, inline(line.trim())));
   }
   return made;
@@ -184,6 +199,13 @@ function paint(node, data, build) {
   node.replaceChildren(...[build(data)].flat(3).filter(Boolean));
   if (focused) node.querySelector(`[data-k="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   for (const [key, top, left] of scrolled) { const n = node.querySelector(`[data-scroll="${CSS.escape(key)}"]`); if (n) { n.scrollTop = top; n.scrollLeft = left; } }
+}
+// The same for a list that grows, of [key, class, data, build]: what is there stays, so that a selection in it lasts while more comes
+function paintList(node, items) {
+  const there = new Map([...node.children].map((child) => [child.dataset.part, child]));
+  const wanted = items.map(([key, cls, data, build]) => { const child = there.get(key) || h('div', { 'data-part': key }); child.className = cls; paint(child, data, build); return child; });
+  for (const child of [...node.children]) if (!wanted.includes(child)) child.remove();
+  wanted.forEach((child, i) => { if (node.children[i] !== child) node.insertBefore(child, node.children[i] || null); });
 }
 
 // --- The characters, one for each agent. In the playful look what it wears and holds is its role.
@@ -476,10 +498,11 @@ function draw() {
   const wanted = `${o.id}/${route.agent}${route.agent === STORIES ? `/${route.tab}/${route.log}` : ''}`;
   if (shown !== wanted) {
     shown = wanted;
+    talkAt = '';
     painted.delete(view);
     view.replaceChildren(...(route.agent === LINKS ? [part('top', 'header', 'top'), part('problem', 'div'), part('list', 'div', 'services')] : route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), ...(route.tab === EPIC ? [h('div', { class: 'two' }, h('div', { class: 'stack' }, part('far', 'section', 'card'), part('what', 'section', 'card about-epic'), part('list', 'div', 'columns')), h('div', { class: 'stack' }, part('facts', 'section', 'card'), part('decided', 'section', 'card'), part('history', 'section', 'card')))]
       : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')])] : route.agent
-      ? [part('problem', 'div'), part('hero', 'section', `hero ${ownOf(route.agent)}`), part('say', 'section', `card say ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent))]
+      ? [part('problem', 'div'), part('who', 'section', `who ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent)), part('say', 'section', `compose ${ownOf(route.agent)}`)]
       : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
         h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('told', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team')))]));
     scrollTo(0, 0);
@@ -833,6 +856,7 @@ const hueOf = (e) => ({ '--hue': String(HUES[e.id % HUES.length]) });
 const tagOf = (o, e) => h('span', { class: 'of-epic', vars: hueOf(e) }, h('i'), toEpic(o, e));
 const isPlanning = (o) => o.live.role === 'plan' && o.live.phase === 'turn';
 const phone = matchMedia('(max-width: 820px)');
+const touch = matchMedia('(pointer: coarse)');
 const wide = matchMedia('(min-width: 1100px)');
 wide.addEventListener('change', () => draw());
 function kinds(o) {
@@ -1501,13 +1525,14 @@ const backAt = ({ back_at: at, five_hour: hours, weekly }, words) => (at && ![ho
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
 // Two accounts of the same CLI look the same but for this
 const accountOf = (a) => a.email || `the account in ${a.account}`;
+// Why one that does not work now does not
+const idleOf = (o, a) => (a.state === 'resting' ? `At its limit${backAt(a.quota, ', back at')}` : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it'
+  : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn');
 function plate(o, a) {
   const name = h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name));
   if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, GONE[look].sign)), look === 'pro' ? '' : h('p', { class: 'role small' }, GONE[look].words(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
   const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
-  const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
-    : a.state === 'resting' ? `At its limit${backAt(a.quota, ', back at')}`
-      : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
+  const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}` : idleOf(o, a);
   return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, a.state === 'working' && look === 'pro' ? icon(JOBS[a.role] || 'i-agent') : '', says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits), a.resets?.count ? h('a', { class: `chip${a.state === 'resting' ? ' hot' : ''}`, href: link(o.id, a.name), title: `Use it on the page of ${nameOf(a.name)}`, 'data-k': `${a.name}-free` }, icon('i-again'), h('b', {}, resetsOf(a.resets)), a.resets.ends[0] ? h('span', {}, `${a.resets.count === 1 ? 'expires' : 'first expires'} ${clock(a.resets.ends[0])}`) : '') : ''];
 }
 // A free reset of the quota: Codex takes it from here, and the others only on their own screen
@@ -1589,7 +1614,7 @@ function story(told, since) {
 }
 function stepRow(e, key = '') {
   if (e.kind === 'say') return h('div', { class: 'step says' }, icon('i-agent'), h('span', {}, e.label), '');
-  const time = e.running ? 'now' : e.seconds !== undefined ? (e.seconds < 1 ? '' : span(e.seconds)) : '';
+  const time = e.running ? (e.at ? timer(e.at) : 'now') : e.seconds !== undefined ? (e.seconds < 1 ? '' : span(e.seconds)) : '';
   const body = [icon(`i-${e.kind}`), h('span', {}, e.label, e.ok === false ? h('b', { class: 'bad' }, e.exit ? ` · failed (${e.exit})` : ' · failed') : ''), h('span', { class: 't num' }, time)];
   const more = e.command || e.path || e.query;
   if (!key || !more) return h('div', { class: `step${e.ok === false ? ' bad' : ''}${e.running ? ' run' : ''}` }, body);
@@ -1600,35 +1625,26 @@ function stepRow(e, key = '') {
 }
 
 // --- One agent
+const inWords = (turn, live) => { const [doing, did, what] = TASKS[turn.gate === 'fix' ? 'fix' : turn.role] || ['working on', 'worked on', 'this']; return `${live ? doing : did}${what ? ` ${turn.story ? `“${turn.story}”` : what}` : ''}`; };
 function drawAgent(o) {
   const agent = o.agents.find((a) => a.name === route.agent);
   const d = data.turn;
   if (!agent || !d) return;
   const turn = d.turn;
-  const live = turn?.running;
-  const pastTurn = turn && route.log && !live;
-  const wears = agent.state === 'working' ? agent.role : pastTurn ? turn.role : agent.next && o.running ? agent.next : '';
-  if (!parts.hero.firstChild) {
-    const scene = art.scene.cloneNode(true);
-    scene.classList.add('scene');
-    parts.hero.append(h('div', { class: 'stage' }, scene, h('div', {})), h('div', { class: 'words' }));
-  }
-  const [stage, words] = parts.hero.children;
-  stage.classList.toggle('on', agent.state === 'working');
-  paint(stage.lastChild, [agent.name, agent.state, wears, Boolean(agent.login)], () => [mascot(agent.name, { role: wears, state: stateOf(agent.state, agent.login) }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
-  paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, agent.resets, d.story, turn?.ended, turn?.began, o.limits], () => {
-    const states = { working: 'Working', ready: 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
-    if (agent.state === 'gone') {
-      return [h('div', { class: 'row', vars: { 'margin-bottom': '12px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, GONE[look].sign)), h('div', { class: 'story' }, h('p', { class: 'lead' }, GONE[look].words(agent.name)), h('p', {}, obituary(agent)),
-        h('p', {}, `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.`)), h('div', { class: 'row', vars: { 'margin-top': '16px' } }, revive(o, agent))];
-    }
-    return [h('div', { class: 'row', vars: { 'margin-bottom': '12px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
-      turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
-      turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '12px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '12px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
-      agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), freeReset(o, agent), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
+  const live = Boolean(turn?.running);
+  const past = Boolean(turn) && turn.log !== d.turns[0].log;
+  const gone = agent.state === 'gone';
+  const working = agent.state === 'working';
+  const latest = d.turns[0];
+  paint(parts.who, [agent.state, agent.role, agent.detail, agent.next, agent.plan, agent.login, agent.email, agent.account, agent.no_builds_until, agent.quota, agent.resets, latest?.log, latest?.story, latest?.gate, o.limits, o.live.phase], () => {
+    const states = { working: 'Working', ready: 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out', gone: GONE[look].sign };
+    const does = working && latest ? inWords(latest, true) : '';
+    return [face(agent.name, { role: working ? agent.role : agent.next && o.running ? agent.next : '', state: stateOf(agent.state, agent.login) }),
+      h('div', { class: 'names' }, h('div', { class: 'row' }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
+        h('p', { class: gone ? '' : 'soft' }, gone ? `${GONE[look].words(agent.name)} ${obituary(agent)}` : does ? `${does[0].toUpperCase()}${does.slice(1)}` : idleOf(o, agent)),
+        h('p', { class: 'soft small whose' }, gone ? `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.` : [working && agent.detail ? `${effortOf(agent.detail)} · ` : '', agent.quota.status === 'unavailable' ? '' : h('span', {}, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : '')])),
+      gone ? revive(o, agent) : agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), gone ? '' : freeReset(o, agent)];
   });
-  parts.say.hidden = agent.state === 'gone';
-  if (agent.state !== 'gone') drawSay(o, agent);
   const tabs = TABS.filter(([key]) => key !== 'roles' || !agent.plan);
   const about = ['roles', 'skills', 'instructions'].includes(route.tab);
   paint(parts.tabs, [route, tabs.length, d.turns.map((t) => [t.log, t.verdict]), d.assets?.length, d.story?.counts], () => [
@@ -1636,23 +1652,32 @@ function drawAgent(o) {
       key === 'assets' && d.assets?.length ? ` ${d.assets.length}` : key === 'commands' && d.story?.counts.steps ? ` ${d.story.counts.steps}` : ''))),
     !about && d.turns.length > 1 ? h('select', { 'aria-label': 'Turn', 'data-k': 'turns', onchange: (e) => { location.hash = link(o.id, agent.name, route.tab, e.target.value); } }, d.turns.map((t, i) => h('option', { value: i ? t.log : '', selected: t.log === turn?.log }, `${i ? '' : 'Latest: '}${clock(t.began)}, ${(ROLES[t.role] || t.role).toLowerCase()}${t.verdict ? (t.verdict === 'APPROVED' ? ', approved' : ', sent back') : ''}`))) : '',
   ]);
-  drawTab(o, agent, d);
+  const talks = route.tab === 'story';
+  parts.say.hidden = !talks || gone;
+  if (parts.body.classList.contains('talk') !== talks) { parts.body.replaceChildren(); painted.delete(parts.body); parts.body.className = `${talks ? 'card talk ' : ''}${ownOf(agent.name)}`; if (!talks) { talkAt = ''; scrollTo(0, 0); } }
+  if (!talks) { drawTab(o, agent, d); return; }
+  if (!gone) drawSay(o, agent, past);
+  drawTalk(o, agent, d, live, past);
 }
 // --- What the user told the agents: who has it, and what came of it
 const ANSWERED_LATELY = 3600; // seconds that an answer stays on the overview
 const edits = new Map(); // by message: what it is being changed into
 const changeMessage = (o, m, action, done, text = '') => act(() => call('/api/messages', { project: o.id, action, id: m.id, text }), done);
 // What the words about a message that waits depend on
-const whileTheyWait = (o) => [o.running, o.live.phase === 'turn' && o.live.provider, o.agents.map((a) => [a.name, a.state])];
+const whileTheyWait = (o) => [o.running, o.live.phase === 'turn' && o.live.provider, o.agents.map((a) => [a.name, a.state]), o.messages.filter((m) => reads(o, m)).length];
+// One that was sent a moment ago to the agent that works now, which takes messages in while it works
+const reads = (o, m) => m.state === 'waits' && !m.why && Boolean(o.live.listens) && o.live.phase === 'turn' && m.to === o.live.provider && now() - m.at < 8;
 function standingOf(o, m) {
   const to = m.to && nameOf(m.to), has = m.turns.at(-1)?.provider, who = has && nameOf(has);
+  const busy = o.live.phase === 'turn' && o.live.provider;
+  if (m.state === 'handed' || reads(o, m)) return ['i-clock', `${nameOf(busy) || 'The agent'} reads it as soon as its command ends`];
   if (m.state === 'taken') return ['i-working', `${who || 'An agent'} is working on it${to && has && has !== m.to ? `, because ${to} could not` : ''}`];
   if (m.state === 'answered') return ['i-done', m.reply ? `${who || 'The agent'} answered at ${clock(m.ended)}` : `${who || 'The agent'} finished with it at ${clock(m.ended)}, and left no answer`];
   if (m.state === 'dropped') return ['i-warn', `${who ? `${who} did not finish it` : 'Nobody got it'}: ${m.why}`];
   const as = ROLES[m.role] ? ` as ${ROLES[m.role].toLowerCase()}` : '';
   if (!o.running) return ['i-clock', `Waits for the next run${to ? `. ${to} gets it${as}` : ''}`];
   const away = m.to && !['working', 'ready'].includes(o.agents.find((a) => a.name === m.to)?.state);
-  const busy = o.live.phase === 'turn' && o.live.provider;
+  if (m.why) return ['i-clock', `${who || 'The agent'} read it, and leaves it to the next step`];
   return ['i-clock', `${to ? `${to} gets it${as} in` : 'It goes into'} the next step${busy ? `, when ${busy === m.to ? 'this one ends' : `${nameOf(busy)} is done`}` : ''}${away ? `. If ${to} still cannot work then, another agent gets it` : ''}`];
 }
 // One that stopped waiting while it was being changed: what was written goes to the message field
@@ -1667,47 +1692,136 @@ function lateEdits(o) {
     toast(`${m.turns.length ? `${nameOf(m.turns.at(-1).provider)} got it before you saved` : 'It stopped waiting before you saved'}. ${drafts.get(key) === text ? `Your new text is in the message field${to === route.agent ? '' : ` of ${nameOf(to)}`}.` : `This was your new text: ${text}`}`);
   }
 }
-function messageRow(o, m) {
-  const [sign, words] = standingOf(o, m);
-  const last = m.turns.at(-1);
-  if (edits.has(m.id)) {
-    const box = h('textarea', { 'aria-label': 'Your message', 'data-k': `message-text-${m.id}`, maxLength: 20000, oninput: () => edits.set(m.id, box.value) });
-    box.value = edits.get(m.id);
-    const close = () => { edits.delete(m.id); draw(); view.querySelector(`[data-k="message-edit-${m.id}"]`)?.focus({ preventScroll: true }); };
-    const save = async () => { if (await changeMessage(o, m, 'edit', 'Saved', box.value)) close(); };
-    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } });
-    return h('li', {}, box, h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: save, 'data-k': `message-save-${m.id}` }, 'Save'), h('button', { class: 'btn bare', onclick: close }, 'Cancel')));
-  }
-  const button = (action, sign, label, onclick) => h('button', { class: 'btn bare', 'data-k': `message-${action}-${m.id}`, onclick }, icon(sign), label);
-  return h('li', {}, h('p', { class: 'said' }, m.text), h('p', { class: `small standing is-${m.state}` }, icon(sign), h('span', {}, `${words}.`)),
-    m.reply ? h('div', { class: `reply ${ownOf(last?.provider || m.to)}` }, prose(m.reply)) : '',
-    m.id ? h('div', { class: 'acts' },
-      m.state === 'waits' ? [button('edit', 'i-edit', 'Edit', () => { edits.set(m.id, m.text); draw(); view.querySelector(`[data-k="message-text-${m.id}"]`)?.focus(); }), button('remove', 'i-remove', 'Remove', () => changeMessage(o, m, 'remove', 'Removed. No agent gets it.'))] : '',
-      m.state === 'dropped' ? [button('again', 'i-again', 'Send again', () => changeMessage(o, m, 'again', 'Sent again')), button('remove', 'i-remove', 'Remove', () => changeMessage(o, m, 'remove', 'Removed'))] : '',
-      last && ['taken', 'answered'].includes(m.state) ? onward(link(o.id, last.provider, 'story', last.log), `message-${m.id}`, m.state === 'taken' ? 'See what it does' : 'See all it did') : '') : '');
+function rewrite(o, m) {
+  const box = h('textarea', { 'aria-label': 'Your message', 'data-k': `message-text-${m.id}`, maxLength: 20000, oninput: () => edits.set(m.id, box.value) });
+  box.value = edits.get(m.id);
+  const close = () => { edits.delete(m.id); draw(); view.querySelector(`[data-k="message-edit-${m.id}"]`)?.focus({ preventScroll: true }); };
+  const save = async () => { if (await changeMessage(o, m, 'edit', 'Saved', box.value)) close(); };
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } });
+  return [box, h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: save, 'data-k': `message-save-${m.id}` }, 'Save'), h('button', { class: 'btn bare', onclick: close }, 'Cancel'))];
 }
-function drawSay(o, agent) {
-  const live = o.live;
+// What the user can still do with a message, or '' for nothing
+function actsOf(o, m) {
+  const button = (action, sign, label, onclick) => h('button', { class: 'btn bare', 'data-k': `message-${action}-${m.id}`, onclick }, icon(sign), label);
+  if (!m.id || !['waits', 'dropped'].includes(m.state)) return '';
+  return h('div', { class: 'acts' }, m.state === 'waits' ? [button('edit', 'i-edit', 'Edit', () => { edits.set(m.id, m.text); draw(); view.querySelector(`[data-k="message-text-${m.id}"]`)?.focus(); }), button('remove', 'i-remove', 'Remove', () => changeMessage(o, m, 'remove', 'Removed. No agent gets it.'))]
+    : [button('again', 'i-again', 'Send again', () => changeMessage(o, m, 'again', 'Sent again')), button('remove', 'i-remove', 'Remove', () => changeMessage(o, m, 'remove', 'Removed'))]);
+}
+const standing = (m, [sign, words]) => h('p', { class: `small standing is-${m.state}` }, icon(sign), h('span', {}, `${words}.`));
+const replyFrom = (agent, text) => h('div', { class: `reply prose ${ownOf(agent)}` }, prose(text));
+function messageRow(o, m) {
+  const last = m.turns.at(-1);
+  if (edits.has(m.id)) return h('li', {}, rewrite(o, m));
+  return h('li', {}, h('p', { class: 'said' }, m.text), standing(m, standingOf(o, m)), m.reply || m.why && m.state === 'waits' ? replyFrom(last?.provider || m.to, m.reply || m.why) : '', actsOf(o, m),
+    last && ['taken', 'answered'].includes(m.state) ? h('div', { class: 'acts' }, onward(link(o.id, last.provider, 'story', last.log), `message-${m.id}`, m.state === 'taken' ? 'See what it does' : 'See all it did')) : '');
+}
+
+// --- The conversation with an agent: its last turns, with what the user said where the agent read it. It opens at its end,
+// and stays there while more comes, unless the user scrolls away.
+const EARLIER = 3; // turns before the latest one, in short
+const PARTS = 40; // of the latest one, until the user wants all
+const STEPS = 8;
+let talkAt = '';
+let atEnd = true;
+const scroller = () => (phone.matches ? document.scrollingElement : parts.body);
+const toEnd = () => { scroller().scrollTop = 1e9; };
+const lookWhere = () => { if (talkAt) { const s = scroller(); atEnd = s.scrollHeight - s.scrollTop - s.clientHeight < 80; parts.say.classList.toggle('away', !atEnd); } };
+addEventListener('scroll', lookWhere, { capture: true, passive: true });
+addEventListener('resize', () => { if (talkAt && atEnd) toEnd(); });
+// Opens or shuts something above what is on the screen, which stays where it is
+function above(key) {
+  const s = scroller(), left = s.scrollHeight - s.scrollTop;
+  if (opened.has(key)) opened.delete(key); else opened.add(key);
+  draw();
+  s.scrollTop = s.scrollHeight - left;
+}
+const earlier = (key, words) => h('button', { class: 'btn bare more-of', 'aria-expanded': String(opened.has(key)), 'data-k': key, onclick: () => above(key) }, icon(opened.has(key) ? 'i-down' : 'i-up'), opened.has(key) ? 'Show less' : words);
+function stepsIn(turn, c) {
+  const rows = c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`));
+  const key = `steps-${turn.log}:${c.n}`;
+  if (rows.length <= STEPS + 2) return rows.length ? h('div', { class: 'steps' }, rows) : '';
+  return h('div', { class: 'steps' }, earlier(key, `Show ${plural(rows.length - STEPS, 'earlier step')}`), opened.has(key) ? rows : rows.slice(-STEPS));
+}
+function drawTalk(o, agent, d, live, past) {
+  const name = nameOf(agent.name), turn = d.turn, items = [];
+  const place = `${o.id}/${agent.name}/${past ? turn.log : ''}`;
+  if (talkAt !== place) { talkAt = place; atEnd = true; }
+  lateEdits(o);
+  const onItsWay = (m) => ['waits', 'handed', 'dropped'].includes(m.state);
+  const said = (m, at, turnOf, key) => items.push([`you-${key}-${m.id}`, 'you', [m, at, whileTheyWait(o)], () => [h('p', { class: 'bubble' }, m.text), m.state === 'answered' && !m.reply || m.state === 'dropped' ? standing(m, standingOf(o, m)) : standing({ state: 'answered' }, ['i-done', `${name} read it at ${timeOf(at)}`])]]);
+  const answer = (key, text) => items.push([`reply-${key}`, 'reply prose', text, () => prose(text)]);
+  const inTurn = (t) => o.messages.filter((m) => !onItsWay(m) && m.turns.some((one) => one.log === t.log)).reverse(); // they come with the newest first
+  const day = (t, now) => items.push([`day-${t.log}`, 'day', [t, now], () => h('p', {}, `${clock(t.began)}, `, now ? inWords(t, live) : h('a', { href: link(o.id, agent.name, 'story', t.log), 'data-k': `day-${t.log}`, title: 'See all it did' }, inWords(t)))]);
+  const end = (t) => items.push([`end-${t.log}`, 'end small soft', t, () => [t.verdict ? h('span', { class: `stamp ${t.verdict}` }, t.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', h('span', {}, [t.ended ? `Took ${span(t.ended - t.began)}` : 'It ended without an answer', t.detail ? effortOf(t.detail) : ''].filter(Boolean).join(' · '))]]);
+  const shown = past || !turn ? [] : d.turns.slice(1, 1 + EARLIER).reverse();
+  // What another agent got in place of this one stands between the turns
+  const others = past || !turn ? [] : o.messages.filter((m) => m.to === agent.name && ['taken', 'answered'].includes(m.state) && m.turns.length && !m.turns.some((one) => one.provider === agent.name) && m.turns.at(-1).at >= (shown[0] || turn).began).reverse();
+  const elsewhere = (until) => { while (others.length && others[0].turns.at(-1).at < until) { const m = others.shift(); items.push([`else-${m.id}`, 'you', [m, whileTheyWait(o)], () => [h('p', { class: 'bubble' }, m.text), standing(m, standingOf(o, m)), h('div', { class: 'acts' }, onward(link(o.id, m.turns.at(-1).provider, 'story', m.turns.at(-1).log), `else-${m.id}`, m.state === 'taken' ? 'See what it does' : 'See all it did'))]]); if (m.reply) items.push([`reply-${m.id}`, `reply prose ${ownOf(m.turns.at(-1).provider)}`, m.reply, () => prose(m.reply)]); } };
+  for (const t of shown) {
+    elsewhere(t.began);
+    day(t);
+    for (const m of inTurn(t)) { said(m, m.turns.find((one) => one.log === t.log).at, t, t.log); if (m.reply) answer(`${t.log}-${m.id}`, m.reply); }
+    if (t.first) items.push([`first-${t.log}`, 'says prose', t.first, () => prose(t.first)]);
+    end(t);
+  }
+  if (turn) {
+    elsewhere(turn.began);
+    day(turn, true);
+    const mine = inTurn(turn), read = new Set(d.chapters.map((c) => c.id));
+    for (const m of mine) if (!read.has(m.id)) said(m, m.turns.find((one) => one.log === turn.log).at, turn, turn.log);
+    const from = items.length;
+    for (const c of d.chapters) {
+      const m = c.kind === 'you' && o.messages.find((one) => one.id === c.id);
+      if (m && !onItsWay(m)) said(m, c.at || m.turns.at(-1)?.at, turn, turn.log);
+      else if (c.kind === 'reply' && !(c.later && o.messages.some((one) => one.why === c.said))) answer(`${turn.log}-${c.n}`, c.said);
+      else if (c.kind === 'say' && c.said) items.push([`says-${turn.log}-${c.n}`, 'says prose', c.said, () => prose(c.said)]);
+      if (c.steps.length) items.push([`steps-${turn.log}-${c.n}`, 'work', [c.steps, opened.has(`steps-${turn.log}:${c.n}`)], () => stepsIn(turn, c)]);
+    }
+    const key = `all-${turn.log}`, over = items.length - from - PARTS;
+    if (over > 0) items.splice(from, opened.has(key) ? 0 : over, [key, 'work', [over, opened.has(key)], () => earlier(key, 'Show it from the beginning')]);
+    if (live && !d.chapters.at(-1)?.steps.at(-1)?.running) items.push(['thinks', 'thinks small soft', live, () => [h('i'), 'Thinking']]);
+    if (d.closing) items.push([`closing-${turn.log}`, 'says prose', d.closing, () => prose(d.closing)]);
+    for (const m of mine) if (m.reply && m.turns.at(-1).log === turn.log && !d.chapters.some((c) => c.kind === 'reply' && c.said === m.reply)) answer(`${turn.log}-${m.id}`, m.reply);
+    if (!live) end(turn);
+    elsewhere(Infinity);
+  } else items.push(['none', 'soft', 0, () => h('p', {}, `${name} hasn’t worked in this project yet.`)]);
+  if (!past) for (const m of o.messages.filter((one) => onItsWay(one) && (one.to === agent.name || !one.to || one.turns.at(-1)?.provider === agent.name)).reverse()) {
+    items.push([`waits-${m.id || m.text}`, `you${edits.has(m.id) ? ' rewrites' : ''}`, [m, whileTheyWait(o), edits.has(m.id)], () => (edits.has(m.id) ? rewrite(o, m) : [h('p', { class: 'bubble' }, m.text), standing(m, standingOf(o, m)), actsOf(o, m)])]);
+    if (m.why && m.state === 'waits') answer(`why-${m.id}`, m.why);
+  }
+  paintList(parts.body, items);
+  if (atEnd) toEnd();
+  lookWhere();
+}
+function drawSay(o, agent, past) {
+  const live = o.live, name = nameOf(agent.name);
   const deaf = o.running && !live.talks;
   const working = agent.state === 'working';
-  lateEdits(o);
-  const mine = o.messages.filter((m) => m.to === agent.name || !m.to || m.turns.some((turn) => turn.provider === agent.name));
-  paint(parts.say, [o.id, agent.name, o.running, deaf, working, agent.state, mine, whileTheyWait(o), opened.has(`told-${agent.name}`), [...edits.keys()]], () => {
+  const listens = working && Boolean(live.listens);
+  paint(parts.say, [o.id, agent.name, o.running, deaf, working, agent.state, listens, past], () => {
+    if (past) return h('div', { class: 'row' }, h('span', { class: 'small soft' }, 'This is an earlier turn.'), h('a', { class: 'btn', href: link(o.id, agent.name), 'data-k': 'now' }, icon('i-down'), working ? 'Back to what it does now' : 'Back to the latest'));
     const key = `${o.id}/${agent.name}`;
-    const box = h('textarea', { placeholder: `Message ${nameOf(agent.name)}`, 'aria-label': `Message to ${nameOf(agent.name)}`, 'data-k': 'message', maxLength: 20000, disabled: deaf, oninput: () => drafts.set(key, box.value) });
+    const ready = () => { for (const button of parts.say.querySelectorAll('.row .btn')) button.disabled = deaf || !box.value.trim() || agent.state === 'away' || (!o.running && agent.state === 'resting'); };
+    const box = h('textarea', { rows: 1, placeholder: `Message ${name}`, 'aria-label': `Message to ${name}`, 'aria-describedby': 'say-help', 'data-k': 'message', maxLength: 20000, disabled: deaf, oninput: () => { drafts.set(key, box.value); ready(); } });
     box.value = drafts.get(key) || '';
-    const role = h('select', { 'aria-label': 'Role', 'data-k': 'role', disabled: deaf }, h('option', { value: '' }, 'Automatic role'), Object.entries(ROLES).map(([id, label]) => h('option', { value: id }, `As ${label.toLowerCase()}`)));
-    const told = { steered: `${nameOf(agent.name)} stopped to read your message`, queued: `Sent. ${nameOf(agent.name)} gets it in the next step`, started: `${nameOf(agent.name)} is on it` };
+    const role = working ? '' : h('select', { 'aria-label': 'Role', 'data-k': 'role', disabled: deaf }, h('option', { value: '' }, 'Automatic role'), Object.entries(ROLES).map(([id, label]) => h('option', { value: id }, `As ${label.toLowerCase()}`)));
     const send = async (mode) => {
-      const sent = await act(() => call('/api/send', { project: o.id, agent: agent.name, role: role.value, text: box.value, mode }), (r) => told[r.result]);
-      if (sent) { drafts.delete(key); box.value = ''; }
+      if (!box.value.trim()) return;
+      const sent = await act(() => call('/api/send', { project: o.id, agent: agent.name, role: role ? role.value : '', text: box.value, mode }));
+      if (!sent) return;
+      drafts.delete(key);
+      box.value = '';
+      ready();
+      atEnd = true;
+      toEnd();
+      if (sent.result === 'steered') toast(`${name} stops what it does, to read your message`); // the others show in the conversation what becomes of them
     };
-    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send('next'); } });
-    const help = deaf ? 'Restart Overseer here to message its agents.' : working ? `Interrupting keeps the changes ${nameOf(agent.name)} already made.` : o.running ? `${nameOf(agent.name)} takes the next step, if it has quota.` : 'A one-off task. Changes stay uncommitted.';
-    return [box, h('div', { class: 'row' }, role, h('span', { class: 'small soft' }, help),
-      working ? h('button', { class: 'btn', disabled: deaf, onclick: () => send('now'), 'data-k': 'now' }, icon('i-stop'), 'Interrupt now') : '',
-      h('button', { class: 'btn main', disabled: deaf || agent.state === 'away' || (!o.running && agent.state === 'resting'), title: 'Cmd or Ctrl + Enter', onclick: () => send('next'), 'data-k': 'send' }, icon('i-send'), o.running ? 'Queue for next step' : 'Send')),
-    mine.length ? [h('h3', {}, 'Your messages'), upTo(`told-${agent.name}`, mine, 3, (some) => h('ul', { class: 'messages' }, some.map((m) => messageRow(o, m))))] : ''];
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && (e.metaKey || e.ctrlKey || !e.shiftKey && !touch.matches)) { e.preventDefault(); send('next'); } });
+    const help = deaf ? 'Restart Overseer here to message its agents.' : listens ? `${name} reads it now, without stopping the work.` : working ? `${name} reads messages only when its step ends.` : o.running ? `${name} takes the next step, if it has quota.` : 'A one-off task. Changes stay uncommitted.';
+    setTimeout(ready);
+    return [h('button', { class: 'btn to-end', onclick: () => { atEnd = true; toEnd(); }, 'data-k': 'to-end' }, icon('i-down'), working ? 'Now' : 'Latest'), box, h('div', { class: 'row' }, h('span', { class: 'small soft', id: 'say-help' }, help), role,
+      working ? h('button', { class: 'btn', title: `${name} stops what it does and begins again with your message. The changes that it made stay.`, onclick: () => send('now'), 'data-k': 'now' }, icon('i-stop'), 'Interrupt now') : '',
+      h('button', { class: 'btn main', title: touch.matches ? '' : 'Enter. For a new line, Shift + Enter.', onclick: () => send('next'), 'data-k': 'send' }, icon('i-send'), o.running && !listens ? 'Queue for next step' : 'Send'))];
   });
 }
 function drawTab(o, agent, d) {
@@ -1727,22 +1841,18 @@ function drawTab(o, agent, d) {
     return;
   }
   if (!turn) { paint(body, at, () => ''); return; }
-  if (route.tab === 'story') {
-    const latest = [...d.chapters].reverse();
-    paint(body, [at, d.chapters, d.story.files, d.story.counts, opened.has('chapters')], () => h('div', { class: 'split', vars: { 'margin-top': '0' } },
-      h('section', { class: 'card' }, latest.length ? some(latest, 'chapters', 10).map((c) => h('div', { class: 'chapter' }, h('div', { class: 'prose' }, prose(c.said || 'Getting started')), h('div', { class: 'steps' }, c.steps.map((e) => stepRow(e, `${turn.log}:${e.n}`))))) : h('p', { class: 'empty' }, 'Nothing yet.'), more(latest, 'chapters', 10)),
-      h('div', { class: 'stack' }, !Object.values(d.story.counts).some(Boolean) ? '' : h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => d.story.counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${d.story.counts[k]}×`)), d.story.counts.failed ? h('span', { class: 'bad' }, `${d.story.counts.failed} failed`) : '')),
-        d.story.files.length ? h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'Files it edited')), h('ul', { class: 'files small' }, d.story.files.map((f) => h('li', { class: 'mono' }, f.replace(`${o.path}/`, ''))))) : '')));
-  } else if (route.tab === 'commands') {
+  if (route.tab === 'commands') {
     const steps = d.chapters.flatMap((c) => c.steps).reverse();
-    paint(body, [at, steps, opened.has('commands')], () => h('section', { class: 'card steps' }, steps.length ? some(steps, 'commands', 40).map((e) => stepRow(e, `${turn.log}:${e.n}`)) : h('p', { class: 'empty' }, 'No commands yet.'), more(steps, 'commands', 40)));
+    const { counts, files, sentences } = d.story;
+    paint(body, [at, steps, counts, files, sentences, opened.has('commands')], () => h('div', { class: 'split' },
+      h('section', { class: 'card steps-of' }, sentences.length ? h('div', { class: 'story' }, sentences.map((s) => h('p', {}, s))) : '', h('div', { class: 'steps' }, steps.length ? some(steps, 'commands', 40).map((e) => stepRow(e, `${turn.log}:${e.n}`)) : h('p', { class: 'empty' }, 'No commands yet.')), more(steps, 'commands', 40)),
+      steps.length ? h('div', { class: 'stack' }, h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${counts[k]}×`)), counts.failed ? h('span', { class: 'bad' }, `${counts.failed} failed`) : '')),
+        files.length ? h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'Files it edited')), h('ul', { class: 'files small' }, files.map((f) => h('li', { class: 'mono' }, f.replace(`${o.path}/`, ''))))) : '') : ''));
   } else if (route.tab === 'assets') {
     paint(body, [at, d.assets], () => {
       const groups = [['Made or changed in this turn', d.assets.filter((a) => a.made)], ['Looked at', d.assets.filter((a) => !a.made)]].filter(([, list]) => list.length);
       return groups.length ? h('div', { class: 'stack' }, groups.map(([title, list]) => h('section', { class: 'card' }, h('header', {}, h('h2', {}, title), h('span', { class: 'soft small' }, String(list.length))), h('div', { class: 'assets' }, list.map((a) => asset(o, a)))))) : h('section', { class: 'card' }, h('p', { class: 'empty' }, 'No images or sounds in this turn.'));
     });
-  } else {
-    paint(body, [at, d.answer, turn.running], () => h('section', { class: 'card' }, turn.verdict ? h('p', { vars: { 'margin-bottom': '16px' } }, h('span', { class: `stamp ${turn.verdict}` }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back')) : '', d.answer ? h('div', { class: 'answer' }, d.answer) : h('p', { class: 'empty' }, turn.running ? 'The answer comes when the turn ends.' : 'This turn ended without an answer.')));
   }
 }
 
@@ -1760,7 +1870,8 @@ function roles(o, agent, about) {
   }, by > 0 ? 'Effort raised in every role' : 'Effort lowered in every role');
   const when = o.running && !o.live.talks ? 'Saved. It applies once you restart Overseer here.' : 'Changes apply from the next turn. Higher effort thinks longer and uses more quota. The underlined level is the default.';
   const takes = usualCost(agent.quota.costs || {});
-  if (!about.models.length) return h('section', { class: 'card' }, h('p', { class: 'empty' }, `The models of ${nameOf(agent.name)} couldn’t be read, so there is nothing to adjust.`));
+  const leave = h('section', { class: 'card leave' }, h('div', {}, h('h2', {}, 'When its plan ends'), h('p', { class: 'soft small' }, `Retire ${nameOf(agent.name)}, and it gets no more work or messages in any project that uses ${accountOf(agent)}. You can bring it back at any time.`)), bury(o, agent));
+  if (!about.models.length) return [h('section', { class: 'card' }, h('p', { class: 'empty' }, `The models of ${nameOf(agent.name)} couldn’t be read, so there is nothing to adjust.`)), leave];
   return [h('div', { class: 'row', vars: { 'margin-bottom': '16px', 'flex-wrap': 'wrap' } }, h('div', {}, h('p', { class: 'soft' }, when), takes ? h('p', { class: 'soft', title: 'The average of its last turns here and in your other projects. Overseer gives the work by it.' }, takes) : ''), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => shift(-1), 'data-k': 'less' }, 'Lower all'), h('button', { class: 'btn', onclick: () => shift(1), 'data-k': 'more' }, 'Raise all'),
     h('button', { class: 'btn bare', disabled: !about.roles.some((r) => r.tuned), 'data-k': 'back', onclick: () => again(() => tune('*', { model: '', effort: '' }), 'Back to the defaults') }, 'Reset to defaults'))),
   h('div', { class: 'roles' }, about.roles.map((r) => {
@@ -1771,7 +1882,7 @@ function roles(o, agent, about) {
         h('div', {}, h('div', { class: 'row small' }, h('span', { class: 'soft' }, 'Effort'), h('b', {}, EFFORTS[r.effort] || r.effort, r.tuned && r.effort !== r.default.effort ? h('span', { class: 'soft' }, ` (was ${(EFFORTS[r.default.effort] || r.default.effort).toLowerCase()})`) : '')),
           h('div', { class: 'power', role: 'group', 'aria-label': `Effort as ${ROLES[r.role]}` }, levels.map((level, i) => h('button', { class: `${i <= levels.indexOf(r.effort) ? 'lit' : ''}${level === r.default.effort ? ' base' : ''}`, disabled: !able.includes(level), title: able.includes(level) ? EFFORTS[level] : `${EFFORTS[level]}: not with this model`, 'aria-label': EFFORTS[level], 'aria-pressed': String(level === r.effort), 'data-k': `${r.role}-${level}`, onclick: () => again(() => tune(r.role, { effort: level })) })))),
         h('label', { class: 'row small' }, h('span', { class: 'soft' }, 'Model'), h('select', { 'data-k': `${r.role}-model`, onchange: (e) => again(() => tune(r.role, { model: e.target.value })) }, known ? '' : h('option', { value: r.model, selected: true }, r.model), about.models.map((m) => h('option', { value: m.id, selected: m.id === r.model }, m.label))))));
-  }))];
+  })), leave];
 }
 
 // What its turns take on average, as far as they were measured

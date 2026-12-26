@@ -26,7 +26,8 @@ _LOG_RE = re.compile(r"^turn-(\d+)-([\w.-]+)-out\.md\.log$")
 _LABELS = {profile.label: role for role, profile in SPECIALISTS.items()}
 _STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
 _REPORT_RE = re.compile(r"^\W*status\b\W*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)\b", re.IGNORECASE | re.MULTILINE)
-_FOR_OVERSEER_RE = re.compile(r"^\W*(?:OVERSEER_(?:NEXT|STATUS|REVIEW|IDEA|DONE_WHEN|REPLY)|suggested commit)\b\W*:.*$", re.IGNORECASE | re.MULTILINE)
+_FOR_OVERSEER_RE = re.compile(r"^\W*(?:OVERSEER_(?:NEXT|STATUS|REVIEW|IDEA|DONE_WHEN|REPLY|LATER)|suggested commit)\b\W*:.*$", re.IGNORECASE | re.MULTILINE)
+_JSON_RE = re.compile(r"^```json[ \t]*\n\s*[\[{].*?^```[ \t]*$", re.MULTILINE | re.DOTALL)
 _LINK_RE = re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)")
 _BLOCK_RE = re.compile(r"\s*(?:[-*+] |\d+[.)] |[#|>]|\*\*|```)")
 
@@ -57,7 +58,7 @@ def _turn(runs: pathlib.Path, began: float, log: str, number: int, provider: str
     verdict = parse_review_verdict(answer) if about["role"] in REVIEWS else ""
     return {
         "turn": number, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": opening_of(answer),
-        **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step")},
+        **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step", "story")},
     }
 
 
@@ -70,6 +71,13 @@ def _guess_role(out: pathlib.Path) -> Dict[str, Any]:
         return {"role": _LABELS[named.group(1)], "detail": named.group(2), "authors": []}
     prompt = read_text(out.with_name(f"{stem.removesuffix('-out')}-prompt.md"))[:4000]
     return {"role": "review" if "Overseer Cross-Review" in prompt else "implement", "detail": "", "authors": []}
+
+
+def closing_of(answer: str, role: str) -> str:
+    """An answer for the user to read: without the lines that are for Overseer, and without the block that a planner
+    writes for it. The page of the plan shows that."""
+    answer = _JSON_RE.sub("", answer) if role == "plan" else answer
+    return re.sub(r"\n{3,}", "\n\n", _FOR_OVERSEER_RE.sub("", answer)).strip()
 
 
 def opening_of(answer: str) -> str:

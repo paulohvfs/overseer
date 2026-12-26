@@ -71,7 +71,7 @@ class Sandbox:
                 f'#!/bin/sh\nexec "{sys.executable}" "{self.bin / "_fakecli.py"}" "{self.bin}" "{name}" "$@"\n', encoding="utf-8"
             )
             wrapper.chmod(0o755)
-        self.env = {"PATH": str(self.bin), "HOME": str(self.home)}
+        self.env = {"PATH": str(self.bin), "HOME": str(self.home), "OVERSEER_LIVE_MESSAGES": "off"}
 
     def overseer(self, *, default_agy_runner: bool = False) -> Overseer:
         return Overseer(

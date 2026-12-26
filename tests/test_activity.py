@@ -149,6 +149,14 @@ class TestInWords(LogCase):
         parts = "It is in.\n\n- Nine drawings"
         self.assertEqual(chapters_of([{"kind": "say", "n": 1, "label": "It is in. - Nine drawings", "text": parts}])[0]["said"], parts)
 
+    def test_chapters_have_what_the_user_said_where_the_agent_read_it(self) -> None:
+        log = TurnLog(pathlib.Path("none.log"), "claude")
+        for line in ("◦ I begin.", "▸ $ make bells", '· {"heard": "m1", "at": "2026-12-26T18:16:58Z"}', '· {"reply": "Two rings.", "kind": "reply", "number": 1}', "▸ $ make test", "◦ It rings."):
+            log._take_marked(line)
+        chapters = chapters_of(log.entries)
+        self.assertEqual([(c["kind"], c["said"], c.get("id"), len(c["steps"])) for c in chapters], [("say", "I begin.", None, 1), ("you", "", "m1", 0), ("reply", "Two rings.", None, 1), ("say", "It rings.", None, 0)])
+        self.assertEqual([c["said"] for c in chapters_of(log.entries, "It rings.\nOVERSEER_NEXT: DONE")], ["I begin.", "", "Two rings."])
+
     def test_headline(self) -> None:
         self.assertEqual(headline("Codex", "review", authors=["claude", "codex"]), "Codex is reviewing Claude's work.")
         self.assertEqual(headline("Claude", "implement", step=3, done=True), "Claude was building the next piece (step 3).")

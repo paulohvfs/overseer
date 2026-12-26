@@ -78,6 +78,7 @@ from .ui import (
 from .stories import StoryBook, pass_on, unsettled, view as view_stories
 from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
+from .talk import Talk
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
 from .words import why as why_words
 
@@ -361,7 +362,7 @@ class Overseer:
 
         self._live_lock = threading.Lock()
         self.messages = Messages(self.repo_root)
-        self._given: List[str] = []  # the messages of the user that the agent of now has
+        self._talk = Talk(self.messages)
         self._immediate_steer: Deque[str] = collections.deque()
         self._cancel_event = threading.Event()
         # True while an agent runs: only then is there something for /steer to redirect.
@@ -2004,22 +2005,20 @@ class Overseer:
 
     def _put_down(self, outcome: Optional[TurnOutcome], *, in_loop: bool) -> None:
         """What became of the messages that the agent had, once its turn is over."""
-        ids, self._given = self._given, []
-        if not ids:
-            return
+        talk, self._talk = self._talk, Talk(self.messages)
+        talk.ends()
         if outcome is None or self._stop_is_requested():
-            self.messages.drop(ids, "it was stopped before an answer")
+            self.messages.drop(talk.unanswered, "it was stopped before an answer")
         elif outcome.nobody or (in_loop and not outcome.ok):
-            self.messages.wait_again(ids)
+            self.messages.wait_again(talk.ids)  # also one with an answer: what it asks for is not there
         elif not outcome.ok:
-            self.messages.drop(ids, plain_line(outcome.pause_reason) or "the turn failed")
-        else:
+            self.messages.drop(talk.unanswered, plain_line(outcome.pause_reason) or "the turn failed")
+        elif talk.unanswered:
             replies = replies_in(outcome.response_text)
             if not replies and not in_loop:  # a chat: all of it is the answer
                 replies = {0: STORY_LINE_RE.sub("", outcome.response_text).strip()}
-            self.messages.answered(ids, replies)
+            said = plain_line(" ".join(talk.answer(replies)))
             if in_loop:
-                said = plain_line(" ".join(replies[n] for n in sorted(replies)))
                 self._emit(format_notice(f"{name_of(outcome.provider)} answered you: {said}" if said else f"{name_of(outcome.provider)} is done with your message", kind="ok", about="reply", color=supports_color(self.out)))
 
     def _choice_of_user(self, prompt: str) -> Dict[str, str]:
@@ -2065,7 +2064,7 @@ class Overseer:
             return [(self.config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, self.config, base_env=self.base_env, home_dir=self.home_dir)}, after_reset)]
 
         self.live.start()
-        self.messages.run_begins(self._given)
+        self.messages.run_begins(self._talk.ids)
         self.live.tell(messages=True)
         reader = threading.Thread(target=serve, name="overseer-panel-requests", daemon=True)
         reader.start()
@@ -2088,10 +2087,13 @@ class Overseer:
         elif kind == "always":
             self.handle_live_line(f"/always {text}")
         elif request["about"]:  # it is among the messages already
-            said = next((m for m in self.messages.waiting() if m.id == request["about"]), None)
+            # An agent that listens may have it by now, and not have read it yet
+            said = next((m for m in self.messages.waiting(handed=True) if m.id == request["about"]), None)
             if said is not None:
                 self._wake.set()
-                if kind != "steer" or not self._steer(said, color=color):
+                if kind == "steer" and self._steer(said, color=color):
+                    pass
+                elif not self._talk.takes(said):  # the agent that works now reads it, and Overseer tells when
                     self._emit(format_notice(f"Queued{f' for {name_of(said.to)}' if said.to else ''}, from the panel: {plain_line(said)}", kind="ok", color=color))
                 self._redraw_spinner()
         elif kind == "steer" and text:
@@ -2308,6 +2310,9 @@ class Overseer:
         name, argument = ("/steer", text[1:].strip()) if text.startswith("!") else parse_command(text)
         if not name:
             pos = self.enqueue_prompt(text)
+            if self._talk.takes(QueuedPrompt.of(text)):
+                self._redraw_spinner()
+                return
             self._emit(format_notice(f"Queued for the next step{f', number {pos}' if pos > 1 else ''}" if self._always is not None else f"Queued: it runs after this turn{f', number {pos}' if pos > 1 else ''}", kind="ok", color=color))
             self._redraw_spinner()
             return
@@ -2371,7 +2376,7 @@ class Overseer:
             self._emit(format_notice("No agent works right now, so it goes into the next step", kind="warn", color=color))
             self._redraw_spinner()
         elif name == "/help":
-            self._emit(_help("A line without `/` waits for the next step. `!` before it turns the agent around now.", _usages("run", "both"), cols=self._cols()))
+            self._emit(_help("A line without `/` is a message. Claude and Codex read it while they build, and anybody else in the next step. `!` before it turns the agent around now.", _usages("run", "both"), cols=self._cols()))
         elif name == "/status":
             with self._live_lock:
                 paused = self._pause_requested
@@ -2495,7 +2500,11 @@ class Overseer:
     ) -> TurnOutcome:
         """Runs one turn, for the messages of the user in `given` if there are any. The rest is as in `_ask`."""
         in_loop = autonomous_step is not None or bool(gate_turn)
-        self._given = [one for one in map(self._id_of, given or [user_message]) if one]
+        self._talk = Talk(
+            self.messages, map(self._id_of, given or [user_message]),
+            tell=lambda text, about: self._emit(format_notice(plain_line(text), kind="ok", about=about, color=supports_color(self.out))),
+            remember=lambda text: self.session.append_turn(role="user", content=text, head_sha=self.head_sha()),
+        )
         outcome: Optional[TurnOutcome] = None
         try:
             outcome = self._ask(
@@ -2556,7 +2565,7 @@ class Overseer:
             recent_before = self.session.recent_turns()
 
             if record_user_turn:
-                said = [m["text"] for m in self.messages.all() if m["id"] in self._given]  # without how to answer, which is for this turn alone
+                said = [m["text"] for m in self.messages.all() if m["id"] in self._talk.ids]  # without how to answer, which is for this turn alone
                 turn_num = self.session.append_turn(role="user", content="\n\n".join(said) or user_message, head_sha=self.head_sha())
             else:
                 turn_num = int(sess_data.get("turn_count", 0)) + 1
@@ -2584,6 +2593,14 @@ class Overseer:
                     pause_reason=reason,
                     recovery_patch=last_patch,
                     read_only_writes=read_only_writes,
+                )
+
+            def with_steers() -> str:
+                """The task with all that the user said since: a review turn has no conversation memory to find it in."""
+                return (
+                    "Live mid-turn steer from the user (highest priority — pivot immediately, keeping any useful work already on disk):\n"
+                    + "\n".join(applied_steers)
+                    + f"\n\n{HOW_TO_REPLY if self._talk.unanswered else ''}Previous task context: {user_message}"
                 )
 
             while failovers < max_attempts:
@@ -2706,14 +2723,17 @@ class Overseer:
                         turn=turn_num,
                         log=log_path.name,
                         why=reason,
+                        listens=adapters[prov].listens,
                         **({"step": autonomous_step} if autonomous_step is not None else {}),
                         **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
                     )
-                    self.messages.given(self._given, {"provider": prov, "role": profile.role, "log": log_path.name, "story": self._story.number if self._story else 0})
+                    adapters[prov].hooks = self._talk.begins(
+                        {"provider": prov, "role": profile.role, "log": log_path.name, "story": self._story.number if self._story else 0}, listens=adapters[prov].listens, writes=profile.write_access
+                    )
                     with contextlib.suppress(OSError):  # only for the panel
                         atomic_write_json(
                             out_path.with_suffix(".turn.json"),
-                            {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "at": time.time()},
+                            {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "story": self._story.title if self._story else "", "at": time.time()},
                         )
                     with self._spinner(prov, "Thinking", stage="Review" if gate_turn == "review" else "" if gate_turn == "plan" else "Write") as sp:
                         adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
@@ -2739,6 +2759,7 @@ class Overseer:
                 finally:
                     with signals_held():
                         steers = self._end_turn()
+                        self._talk.ends()
                         self._working = {}
                         self.live.tell(phase="between", provider=prov)
                         self._restore_own_files(decisions, color=color)
@@ -2755,13 +2776,15 @@ class Overseer:
                     self._unmeasured[prov] = costs.Turn(job_of(profile.role), before, began, self._now())
                     self.quotas(pf)
 
+                heard, self._talk.added = self._talk.added, []
+                applied_steers += [f"- {one}" for one in heard]
                 if result.status == "STEERED":
                     if self._stop_is_requested():
                         return interrupted(prov, "stopped, as you asked")
                     if steers and steer_restarts < MAX_STEER_RESTARTS:
                         steer_restarts += 1
                         steer_text = "\n".join(f"- {s}" for s in steers)
-                        self._given += [one for one in map(self._id_of, steers) if one]
+                        self._talk.add(map(self._id_of, steers))
                         applied_steers.append(steer_text)
                         if not (role or pinned_role) and autonomous_step is None:
                             # What the agent may do was a guess from the first prompt: the newest word counts.
@@ -2771,13 +2794,7 @@ class Overseer:
                         last_patch = self._save_recovery_patch(turn_num, "live user steer")
                         self.session.append_turn(role="user", content=steer_text, head_sha=self.head_sha())
                         recent_before = self.session.recent_turns()
-                        # All of them: a review turn has no conversation memory to find the earlier ones in.
-                        all_steers = "\n".join(applied_steers)
-                        active_message = (
-                            "Live mid-turn steer from the user (highest priority — pivot immediately, keeping any useful work already on disk):\n"
-                            f"{all_steers}\n\n{HOW_TO_REPLY if self._given else ''}"
-                            f"Previous task context: {user_message}"
-                        )
+                        active_message = with_steers()
                         self._emit(format_notice("The turn begins again with what you said", kind="ok", color=color))
                         continue
                 if steers:
@@ -2805,6 +2822,7 @@ class Overseer:
                     switched_from = prov
                     switch_reason = result.reason
                     left = result.status
+                    active_message = with_steers() if applied_steers else active_message
                     continue
 
                 response_text = out_path.read_text(encoding="utf-8", errors="ignore").strip() if out_path.is_file() else ""
@@ -2848,6 +2866,7 @@ class Overseer:
                         control_signal=signal or "PAUSE_FOR_USER",
                         recovery_patch=last_patch,
                         read_only_writes=read_only_writes,
+                        steers=applied_steers,
                     )
                 return TurnOutcome(
                     ok=True,
@@ -3494,6 +3513,7 @@ class Overseer:
                             rounds = max(1, self.config.max_consecutive_failures)
                             rejections = 0  # the other rounds ended in a failed verify
                             findings = ""  # of the last rejection
+                            said_meanwhile = list(outcome.steers)
                             for review_round in range(1, rounds + 1):
                                 judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
                                 if self._stop_is_requested():
@@ -3521,6 +3541,7 @@ class Overseer:
                                     # `outcome` stays the step's own turn: its control signal says whether the
                                     # loop goes on, and a fix turn is not asked for one.
                                     impl_provider = fix_out.provider or impl_provider
+                                    said_meanwhile += fix_out.steers
                                     self._emit("")
                                     new_sha = self._commit_tree(fix_out.response_text, step, color=color)
                                     if new_sha is None:
@@ -3552,6 +3573,7 @@ class Overseer:
                                         task_done=outcome.control_signal != "CONTINUE",
                                         plan_file=reviewed_plan,
                                         previous_findings=findings,
+                                        said=said_meanwhile,
                                     ),
                                     role=rev_role,
                                     forced_provider=rev_dec.provider,
@@ -3603,6 +3625,7 @@ class Overseer:
                                     self._emit(format_notice(f"The fix was not finished ({fix_out.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
                                     break
                                 impl_provider = fix_out.provider or impl_provider
+                                said_meanwhile += fix_out.steers
                                 self._emit("")
                                 new_sha = self._commit_tree(fix_out.response_text, step, color=color)
                                 if new_sha is None:

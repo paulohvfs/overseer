@@ -323,7 +323,7 @@ def _quoted(text: str) -> str:
 
 
 def build_review_request(
-    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", extra_rule: str = ""
+    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", extra_rule: str = "", said: Sequence[str] = ()
 ) -> str:
     """What a cross-review turn is asked: the target, the task to judge it against, and the verdict line.
 
@@ -345,6 +345,8 @@ def build_review_request(
         "",
         scope,
     ]
+    if said:
+        parts.extend(["", "### What the user said while it was done", "It is part of the specification, and where it differs from the task it counts:", "", _quoted("\n".join(said))])
     if plan_file:
         parts.extend(["", f"Plan file of the step: `{plan_file}`"])
     if previous_findings.strip():

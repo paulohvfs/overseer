@@ -88,7 +88,7 @@ A text pasted at the prompt or while an agent works is one prompt, whatever numb
 
 ## While an agent works
 
-While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt to queue it for the next step.
+While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt. Claude and Codex read it while they work, as soon as the command that they are in ends, and answer it. With Antigravity, or when it is for another agent, it waits for the next step.
 
 Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`, `/decisions`, `/answer`, `/stories`, `/help`) work while an agent runs.
 

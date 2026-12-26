@@ -14,7 +14,7 @@ from unittest import mock
 from overseer import stories
 from overseer.activity import TurnLog
 from overseer.decisions import _question_digest
-from overseer.history import opening_of
+from overseer.history import closing_of, opening_of
 from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, epic_page, goal_of, ideas_in, is_heard, plan_request, read_epics, settled_by, slug, stories_of, to_divide, to_write_out, view, write_request
 
 
@@ -140,6 +140,12 @@ class TestThePlanOfAnAgent(unittest.TestCase):
             log = TurnLog(pathlib.Path(folder) / "x.log", "codex")
             log._say("The lamp is lit.\nOVERSEER_IDEA: Paint it\nNow the bell.")
             self.assertEqual([e["label"] for e in log.entries], ["The lamp is lit. Now the bell."])
+
+    def test_the_closing_is_all_but_what_is_for_overseer(self) -> None:
+        plan = 'Two stories.\n\n```json\n{"stories": []}\n```\n\nOVERSEER_NEXT: DONE'
+        self.assertEqual(closing_of(plan, "plan"), "Two stories.")
+        self.assertIn('{"stories": []}', closing_of(plan, "implement"))
+        self.assertEqual(closing_of("The lamp is lit.\nOVERSEER_REPLY: Yes.\n\n- `lamp.js`\nOVERSEER_NEXT: DONE", "implement"), "The lamp is lit.\n\n- `lamp.js`")
 
     def test_the_name_of_a_branch(self) -> None:
         self.assertEqual({slug("Ação: the Pier’s lamp!"), slug("ação the pier's lamp")}, {"acao-the-piers-lamp"})

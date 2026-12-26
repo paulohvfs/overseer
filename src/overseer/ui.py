@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
+from .events import LIVE_LINE
 from .providers import SAID_MARK, STORY_LINE_RE, TOOL_MARK, next_fence, parse_control_signal, parse_review_verdict
 from .words import name_of, span
 
@@ -1179,7 +1180,9 @@ def parse_live_activity(provider: str, chunk: str, state: Dict[str, object]) -> 
         line = raw_line.strip()
         if not line:
             continue
-        if provider == "codex":
+        if line == LIVE_LINE:
+            state["live"] = True
+        if provider == "codex" and not state.get("live"):
             if line == "codex":
                 expect = "codex_thought"
                 continue

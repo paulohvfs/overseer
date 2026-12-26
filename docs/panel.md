@@ -77,9 +77,15 @@ The agents are told how to write one, so you do not have to ask for it.
 
 ## Steer
 
-**Messages.** Interrupt the agent that works, or leave a message for the next step and say which agent and role should take it. When nothing runs, the message starts one turn, which commits nothing.
+**The conversation.** The page of an agent opens on what it says and does, as it happens, after its last turns in short. Write in the field below it. Claude and Codex read a message while they work, as soon as the command that they are in ends. They answer it there and go on, without losing what they did. Antigravity cannot, so its messages wait for the next step.
 
-Under "Your messages", on the page of the agent and on the overview, each message says where it is: it waits for the next step, an agent is working on it, or it has an answer. Until an agent has it you can edit it or take it back. The agent answers it in a few sentences, and "See all it did" opens the turn. When the agent that you chose cannot work, another one gets it, and the message says which. Messages that wait stay for the next run when this one ends. When you stop a run, they are kept as not answered, and "Send again" puts one back.
+"Interrupt now" is for when you do not want to wait for that: the agent stops, keeps the changes that it made, and begins again with your message. When an agent does not work, choose the role that it should take, and the message goes to the next step. When nothing runs, it starts one turn, which commits nothing.
+
+A reviewer reads your message too, but it changes no files. When you ask it for a change, it says so, and the next step gets the message.
+
+With `OVERSEER_LIVE_MESSAGES=off` where Overseer runs, every message waits for the next step.
+
+Each message says where it is, in the conversation and under "Your messages" on the overview: it waits for the next step, an agent has it, or it has an answer. Until an agent has it you can edit it or take it back. The agent answers in a few sentences, and "See all it did" opens the turn. When the agent that you chose cannot work, another one gets it, and the message says which. Messages that wait stay for the next run when this one ends. When you stop a run, they are kept as not answered, and "Send again" puts one back.
 
 **Team.** Which agents build and which review, in this repository. Leave one out, let one only review, or work with a single agent. The same card turns cross-review on and off, also while the loop runs. "No builds until" a time under an agent means that a build would not fit in what it has left: it only reviews until then, unless nobody else can build. Your switches stay as you left them. See [which agent gets the turn](how-it-works.md#which-agent-gets-the-turn).
 
