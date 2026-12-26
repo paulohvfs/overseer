@@ -479,7 +479,7 @@ class TestStories(PanelCase):
         self.addCleanup(usage.stop)
 
     def plan(self, *titles: str, approved: bool = False) -> None:
-        self.book.planned(Plan("Night", "Lamps and stars.", [{"title": "Fair", "about": "", "done": False}], [{"title": t, "done_when": "it is there", "after": [], "asks": ""} for t in titles], False, False, ""), by="codex", source="PLAN.md", approved=approved)
+        self.book.planned(Plan({"title": "Night", "about": "Lamps and stars."}, [{"title": "Fair", "about": "", "done": False}], [{"title": t, "done_when": "it is there", "after": [], "asks": ""} for t in titles], False, False, ""), by="codex", source="PLAN.md", approved=approved)
 
     def told(self) -> Dict[str, Any]:
         return self.get("overview")["stories"]
@@ -515,7 +515,10 @@ class TestStories(PanelCase):
         self.assertEqual(epics(), [(2, "Night", "now"), (1, "Fair", "later")])
         self.assertEqual(self.do("add epic", title="Boats", about="They come home.", after=1), (200, {"id": 3}))
         self.assertEqual(self.do("epic up", 3), (200, {"id": 3}))
-        self.assertEqual(self.do("edit epic", 3, title="All the boats", about="Home."), (200, {}))
+        self.assertEqual(self.do("edit epic", 3, title="All the boats", about="Home.", goal="Nobody is lost.", done_when="- All are back\n- It is warm"), (200, {}))
+        [boats] = [e for e in self.told()["epics"] if e["id"] == 3]
+        self.assertEqual((boats["goal"], boats["done_when"]), ("Nobody is lost.", "All are back\nIt is warm"))
+        self.assertEqual(self.get("epic", id="3")["criteria"], [{"text": "All are back", "met": False}, {"text": "It is warm", "met": False}])
         self.assertEqual(self.do("add epic", title="Ice", after=0), (200, {"id": 4}))
         self.assertEqual(self.do("epic down", 4)[0], 200)
         self.assertEqual(self.do("remove epic", 1)[0], 200)

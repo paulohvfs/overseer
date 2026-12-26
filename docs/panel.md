@@ -19,7 +19,7 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 The loop runs as with `overseer continue`, and goes on when you close the panel.
 
-**Step by step or story by story.** Step by step, the agents follow the guide. Story by story, they build your epics one at a time: each is divided into stories, and those are delivered one by one, on the branch or as pull requests. The Stories page shows how far everything is, and there you add epics and stories of your own: [Epics and stories](stories.md).
+**Step by step or story by story.** Step by step, the agents follow the guide. Story by story, they build your epics one at a time: each is divided into stories, and those are delivered one by one, on the branch or as pull requests. The Plan page shows how far everything is, and there you add epics and stories of your own: [Epics and stories](stories.md).
 
 A project without a guide has a button that asks an agent to write one, for you to read before anything runs with it.
 

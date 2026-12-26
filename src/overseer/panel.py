@@ -44,7 +44,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, is_heard, questions_of, stories_of, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_heard, questions_of, view
 from .team import JOBS, Team, load_team, save_team
 
 DEFAULT_PANEL_PORT = 4820
@@ -592,8 +592,8 @@ class Project:
         }
 
     def epic(self, number: int) -> Dict[str, Any]:
-        """The stories of an epic, also those that are done, or with 0 those that are in none."""
-        return {"id": number, "stories": stories_of(StoryBook(self.root).read(), number)}
+        """What came of an epic, with all of its stories, or with 0 the stories that are in none."""
+        return epic_page(StoryBook(self.root).read(), number)
 
     def stories(self, branch: str) -> Dict[str, Any]:
         book = StoryBook(self.root).read()
@@ -875,12 +875,12 @@ class Project:
         book, n = StoryBook(self.root), number if type(number) is int else 0
         if any(value is not None and type(value) is not int for value in (epic, after)):
             raise Refused("`epic` and `after` are numbers of epics")
-        if max(len(told(name)) for name in ("text", "title", "about", "done_when")) > MAX_PROMPT_CHARS:
+        if max(len(told(name)) for name in ("text", "title", "goal", "about", "done_when")) > MAX_PROMPT_CHARS:
             raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
         does: Dict[str, Callable[[], Any]] = {
             "add": lambda: book.add(told("text"), told("done_when"), told("about"), epic), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when"), epic=epic), "remove": lambda: book.remove(n),
             "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
-            "add epic": lambda: book.add_epic(told("title"), told("about"), after), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about")), "remove epic": lambda: book.remove_epic(n),
+            "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
             "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False),
         }
         if action not in does:

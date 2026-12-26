@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, stories_of, view
+from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
 
@@ -158,13 +158,16 @@ def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -
     return [fit(row, cols) for row in (*rows, "", *fold(f"  {soft(says)}", cols - 1))]
 
 
-def one_epic(told: Mapping[str, Any], number: int, stories: List[Dict[str, Any]], *, cols: int, color: bool) -> List[str]:
-    """What an epic is about, and its stories. `number` is its place in the list."""
-    epic = told["epics"][number - 1]
+def one_epic(told: Mapping[str, Any], number: int, page: Mapping[str, Any], *, cols: int, color: bool) -> List[str]:
+    """What an epic says, how much of it is true already, and its stories. `number` is its place in the list, and `page`
+    is what `epic_page` gives."""
+    epic, stories = told["epics"][number - 1], page["stories"]
     by = "yours" if epic["by"] == USER else "from the guide" if epic["by"] == GUIDE else f"proposed by {name_of(epic['by'])}"
     state = {"done": "done", "now": "being built now", "open": "waits for you", "later": "still to come"}[epic["state"]]
     rows = fold(f"  {style(named(epic), BOLD, FG_WHITE, enabled=color)}   {style(' · '.join(filter(None, (state, far(epic), by))), FG_GRAY, enabled=color)}", cols - 1, hang=2)
+    rows += ["", *fold(f"  {plain_line(epic['goal'])}", cols - 1)] if epic["goal"] else []
     rows += ["", *(row for line in epic["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))] if epic["about"] else []
+    rows += _checks([(one["text"], one["met"]) for one in page["criteria"]], cols=cols, color=color)
     digits = max((len(story_id(s)) for s in stories), default=1)
     rows += ["", f"  {style('Stories', BOLD, enabled=color)}"] if stories else []
     for story in stories:
@@ -173,6 +176,12 @@ def one_epic(told: Mapping[str, Any], number: int, stories: List[Dict[str, Any]]
     if epic["state"] == "later":
         rows += ["", *fold(f"  {style('An agent divides it into stories when its turn comes', FG_GRAY, enabled=color)}", cols - 1)]
     return rows
+
+
+def _checks(lines: Sequence[Tuple[str, bool]], *, cols: int, color: bool) -> List[str]:
+    """What has to be true in the end, each with whether it is."""
+    signs = {True: style("✓", FG_GREEN, enabled=color), False: style("○", FG_GRAY, enabled=color)}
+    return ["", f"  {style('Done when', BOLD, enabled=color)}", *(row for line, met in lines for row in fold(f"  {signs[met]} {plain_line(line)}", cols - 1, hang=2))] if lines else []
 
 
 def named(epic: Mapping[str, Any]) -> str:
@@ -249,9 +258,7 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
         rows += ["", *fold(f"  {style('! ' + plain_line(asks['title']), FG_YELLOW, enabled=color)}", cols - 1, hang=2), *(fold(f"    {plain_line(asks['context'])}", cols - 1) if asks["context"] else []), *option_rows(asks, "    ", cols=cols, color=color)]
     if story["about"]:
         rows += ["", *(row for line in story["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))]
-    if story["done_when"]:
-        sign = style("✓", FG_GREEN, enabled=color) if status == "done" else soft("○")
-        rows += ["", f"  {style('Done when', BOLD, enabled=color)}", *(row for line in story["done_when"].splitlines() for row in fold(f"  {sign} {plain_line(line)}", cols - 1, hang=2))]
+    rows += _checks([(line, status == "done") for line in story["done_when"].splitlines()], cols=cols, color=color)
     if story.get("said"):
         rows += ["", f"  {style('What you said', BOLD, enabled=color)}", *(row for line in story["said"].splitlines() for row in fold(f"  {plain_line(line)}", cols - 1))]
     pull = story.get("pr")
@@ -400,7 +407,7 @@ def show(book: StoryBook, argument: str, *, opened: Collection[str], doing: Opti
         number = int(which)
         if not 1 <= number <= len(told["epics"]):
             return [format_notice(f"There is no epic {number}", kind="warn", color=color)]
-        return one_epic(told, number, stories_of(data, told["epics"][number - 1]["id"]), cols=cols, color=color)
+        return one_epic(told, number, epic_page(data, told["epics"][number - 1]["id"]), cols=cols, color=color)
     if word == "":
         return story_rows(told, opened=opened, now=time.time(), cols=cols, doing=doing, shell=shell, color=color)
     if word.isdigit():

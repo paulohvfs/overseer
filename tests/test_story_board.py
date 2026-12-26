@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from overseer.orchestrator import Overseer
-from overseer.stories import Plan, StoryBook, stories_of, view
+from overseer.stories import Plan, StoryBook, epic_page, view
 from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, epic_rows, idea_rows, one_epic, one_story, show, story_rows, usage
 from overseer.ui import visible_len
 
@@ -25,7 +25,7 @@ PR = {"number": 14, "url": "https://github.com/ada/bay/pull/14"}
 def plan(*titles: str, asks: str = "", new: bool = False) -> Plan:
     stories = [{"title": t, "done_when": f"{t} is there", "after": [n - 1] if n else [], "asks": asks if n == 0 else ""} for n, t in enumerate(titles)]
     epics = [{"title": "The pier", "about": "", "done": True}, {"title": "The fair", "about": "## Stands\n\nIn winter.", "done": False}]
-    return Plan("A shop" if new else "The bay at night", "Lamps and stars.", [] if new else epics, stories, False, new, "")
+    return Plan({"title": "A shop" if new else "The bay at night", "about": "Lamps and stars."}, [] if new else epics, stories, False, new, "")
 
 
 class BoardCase(unittest.TestCase):
@@ -118,7 +118,7 @@ class TestRows(BoardCase):
         for cols in (40, 57, 80, 100, 160):
             for color in (True, False):
                 rows = [*self.rows(cols=cols, doing=doing, color=color), *idea_rows(told, cols=cols, shell=True, color=color), *asks_row(told, [], cols=cols, color=color)]
-                rows += [*epic_rows(told, cols=cols, shell=True, color=color), *one_epic(told, 2, stories_of(self.book.read(), told["epic"]), cols=cols, color=color)]
+                rows += [*epic_rows(told, cols=cols, shell=True, color=color), *one_epic(told, 2, epic_page(self.book.read(), told["epic"]), cols=cols, color=color)]
                 rows += [usage(shell=shell, cols=cols) for shell in (True, False)]
                 for row in "\n".join(rows).splitlines():
                     self.assertLessEqual(visible_len(row), cols, row)
@@ -162,6 +162,9 @@ class TestRows(BoardCase):
         ]))
         self.assertIn("being built now · 1 of 2 done · from the guide\n\n  Lamps and stars.\n\n  Stories\n  ○ 2  A bell\n  ✓ 1  A lamp", shown("EPIC 2"))
         self.assertIn("  Stands\n\n  In winter.", shown("epic 4"))
+        self.book.edit_epic(next(e["id"] for e in self.book.read()["epics"] if e["title"] == "The bay at night"), title="The bay at night", about="Lamps and stars.", goal="People see at night.", done_when="The lamp shines\nThe bell rings")
+        self.book.update(1, meets=["The lamp shines"])
+        self.assertIn("from the guide\n\n  People see at night.\n\n  Lamps and stars.\n\n  Done when\n  ✓ The lamp shines\n  ○ The bell rings\n\n  Stories\n", shown("epic 2"))
         self.assertIn("There is no epic 5", shown("epic 5"))
         self.assertIn("  ○ 4  Loose    next, no epic\n", "\n".join(self.rows()))
         self.assertIn("A boat   in the list", shown("3"))

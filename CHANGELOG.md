@@ -9,8 +9,9 @@ A run can go story by story: it divides an epic into stories, builds one after t
 ### Added
 
 - "Story by story", next to "Step by step", when you start a run. An agent divides the next epic into stories, and they are built one at a time. A normal run ends after one story. A nonstop run builds all of them, divides the next epic, and goes on. In the terminal: `overseer continue --stories`, with `--always` for nonstop.
-- Epics: the larger results that you want, built one at a time in the order that you choose. The phases of your guide become epics by themselves, and you add, edit, move and take out your own. Open one to see what it is about, how much is left, and its stories. In the terminal: `/stories epics`.
-- The Stories page: what is being built and how far it is, what comes next, and what is done. `/stories` and `overseer stories` show the same in the terminal.
+- Epics: the larger results that you want, built one at a time in the order that you choose. The phases of your guide become epics by themselves, and you add, edit, move and take out your own. In the terminal: `/stories epics`.
+- The page of an epic: its goal, why it comes now, what is in it and what is not, and when it is done, with a tick for what is true already. Next to that are how much of it is done, its stories, who built and reviewed them, what you decided, and what happened when. The agent that divides the epic writes these texts, and you can edit them.
+- The Plan page: the stories in columns for what needs you, what is being built and how far it is, what comes next, and what is done. `/stories` and `overseer stories` show the same in the terminal.
 - Each story has a description and a list of what has to be true when it is done. You can read all of it, and edit it until an agent begins with it.
 - You approve a plan, change it, or ask for another one before it is built. A nonstop run begins without asking only when the epic is yours or comes from your guide.
 - You add stories of your own, to any epic or to none, also while a run goes on, and make stories of the ideas that the agents leave. An idea says what is there today, what to do and why, and stays until you add or dismiss it.

@@ -701,10 +701,10 @@ class StoryLoop:
             return "nothing"
         made = self.book.planned(plan, by=outcome.provider, source=guide, approved=o._goes_on() and not data["changes"])
         if not made:
-            self._tell(f"“{epic['title'] if epic else plan.title}” needs no more stories: {plan.nothing}", "ok", about="epic")
+            self._tell(f"“{epic['title'] if epic else plan.epic.get('title', '')}” needs no more stories: {plan.nothing}", "ok", about="epic")
             return "none here"
         of = epic_of(self.book.read(), made[0])
-        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{of['title'] if of else plan.title}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story")
+        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{of['title'] if of else plan.epic['title']}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story")
         return "planned"
 
 

@@ -10,7 +10,7 @@ Epics are built one at a time, in their order. When the turn of one comes, an ag
 
 ## Start
 
-**In the panel,** choose "Story by story" in the card that starts a run. The Stories page then shows what is being built and how far it is, what comes next, and what is done, with a card for each epic. Its second tab has all the epics.
+**In the panel,** choose "Story by story" in the card that starts a run. The Plan page then has the stories in four columns: what needs you, what is being built and how far it is, what comes next, and what is done. Each story says its epic, with a color of its own. The second tab has the epics.
 
 ![The Epics tab of the panel: the epic that is built now with its bar, those that come next with the arrows that move them, and one that is done](overseer-epics.png)
 
@@ -33,13 +33,15 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 
 ## Epics
 
-**Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. Give it a title, say in the description what you want to be there in the end, and choose when it is built. The guide stays as it is.
+**Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. A title is enough. Say as much more as you like, such as its goal and when it is done, and choose when it is built. What you leave out is written by the agent that divides it. The guide stays as it is.
 
 **From the guide.** The first plan makes an epic of each phase of your guide, with a few words on what it brings. A phase that you write into the guide later is added when the next epic is divided.
 
 **In the order that you choose.** Move those that are still to come up or down, edit them, or take them out. One that you take out does not come back from the guide.
 
-Open an epic to read what it is about, how much of it is left, and its stories. Its stories are only written when its turn comes, so that they start from what is there by then. You can put stories of your own into it before that, and the agent plans the rest around them.
+**What an epic says.** Its goal in one sentence, why it comes now, what is in it and what is not, and when it is done. The agent that divides it writes these parts. What you wrote yourself stays as it is, and you can edit all of it on its page. A line of "Done when" is ticked off when the stories that it needs are done.
+
+Open an epic to read that, with how much of it is done, its stories, who built and reviewed them, what you decided, and what happened when. Its stories are only written when its turn comes, so that they start from what is there by then. You can put stories of your own into it before that, and the agent plans the rest around them.
 
 A long epic is divided in parts: the first stories, and more when those are done. When the project already has all that an epic asks for, it is marked as done and the next one has its turn.
 
