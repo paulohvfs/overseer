@@ -407,7 +407,7 @@ function draw() {
   if (shown !== wanted) {
     shown = wanted;
     painted.delete(view);
-    view.replaceChildren(...(route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), part('phases', 'ol', 'phases'), part('plan', 'section', 'card stories'), part('list', 'section', 'card stories'), part('ideas', 'section', 'card stories')] : route.agent
+    view.replaceChildren(...(route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), part('plan', 'section', 'card stories'), part('list', 'section', 'card stories'), part('ideas', 'section', 'card stories')] : route.agent
       ? [part('problem', 'div'), part('hero', 'section', `hero ${ownOf(route.agent)}`), part('say', 'section', `card say ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent))]
       : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
         h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('log', 'section', 'card'))), part('team', 'section', 'card team'), part('relay', 'section', 'card')]));
@@ -721,28 +721,27 @@ function drawStories(o) {
   const at = t.phases.findIndex((p) => p.state === 'now');
   const { phase, provider, role, story: building, until, cause } = o.live;
   const planning = role === 'plan' && phase === 'turn';
-  paint(parts.top, [o.id, t.source, at, t.phases.length], () => [h('div', { class: 'what' }, h('h1', {}, 'Stories'), h('p', {}, [t.source ? `From ${t.source}` : '', t.phases.length > 1 && at >= 0 ? `phase ${at + 1} of ${t.phases.length}` : ''].filter(Boolean).join(' · ') || 'What to build, one piece at a time')),
+  const many = t.phases.length > 1 && at >= 0;
+  paint(parts.top, [o.id, t.source, many && t.phases], () => [h('div', { class: 'what' }, h('h1', {}, 'Stories'), h('p', {}, t.source ? `From ${t.source}` : many ? '' : 'What to build, one piece at a time', t.source && many ? ' · ' : '', many ? h('button', { class: 'as-link', 'data-k': 'phases', onclick: () => showPhases(t.phases) }, `See all ${t.phases.length} phases`) : '')),
     h('button', { class: 'btn', 'data-k': 'story-add', onclick: () => writeStory(o) }, icon('i-plus'), 'Add a story')]);
-  // The phase of now, with the one before and the one after it
-  const first = Math.max(0, Math.min(at - 1, t.phases.length - 3));
-  parts.phases.hidden = t.phases.length < 2 || at < 0;
-  paint(parts.phases, [t.phases, t.proposed.length], () => t.phases.slice(first, first + 3).map((p, i) => {
-    const n = first + i;
-    const says = p.state === 'later' ? (n === at + 1 ? `Planned when phase ${at + 1} ends` : 'Later') : p.total ? (p.done === p.total ? `${plural(p.total, 'story', 'stories')} done` : `${p.done} of ${p.total} done`) : p.state === 'done' ? 'Done' : t.proposed.length ? 'Waits for your approval' : 'Planned';
-    return h('li', { class: p.state, 'aria-current': p.state === 'now' && 'step' }, icon({ done: 'i-ok', now: 'i-edit', later: 'i-clock' }[p.state]), h('b', {}, `${n + 1}. ${p.title}`), h('p', {}, says), p.state === 'now' && p.total ? h('div', { class: 'bar of-overseer' }, h('i', { vars: { width: `${(100 * p.done) / p.total}%` } })) : '');
-  }));
   parts.plan.hidden = !t.proposed.length && !planning;
   paint(parts.plan, [t.proposed, t.changes, t.planned_by, t.is_new, t.source, planning && provider, o.running, o.live.talks], () => (planning ? h('p', { class: 'planning' }, icon('i-plan'), h('span', {}, h('b', {}, `${nameOf(provider)} is planning the next stories.`), h('span', { class: 'soft small' }, 'It reads the guide and the code, and changes no file.'))) : toApprove(o)));
   const rows = t.stories;
   parts.list.hidden = !rows.length && (t.proposed.length > 0 || planning);
-  paint(parts.list, [rows, t.phases[at]?.title, o.running && [phase, provider, role, building, until, cause], o.gates, t.deliver, o.decisions.map((d) => [d.id, d.answer])], () => {
+  paint(parts.list, [rows, t.phases, o.running && [phase, provider, role, building, until, cause], o.gates, t.deliver, o.decisions.map((d) => [d.id, d.answer])], () => {
     const count = (...states) => rows.filter((s) => states.includes(s.status)).length;
     const sums = [[count('waiting', 'ready'), (n) => (n === 1 ? 'needs you' : 'need you')], [count('doing'), () => 'in progress'], [count('todo'), () => 'to do'], [count('done'), () => 'done']].filter(([n]) => n);
     if (!rows.length) return [h('header', {}, h('h2', {}, 'No stories yet')), h('p', { class: 'soft' }, `A run that goes story by story ${o.guide.there ? `plans the next phase of ${o.guide.path} first` : 'plans what to build first'}. You can also add your own.`), o.running ? '' : h('a', { class: 'btn', href: link(o.id), 'data-k': 'to-start', onclick: () => drafts.set(`${o.id}/way`, STORIES) }, icon('i-play'), 'Start a run')];
-    return [h('header', {}, h('h2', {}, t.phases[at]?.title || 'Your stories'), h('p', { class: 'sums' }, sums.map(([n, words]) => h('span', {}, h('b', {}, String(n)), ` ${words(n)}`)))), h('ul', {}, rows.map((s) => opens(o, s, storyRow(o, s))))];
+    const current = t.phases[at];
+    return [h('header', {}, h('h2', {}, current ? `${many ? `Phase ${at + 1}: ` : ''}${current.title}` : 'Your stories'), h('p', { class: 'sums' }, sums.map(([n, words]) => h('span', {}, h('b', {}, String(n)), ` ${words(n)}`)))), current?.total ? h('div', { class: 'bar of-overseer' }, h('i', { vars: { width: `${(100 * current.done) / current.total}%` } })) : '', h('ul', {}, rows.map((s) => opens(o, s, storyRow(o, s)))),
+      current && t.phases[at + 1] ? h('p', { class: 'then' }, 'Next phase: ', h('b', {}, t.phases[at + 1].title), '. It is divided into stories when this one ends.') : ''];
   });
   parts.ideas.hidden = !t.ideas.length;
   paint(parts.ideas, t.ideas, () => [h('header', {}, h('h2', {}, 'Ideas from the agents')), h('ul', {}, t.ideas.map((s) => opens(o, s, h('li', {}, icon('i-plus'), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add: ${s.title}`, onclick: () => change(o, 'take', { id: s.id }, 'Added to the end of the list') }, 'Add'), h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss')), s.about ? h('div', { class: 'prose' }, prose(s.about)) : '', h('p', {}, sentence(s.why))))))]);
+}
+function showPhases(phases) {
+  const says = (p) => (p.total ? `${p.done} of ${p.total} done` : { done: 'Done', now: 'Now', later: 'Later' }[p.state]);
+  openSheet('The phases of the plan', h('ol', { class: 'phases' }, phases.map((p, n) => h('li', { class: p.state, 'aria-current': p.state === 'now' && 'step' }, icon({ done: 'i-ok', now: 'i-edit', later: 'i-clock' }[p.state]), h('b', {}, `${n + 1}. ${p.title}`), h('span', {}, says(p))))));
 }
 const nameOfStory = (o, s) => h('button', { class: 'name', title: 'Read it', 'data-k': `story-${s.id}`, onclick: () => readStory(o, s) }, s.title);
 // The whole row opens the story, around what else can be pressed in it
