@@ -13,7 +13,7 @@ overseer "Explain how authentication works in this repo"
 # Start continuous autonomous loop (commit -> verify -> cross-review)
 overseer continue "Work through docs/plan.md task by task"
 
-# Plan the next phase, and build it story by story
+# Divide the next epic into stories, and build them one at a time
 overseer continue --stories
 
 # Generate a starter overseer.json in your repo
@@ -46,7 +46,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | Command | Description |
 |---|---|
 | `/continue [goal]` | Start continuous autonomous loop with verification and cross-review |
-| `/stories [command]` | Show [the stories](stories.md), add one, or have them built. `/stories help` lists the commands |
+| `/stories [command]` | Show [the stories and epics](stories.md), add one, or have them built. `/stories help` lists the commands |
 | `/recap [all]` | Tell what was done since you were last here, in the words of the agents. `all` adds the turns that led to no commit |
 | `/quotas` | Show what each agent has left and until when, who builds and who reviews next, and what a turn usually takes |
 | `/reset [codex]` | Show the free resets of the quota, or use the one that expires first |

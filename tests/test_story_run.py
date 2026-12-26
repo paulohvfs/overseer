@@ -29,12 +29,13 @@ PASSED = (Check("tests", "passed"),)
 FAILED = (Check("tests", "failed", "https://github.com/a/b/actions/runs/7/job/8"),)
 
 
-def a_plan(*titles: str, phase: str = "The bay at night", new: bool = False, asks: Optional[Dict[str, str]] = None, after: Optional[Dict[str, List[int]]] = None, later: Optional[List[str]] = None) -> str:
+def a_plan(*titles: str, epic: str = "The bay at night", new: bool = False, asks: Optional[Dict[str, str]] = None, after: Optional[Dict[str, List[int]]] = None, later: Optional[List[str]] = None) -> str:
     stories = [{"title": t, "done_when": f"{t.lower()} can be seen", "after": (after or {}).get(t, []), "asks": (asks or {}).get(t, "")} for t in titles]
-    return f"It is about the lights.\n\n```json\n{json.dumps({'phase': phase, 'before': ['The pier'], 'later': later or [], 'new_plan': new, 'stories': stories})}\n```\n"
+    epics = [{"title": "The pier", "done": True}, *({"title": title, "about": f"About {title.lower()}.", "done": False} for title in later or [])]
+    return f"It is about the lights.\n\n```json\n{json.dumps({'epic': {'title': epic}, 'epics': epics, 'new_plan': new, 'stories': stories})}\n```\n"
 
 
-NOTHING = '```json\n{"phase": "", "stories": [], "nothing": "All of it is there"}\n```'
+NOTHING = '```json\n{"stories": [], "nothing": "All of it is there"}\n```'
 
 
 def title_in(prompt: str) -> str:
@@ -170,24 +171,64 @@ class TestStoryRun(StoryCase):
         story = self.book.read()["stories"][0]
         self.assertEqual((story["built_by"], story["reviewed_by"], story["sha"]), (["codex"], ["antigravity"], self.h.head()))
 
-    def test_nonstop_builds_all_of_them_and_plans_the_next_phase(self) -> None:
-        self.plans = [a_plan("Light the pier", "Ring the bell", later=["The winter fair"]), a_plan("Build a stage", phase="The winter fair")]
+    def test_nonstop_builds_all_of_them_and_goes_on_with_the_next_epic(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell", later=["The winter fair"]), a_plan("Build a stage")]
         self.go(always=True)
         self.assertEqual(self.built(), ["Light the pier", "Ring the bell", "Build a stage"])
         self.assertEqual(set(self.status().values()), {"done"})
-        self.assertEqual([(p["title"], p["state"]) for p in self.book.read()["phases"]], [("The pier", "done"), ("The bay at night", "done"), ("The winter fair", "now")])
+        self.assertEqual([(e["title"], e["state"]) for e in self.book.read()["epics"]], [("The pier", "done"), ("The bay at night", "done"), ("The winter fair", "now")])
+        for said in ("The next epic is planned", "“The winter fair” is divided into stories", "1 story for “The winter fair”", "“Ring the bell” is done. That makes 2 of 2 in “The bay at night”"):
+            self.assertIn(said, self.h.notices())
         self.assertIn("Nothing is left to plan: All of it is there", self.h.notices())
         planned = [text for _p, role, text in self.h.prompts if role == "plan"]
-        self.assertIn("- The bay at night (planned already", planned[1])
+        self.assertIn("**The winter fair**\n\nAbout the winter fair.", planned[1])
+        self.assertIn("- The bay at night (the one before this)", planned[1])
         self.assertIn("- Ring the bell", planned[1])
         self.assertNotIn("This run is nonstop", self.h.prompts[1][2])  # the rule of a loop without stories would have it take other work
 
     def test_a_new_plan_waits_for_the_user_and_the_run_goes_on_with_the_approval(self) -> None:
-        self.plans = [a_plan("Sell postcards", phase="A shop", new=True)]
+        self.plans = [a_plan("Sell postcards", epic="A shop", new=True)]
         self.in_background()
         self.assertTrue(wait_for(lambda: self.status() == {"Sell postcards": "proposed"} and self.phase() == "waiting"), self.h.notices())
         self.book.approve()
         self.assertTrue(wait_for(lambda: self.status() == {"Sell postcards": "done"}), self.h.notices())
+
+    def test_an_epic_of_the_user_is_built_without_a_guide_and_without_asking(self) -> None:
+        (self.h.repo / "PLAN.md").unlink()
+        self.book.add_epic("The night market", "Ten stands with lamps.")
+        self.book.add("Hang a lamp", epic=1)
+        self.plans = [a_plan("Build a stand")]
+        self.go(always=True)
+        self.assertEqual(self.built(), ["Hang a lamp", "Build a stand"])
+        asked = next(text for _p, role, text in self.h.prompts if role == "plan")
+        self.assertIn("**The night market** (the user wrote it, so what it says is what they want)\n\nTen stands with lamps.", asked)
+        self.assertIn("- Hang a lamp (part of the epic “The night market”)", asked)
+        self.assertIn("> Ten stands with lamps.", next(text for _p, role, text in self.h.prompts if role == "implement"))
+
+    def test_an_epic_that_is_there_already_is_passed_over(self) -> None:
+        self.book.add_epic("The night market")
+        self.book.add_epic("The bridge")
+        self.plans = [NOTHING, a_plan("Paint the bridge")]
+        self.go()
+        self.assertIn("“The night market” needs no more stories: All of it is there", self.h.notices())
+        self.assertEqual(self.status(), {"Paint the bridge": "proposed"})
+        self.assertEqual([(e["title"], e["state"]) for e in self.book.read()["epics"]], [("The pier", "done"), ("The night market", "done"), ("The bridge", "now")])
+
+    def test_a_plan_is_made_again_when_the_user_changes_the_epics_meanwhile(self) -> None:
+        self.book.add_epic("The bridge")
+        self.plans = [a_plan("Paint the bridge"), a_plan("Sell a card")]
+        turn = self.turn
+
+        def changes(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "plan" and len(self.plans) == 2:
+                self.book.add_epic("The shop", after=0)
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(changes)
+        self.go()
+        self.assertIn("You changed the epics meanwhile, so this plan is made again", self.h.notices())
+        self.assertEqual(self.status(), {"Sell a card": "proposed"})
+        self.assertEqual([(e["title"], e["state"]) for e in self.book.read()["epics"]], [("The pier", "done"), ("The shop", "now"), ("The bridge", "later")])
 
     def test_a_plan_without_a_guide_waits_too(self) -> None:
         (self.h.repo / "PLAN.md").unlink()
@@ -230,7 +271,7 @@ class TestStoryRun(StoryCase):
         asked = self.h.prompts[-1][2]
         self.assertIn("Paint the boats too", asked)
         self.assertIn('"title": "Ring the bell"', asked)
-        self.assertEqual([p["title"] for p in self.book.read()["phases"]], ["The pier", "The bay at night"])
+        self.assertEqual([e["title"] for e in self.book.read()["epics"]], ["The pier", "The bay at night"])
         self.assertEqual(self.book.read()["changes"], "")
 
     def test_a_plan_that_cannot_be_read_is_asked_for_once_more(self) -> None:

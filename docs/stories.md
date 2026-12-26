@@ -1,30 +1,45 @@
-# Stories
+# Epics and stories
 
 A run can go **step by step**, following [the guide](how-it-works.md#the-guide-of-a-project), or **story by story**. Both stay available, and you choose at each start.
 
-Story by story, an agent first divides the next phase of your guide into stories: small pieces that work by themselves, each with a sentence that says when it is done. Then the agents build them one at a time. Each one is written, checked and reviewed like every other work of a run, and delivered before the next one begins.
+Story by story, the work has two sizes. An **epic** is a larger result that you want, such as "People can pay online". The phases of your guide become epics by themselves, and you add your own. A **story** is a small piece of an epic that works by itself.
 
-[Start](#start) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
+Epics are built one at a time, in their order. When the turn of one comes, an agent divides it into stories, and the agents build those one after the other. Each story is written, checked and reviewed like every other work of a run, and delivered before the next one begins.
+
+[Start](#start) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
 
 ## Start
 
-**In the panel,** choose "Story by story" in the card that starts a run. The Stories page then shows the phases, what is being built and how far it is, what comes next, and what is done.
+**In the panel,** choose "Story by story" in the card that starts a run. The Stories page then shows what is being built and how far it is, what comes next, and what is done. Its second tab has the epics.
 
 **In the terminal:**
 
 ```bash
-overseer continue --stories             # plans the phase, or builds the next story, and ends
-overseer continue --stories --always    # one after the other, phase after phase
+overseer continue --stories             # divides the next epic, or builds the next story, and ends
+overseer continue --stories --always    # one after the other, epic after epic
 overseer stories                        # shows them
+overseer stories epics                  # shows the epics
 ```
 
 In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 
 | | One story | Nonstop |
 | --- | --- | --- |
-| No plan yet | Plans the phase, and ends so that you can read the plan | Plans the phase, and begins with it |
-| There is a plan | Builds the next story, and ends | Builds all of them, plans the next phase, and goes on |
-| Everything is done | Proposes a new plan for you to approve | Proposes a new plan, and waits until you approve it |
+| The epic has no stories yet | Divides it, and ends so that you can read the stories | Divides it, and begins with the first |
+| There are stories | Builds the next one, and ends | Builds all of them, divides the next epic, and goes on |
+| Every epic is done | Proposes a new one for you to approve | Proposes a new one, and waits until you approve it |
+
+## Epics
+
+**Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. Give it a title, say in the description what you want to be there in the end, and choose when it is built. The guide stays as it is.
+
+**From the guide.** The first plan makes an epic of each phase of your guide, with a few words on what it brings. A phase that you write into the guide later is added when the next epic is divided.
+
+**In the order that you choose.** Move those that are still to come up or down, edit them, or take them out. One that you take out does not come back from the guide.
+
+Open an epic to read what it is about, how much of it is left, and its stories. Its stories are only written when its turn comes, so that they start from what is there by then. You can put stories of your own into it before that, and the agent plans the rest around them.
+
+A long epic is divided in parts: the first stories, and more when those are done. When the project already has all that an epic asks for, it is marked as done and the next one has its turn.
 
 ## What a story says
 
@@ -38,15 +53,17 @@ You can edit all of it until an agent begins with it. The agent that builds a st
 
 You read the plan before anything of it is built: approve it, change a story, take one out, or say what you want different and it is planned again.
 
-A nonstop run begins without asking when the phase comes from your guide, because you wrote that. It waits for your approval when the plan is an idea of the agents: when the guide has nothing left, or when the project has no guide.
+A nonstop run begins without asking when the epic is yours or comes from your guide, because you wrote that. When no epic is left, an agent proposes one, and that waits for your approval.
 
 A question that only you can answer is part of the plan, with the answers to choose from. The one that the planner recommends is green. That story waits for you, and the others go on.
 
-If you do not answer, nothing is lost: the story stays in the list. A nonstop run builds the others, then plans and builds the next phase. It goes no further than that while a story of an earlier phase waits for you.
+If you do not answer, nothing is lost: the story stays in the list. A nonstop run builds the others, then divides and builds the next epic. It goes no further than that while a story of an earlier epic waits for you.
 
 ## Your own stories
 
 Add one at any time, also while a run goes on: "Add a story" in the panel, or `/stories add The bell rings at each full hour`. It is built before the ones that the agents planned. A title is enough, and a description helps.
+
+You choose the epic that it belongs to, or none. In an epic that is still to come, it waits for the turn of that epic.
 
 If you do not say when it is done, the agent that builds it decides that first, and the review holds it to that.
 
@@ -99,6 +116,10 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories approve` / `/stories change <what>` | Accepts the plan, or has it made again |
 | `/stories reply <number> [answer]` | Answers a story that waits for you, or has it tried again |
 | `/stories remove <number>` | Takes a story or an idea out |
+| `/stories epics` / `/stories epic <number>` | Shows the epics, or all of one |
+| `/stories epic add <title>` | Adds one of yours. What comes after a `\|` is its description |
+| `/stories epic up <number>` / `down` / `remove` | Has it built earlier or later, or takes it out |
+| `/stories move <number> <epic>` | Puts a story into another epic, or into none with `0` |
 | `/stories ideas` / `/stories take <number>` | Shows what the agents noticed, and makes a story of it |
 | `/stories merged <number>` | Says that you merged a branch that Overseer cannot look at |
 | `/stories deliver <main\|pr>` / `/stories merge <you\|overseer>` | Changes how they are delivered, and who merges |

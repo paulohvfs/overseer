@@ -24,7 +24,7 @@
 - **Goes on when one hits its limit.** The next agent takes over in the middle of the task, with the context and the unfinished changes.
 - **Has another agent review every commit.** With only one agent left, that one reviews its own work in a new session, and Overseer says so.
 - **Works through your plan.** It follows a document in your repository, step after step, and piles up the decisions that need you.
-- **Or builds it story by story.** It divides each phase of the plan into stories, and delivers them one at a time: straight to your branch, or as a pull request that is merged when CI passes. [Stories](docs/stories.md)
+- **Or builds it story by story.** You write epics, or it takes the phases of your plan as epics. An agent divides each one into stories, and they are delivered one at a time: straight to your branch, or as a pull request that is merged when CI passes. [Epics and stories](docs/stories.md)
 - **Shows what goes on,** in the terminal, in the browser and on your phone.
 
 [How it works](docs/how-it-works.md)
@@ -57,7 +57,7 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
   <img src="docs/overseer-demo.png" alt="Overseer in the terminal: the quotas of each agent with the mark of even use, a step written by one agent, the checks, the review by another, and the push" width="760" />
 </p>
 
-**In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, and answer decisions. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
+**In the browser, as an app on your computer, and on your phone**, see who works on what, read what was done while you were away, write epics and stories, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
 
 <p align="center">
   <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the page of one agent: what it is doing now, its quotas, a box to write to it, and its story" width="100%" />

@@ -13,7 +13,7 @@ import tempfile
 import threading
 import unittest
 import xml.etree.ElementTree as ElementTree
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from overseer import accounts, live, orchestrator, panel, story_loop, tell, ui
@@ -472,12 +472,12 @@ class TestStories(PanelCase):
         self.addCleanup(usage.stop)
 
     def plan(self, *titles: str, approved: bool = False) -> None:
-        self.book.planned(Plan("Night", [], [], [{"title": t, "done_when": "it is there", "after": [], "asks": ""} for t in titles], False, ""), by="codex", source="PLAN.md", approved=approved)
+        self.book.planned(Plan("Night", "Lamps and stars.", [{"title": "Fair", "about": "", "done": False}], [{"title": t, "done_when": "it is there", "after": [], "asks": ""} for t in titles], False, False, ""), by="codex", source="PLAN.md", approved=approved)
 
     def told(self) -> Dict[str, Any]:
         return self.get("overview")["stories"]
 
-    def do(self, action: str, number: Any = None, **said: str) -> Tuple[int, Dict[str, Any]]:
+    def do(self, action: str, number: Any = None, **said: Any) -> Tuple[int, Dict[str, Any]]:
         return self.post("stories", action=action, id=number, **said)
 
     def test_the_user_does_all_of_it_from_the_page(self) -> None:
@@ -499,6 +499,29 @@ class TestStories(PanelCase):
         self.book.update(3, status="ready")
         self.assertEqual(self.do("merged", 3), (200, {}))
         self.assertEqual([(s["title"], s["status"]) for s in self.told()["stories"]], [("A bell", "todo"), ("Paint it", "todo"), ("Mine", "done")])
+
+    def test_the_epics_are_changed_from_the_page(self) -> None:
+        def epics() -> List[Tuple[int, str, str]]:
+            return [(e["id"], e["title"], e["state"]) for e in self.told()["epics"]]
+
+        self.plan("A", approved=True)
+        self.assertEqual(epics(), [(2, "Night", "now"), (1, "Fair", "later")])
+        self.assertEqual(self.do("add epic", title="Boats", about="They come home.", after=1), (200, {"id": 3}))
+        self.assertEqual(self.do("epic up", 3), (200, {"id": 3}))
+        self.assertEqual(self.do("edit epic", 3, title="All the boats", about="Home."), (200, {}))
+        self.assertEqual(self.do("add epic", title="Ice", after=0), (200, {"id": 4}))
+        self.assertEqual(self.do("epic down", 4)[0], 200)
+        self.assertEqual(self.do("remove epic", 1)[0], 200)
+        self.assertEqual(epics(), [(2, "Night", "now"), (3, "All the boats", "later"), (4, "Ice", "later")])
+        self.assertEqual(self.do("add", text="A lamp for each", epic=3), (200, {"id": 2}))
+        self.assertEqual(self.do("add", text="Loose", epic=0), (200, {"id": 3}))
+        self.assertEqual([[s["title"] for s in self.get("epic", id=n)["stories"]] for n in ("2", "3", "0", "9")], [["A"], ["A lamp for each"], ["Loose"], []])
+        self.assertEqual(self.do("edit", 2, title="A lamp", epic=2), (200, {}))
+        self.assertEqual([s["title"] for s in self.told()["stories"]], ["A lamp", "Loose", "A"])
+        for code, action, number, said in ((409, "remove epic", 1, {}), (409, "epic up", 3, {}), (400, "add", None, {"text": "x", "epic": "3"}), (400, "add epic", None, {"title": "x", "after": 1.5}), (409, "add epic", None, {"title": "night"})):
+            with self.subTest(action=action):
+                self.assertEqual(self.do(action, number, **said)[0], code)
+        self.assertEqual(self.ask(f"/api/epic?project={self.id}&id=x")[0], 400)
 
     def test_a_story_offers_answers_with_what_they_look_like(self) -> None:
         self.plan("A", approved=True)

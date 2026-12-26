@@ -1,4 +1,5 @@
-"""The stories of a project: what the guide's current phase was divided into, what the user added, and how far each one is.
+"""The epics and the stories of a project: what the guide and the user want, what an agent divided it into when its turn
+came, and how far each story is.
 
 They are kept outside the repository, like the other choices of the user: an agent that could write there would approve
 its own plan, or say that a story is done. The panel and the run change them at the same time, so each change reads the
@@ -8,6 +9,7 @@ file again and holds a lock.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import pathlib
 import re
@@ -27,7 +29,11 @@ MERGERS = ("you", "overseer")
 # waits for the user to merge it.
 STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dropped")
 CLOSED = ("done", "dropped")
+# Of an epic. later: no agent has divided it yet. now: its stories are the ones to build. done: another one came after it.
+EPIC_STATES = ("later", "now", "done", "dropped")
+USER, GUIDE = "user", "guide"  # who an epic is from, unless an agent proposed it
 MAX_KEPT = 400  # stories; the oldest that are done go first
+MAX_EPICS = 100
 MAX_IDEAS = 100
 MAX_PLANNED = 20
 MAX_TITLE = 140
@@ -42,6 +48,7 @@ _IDEA_RE = re.compile(_LINE_RE.format(name="OVERSEER_IDEA"))
 _DONE_WHEN_RE = re.compile(_LINE_RE.format(name="OVERSEER_DONE_WHEN"))
 
 Story = Dict[str, Any]
+Epic = Dict[str, Any]
 
 
 class StoryRefused(Exception):
@@ -53,10 +60,11 @@ class PlanProblem(Exception):
 
 
 class Plan(NamedTuple):
-    phase: str
-    before: List[str]
-    later: List[str]
+    title: str  # of the epic, when the planner had to find it
+    about: str
+    epics: List[Dict[str, Any]]  # what else the guide has: title, about, done
     stories: List[Dict[str, Any]]  # title, about, done_when, after (positions in this list, from 0), asks, options, recommended
+    more: bool  # these are only the first stories of the epic
     is_new: bool  # the guide had nothing left, so this is the planner's own proposal
     nothing: str  # why there is nothing to plan, or ""
 
@@ -150,7 +158,7 @@ def _story(raw: Any) -> Optional[Story]:
         return None
     story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage")}
     story["id"] = raw["id"]
-    story["phase"] = raw["phase"] if type(raw.get("phase")) is int else None
+    story["epic"] = raw["epic"] if type(raw.get("epic")) is int else None
     story["after"] = [n for n in raw.get("after") or [] if type(n) is int] if isinstance(raw.get("after"), list) else []
     for name in ("built_by", "reviewed_by", "decisions"):
         story[name] = [str(n) for n in raw[name] if isinstance(n, str)] if isinstance(raw.get(name), list) else []
@@ -163,18 +171,23 @@ def _story(raw: Any) -> Optional[Story]:
     return story
 
 
+def _epic(raw: Any) -> Optional[Epic]:
+    if not isinstance(raw, dict) or type(raw.get("id")) is not int or raw.get("state") not in EPIC_STATES or not isinstance(raw.get("title"), str):
+        return None
+    epic: Epic = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "by", "state")}
+    return {"id": raw["id"], **epic, "more": raw.get("more") is True, "began": float(raw["began"]) if isinstance(raw.get("began"), (int, float)) else 0.0}
+
+
 def _book(raw: Any) -> Dict[str, Any]:
     data = raw if isinstance(raw, dict) else {}
-    found = [story for story in map(_story, data.get("stories") if isinstance(data.get("stories"), list) else []) if story]
-    phases = [
-        {"title": one_line(p.get("title"), MAX_TITLE), "state": p["state"]}
-        for p in (data.get("phases") if isinstance(data.get("phases"), list) else []) if isinstance(p, dict) and p.get("state") in ("done", "now", "later")
-    ]
+    found, epics = ([one for one in map(read, data[name] if isinstance(data.get(name), list) else []) if one] for name, read in (("stories", _story), ("epics", _epic)))
+    for story in found:
+        story["epic"] = story["epic"] if any(epic["id"] == story["epic"] for epic in epics) else None
     return {
-        "schema": SCHEMA, "stories": found, "phases": phases, "next": max([data["next"] if type(data.get("next")) is int else 1, *(s["id"] + 1 for s in found)]),
+        "schema": SCHEMA, "stories": found, "epics": epics, "next": max([data["next"] if type(data.get("next")) is int else 1, *(s["id"] + 1 for s in found)]),
         "way": data["way"] if data.get("way") in WAYS else WAYS[0], "deliver": data["deliver"] if data.get("deliver") in DELIVERIES else DELIVERIES[0],
         "merge": data["merge"] if data.get("merge") in MERGERS else MERGERS[0], "changes": _long(data.get("changes")),
-        "planned_by": str(data.get("planned_by") or ""), "source": str(data.get("source") or ""), "is_new": data.get("is_new") is True,
+        "planned_by": str(data.get("planned_by") or ""), "source": str(data.get("source") or ""),
     }
 
 
@@ -217,8 +230,9 @@ class StoryBook:
         with self._change() as data:
             data.update({name: value for name, value in (("way", way), ("deliver", deliver), ("merge", merge)) if value})
 
-    def add(self, text: str, done_when: str = "", about: str = "") -> Story:
-        """A story of the user goes before what the agents planned, and after what the user added before."""
+    def add(self, text: str, done_when: str = "", about: str = "", epic: Optional[int] = None) -> Story:
+        """A story of the user goes before what the agents planned, and after what the user added before. It is part of
+        the epic that is built now, unless `epic` says another one, or 0 for none."""
         text = _long(text)
         if not text:
             raise StoryRefused("say what the story is first")
@@ -226,18 +240,27 @@ class StoryBook:
         title, whole = titled(first)
         about = _long("\n".join(filter(None, (whole, rest.strip(), about.strip()))))
         with self._change() as data:
-            story = _new(data, title, by="user", status="todo", about=about, done_when=criteria(done_when))
+            story = _new(data, title, by=USER, status="todo", about=about, done_when=criteria(done_when))
+            _join(data, story, epic)
             stories = data["stories"]
-            at = next((n for n, s in enumerate(stories) if s["status"] in ("todo", "proposed") and s["by"] != "user"), len(stories))
+            at = next((n for n, s in enumerate(stories) if s["status"] in ("todo", "proposed") and s["by"] != USER), len(stories))
             stories.insert(at, story)
         return story
 
-    def edit(self, number: int, *, title: str, about: str, done_when: str) -> None:
+    def edit(self, number: int, *, title: str, about: str, done_when: str, epic: Optional[int] = None) -> None:
         with self._change() as data:
             story = _find(data, number, ("proposed", "todo", "waiting", "idea"))
             if not title.strip():
                 raise StoryRefused("a story needs a title")
+            _join(data, story, epic)
             story.update(title=one_line(title, MAX_TITLE), about=_long(about), done_when=criteria(done_when))
+
+    def move(self, number: int, epic: int) -> Tuple[Story, Optional[Epic]]:
+        """Into another epic, or into none with 0."""
+        with self._change() as data:
+            story = _find(data, number, ("todo", "waiting"))
+            _join(data, story, epic)
+        return story, epic_of(data, story)
 
     def remove(self, number: int) -> None:
         with self._change() as data:
@@ -248,7 +271,7 @@ class StoryBook:
         with self._change() as data:
             story = _find(data, number, ("idea",))
             data["stories"].remove(story)
-            story.update(status="todo", phase=_now(data), why="")
+            story.update(status="todo", epic=_now(data), why="")
             data["stories"].append(story)
         return story
 
@@ -294,6 +317,54 @@ class StoryBook:
                 raise StoryRefused("no plan waits for your approval")
             data["changes"] = _long(text)
 
+    def add_epic(self, title: str, about: str = "", after: Optional[int] = None) -> Epic:
+        """`after` is the epic that it follows, or 0 to be the next one. Without it, it follows what the user added before."""
+        title, whole = titled(title)
+        with self._change() as data:
+            _free_title(data, title)
+            epics = data["epics"] = [e for e in data["epics"] if e["state"] != "dropped" or _same(e["title"]) != _same(title)]
+            if sum(e["state"] != "dropped" for e in epics) >= MAX_EPICS:
+                raise StoryRefused(f"there are {MAX_EPICS} epics already")
+            later = [e for e in epics if e["state"] == "later"]
+            before = _find_epic(data, after, ("later", "now")) if after else None
+            if after is None:
+                before = next((e for e in reversed(list(itertools.takewhile(lambda e: e["by"] == USER, later)))), None)
+            at = epics.index(before) + 1 if before in later else epics.index(later[0]) if later else len(epics)
+            epic = _new_epic(data, title, by=USER, about="\n\n".join(filter(None, (whole, about.strip()))))
+            epics.insert(at, epic)
+        return epic
+
+    def edit_epic(self, number: int, *, title: str, about: str) -> None:
+        with self._change() as data:
+            epic = _find_epic(data, number, ("later", "now"))
+            _free_title(data, one_line(title, MAX_TITLE), epic)
+            epic.update(title=one_line(title, MAX_TITLE), about=_long(about))
+
+    def move_epic(self, number: int, *, up: bool) -> Epic:
+        """One place up or down among those that are still to come."""
+        with self._change() as data:
+            epics, epic = data["epics"], _find_epic(data, number, ("later",))
+            later = [e for e in epics if e["state"] == "later"]
+            to = later.index(epic) + (-1 if up else 1)
+            if not 0 <= to < len(later):
+                raise StoryRefused(f"“{epic['title']}” is the {'next' if up else 'last'} one already")
+            a, b = epics.index(epic), epics.index(later[to])
+            epics[a], epics[b] = epics[b], epics[a]
+        return epic
+
+    def remove_epic(self, number: int) -> Epic:
+        """It stays in the file, so that it does not come back from the guide. Its stories go with it."""
+        with self._change() as data:
+            epic = _find_epic(data, number, ("later", "now"))
+            mine = [s for s in data["stories"] if s["epic"] == number and s["status"] not in ("idea", "dropped")]
+            if any(s["status"] in ("doing", "ready", "done") or s["branch"] for s in mine):
+                raise StoryRefused(f"“{epic['title']}” has begun. Take out the stories that are left instead")
+            for story in mine:
+                story.update(status="dropped", ended=time.time(), why="")
+            epic["state"] = "dropped"
+            data["changes"] = data["changes"] if any(s["status"] == "proposed" for s in data["stories"]) else ""
+        return epic
+
     # --- What a run does
 
     def of_branch(self, branch: str) -> Optional[Story]:
@@ -301,10 +372,12 @@ class StoryBook:
         return next((s for s in self.read()["stories"] if branch and s["branch"] == branch and s["status"] not in CLOSED), None)
 
     def next(self) -> Optional[Story]:
-        """The one to build now: first what was begun, then what the user has answered, then the list in its order."""
-        stories = self.read()["stories"]
+        """The one to build now: first what was begun, then what the user has answered, then the list in its order. Those
+        of an epic that is still to come wait for its turn."""
+        data = self.read()
+        stories, later = data["stories"], _later(data)
         closed = {s["id"] for s in stories if s["status"] in CLOSED} | {n for s in stories for n in s["after"] if n not in {t["id"] for t in stories}}
-        free = [s for s in stories if s["status"] in ("doing", "todo") and closed.issuperset(s["after"])]
+        free = [s for s in stories if s["status"] in ("doing", "todo") and s["epic"] not in later and closed.issuperset(s["after"])]
         return min(free, key=lambda s: (s["status"] != "doing", not s["branch"], stories.index(s)), default=None)
 
     def update(self, number: int, **what: Any) -> Story:
@@ -348,20 +421,25 @@ class StoryBook:
         return new
 
     def planned(self, plan: Plan, *, by: str, source: str, approved: bool) -> List[Story]:
-        """Takes the plan of a phase in. What another plan proposed, and the user did not approve, goes away."""
+        """Takes the plan of an epic in, which is the one that `to_divide` gives. What another plan proposed, and the user
+        did not approve, goes away. An epic that is only an idea of an agent waits for the user in any case."""
         with self._change() as data:
-            replaces = any(s["status"] == "proposed" for s in data["stories"])
+            epic, names = to_divide(data), names_epic(data)
+            known = epic is not None and any(s["epic"] == epic["id"] and s["by"] != USER and s["status"] not in ("idea", "proposed", "dropped") for s in data["stories"])
             data["stories"] = [s for s in data["stories"] if s["status"] != "proposed"]
-            phases = data["phases"]
-            if replaces:  # it is the same phase, planned again
-                phases = [p for p in phases if p["state"] == "done"]
-            else:
-                for phase in phases:
-                    phase["state"] = "done" if phase["state"] == "now" else phase["state"]
-                phases = [p for p in phases if p["state"] == "done"]
-            if not phases:
-                phases = [{"title": one_line(title, MAX_TITLE), "state": "done"} for title in plan.before]
-            data["phases"] = [*phases, {"title": plan.phase, "state": "now"}, *({"title": one_line(title, MAX_TITLE), "state": "later"} for title in plan.later)]
+            _take_in(data, plan.epics)
+            if epic is None:
+                epic = _titled_epic(data, plan.title, ("later",)) or _new_epic(data, plan.title, by=GUIDE if source and not plan.is_new else by)
+                others = data["epics"] = [e for e in data["epics"] if e is not epic]
+                others.insert(next((n for n, e in enumerate(others) if e["state"] == "later"), len(others)), epic)
+            if names and plan.title:
+                epic.update(title=one_line(plan.title, MAX_TITLE), about=_long(plan.about) or epic["about"])
+            for other in data["epics"]:
+                if other["state"] == "now" and other is not epic:
+                    other.update(state="done", more=False)
+            known, has_own = known or epic["by"] in (USER, GUIDE), any(s["epic"] == epic["id"] and s["status"] not in ("idea", *CLOSED) for s in data["stories"])
+            epic.update(state="now" if plan.stories or has_own else "done" if known else "dropped", more=plan.more, began=epic["began"] or time.time())
+            approved = approved and known
             stories = []
             for planned in plan.stories:
                 why = planned["asks"]
@@ -371,7 +449,7 @@ class StoryBook:
             for story, planned in zip(stories, plan.stories):
                 story["after"] = [stories[n]["id"] for n in planned["after"]]
             data["stories"].extend(stories)
-            data.update(planned_by=by, source=source, is_new=plan.is_new, changes="")
+            data.update(planned_by=by, source=source, changes="")
         return stories
 
 
@@ -379,12 +457,98 @@ def _same(title: str) -> str:
     return re.sub(r"\W+", " ", title.casefold()).strip()
 
 
-def _now(data: Dict[str, Any]) -> Optional[int]:
-    return next((n for n, p in enumerate(data["phases"]) if p["state"] == "now"), None)
+# --- The epics ------------------------------------------------------------------------------------------------------
+
+
+def current(data: Mapping[str, Any]) -> Optional[Epic]:
+    return next((e for e in data["epics"] if e["state"] == "now"), None)
+
+
+def _now(data: Mapping[str, Any]) -> Optional[int]:
+    epic = current(data)
+    return epic["id"] if epic else None
+
+
+def _later(data: Mapping[str, Any]) -> List[int]:
+    return [e["id"] for e in data["epics"] if e["state"] == "later"]
+
+
+def epic_of(data: Mapping[str, Any], story: Story) -> Optional[Epic]:
+    return next((e for e in data["epics"] if e["id"] == story["epic"]), None)
+
+
+def to_divide(data: Mapping[str, Any]) -> Optional[Epic]:
+    """The epic whose turn it is to become stories, or None when the planner has to find one."""
+    now = current(data)
+    if now and (now["more"] or any(s["status"] == "proposed" for s in data["stories"])):
+        return now
+    return next((e for e in data["epics"] if e["state"] == "later"), None)
+
+
+def names_epic(data: Mapping[str, Any]) -> bool:
+    """Whether the plan says what the epic is: there is none, or it is an idea of an agent that the user wants changed."""
+    epic = to_divide(data)
+    return epic is None or (epic["by"] not in (USER, GUIDE) and any(s["status"] == "proposed" for s in data["stories"]))
+
+
+def _titled_epic(data: Mapping[str, Any], title: str, states: Tuple[str, ...]) -> Optional[Epic]:
+    return min((e for e in data["epics"] if e["state"] in states and _same(e["title"]) == _same(title)), key=lambda e: states.index(e["state"]), default=None)
+
+
+def _new_epic(data: Mapping[str, Any], title: str, **what: Any) -> Epic:
+    epic = _epic({"id": max((e["id"] for e in data["epics"]), default=0) + 1, "title": one_line(title, MAX_TITLE), "state": "later", **what, "about": _long(what.get("about"))})
+    assert epic is not None
+    return epic
+
+
+def _find_epic(data: Mapping[str, Any], number: int, states: Iterable[str]) -> Epic:
+    epic = next((e for e in data["epics"] if e["id"] == number and e["state"] != "dropped"), None)
+    if epic is None:
+        raise StoryRefused("that epic is not in the list any more")
+    if epic["state"] not in states:
+        raise StoryRefused(f"“{epic['title']}” {'is done' if epic['state'] == 'done' else 'is being built now' if epic['state'] == 'now' else 'is still to come'}")
+    return epic
+
+
+def _free_title(data: Mapping[str, Any], title: str, but: Optional[Epic] = None) -> None:
+    """Epics are told apart by their titles when a plan speaks of them."""
+    if not title:
+        raise StoryRefused("an epic needs a title")
+    other = _titled_epic(data, title, ("later", "now"))
+    if other and other is not but:
+        raise StoryRefused(f"there is an epic “{other['title']}” already")
+
+
+def _join(data: Mapping[str, Any], story: Story, epic: Optional[int]) -> None:
+    if epic is None or epic == (story["epic"] or 0):
+        return
+    if story["status"] == "proposed":
+        raise StoryRefused(f"“{story['title']}” belongs to the plan that waits for your approval")
+    story["epic"] = _find_epic(data, epic, ("later", "now"))["id"] if epic else None
+
+
+def _take_in(data: Mapping[str, Any], found: List[Dict[str, Any]]) -> None:
+    """What the guide has and the list does not, each behind the one that it follows in the guide. The user may have put
+    epics between them, or taken some out, and that stays."""
+    epics: List[Epic] = data["epics"]
+    follows: Dict[bool, Optional[Epic]] = {True: None, False: None}
+    for item in found:
+        epic = _titled_epic(data, item["title"], ("later", "now", "done", "dropped"))
+        if epic is None and len(epics) < 2 * MAX_EPICS:
+            epic = _new_epic(data, item["title"], by=GUIDE, state="done" if item["done"] else "later", about=item["about"])
+            before = follows[item["done"]]
+            at = epics.index(before) + 1 if before else 0 if item["done"] else len(epics)
+            while not item["done"] and at < len(epics) and (epics[at]["state"] in ("done", "now") or (epics[at]["by"] == USER and epics[at]["state"] == "later")):
+                at += 1
+            epics.insert(at, epic)
+        elif epic is not None and epic["by"] == GUIDE:
+            epic["about"] = epic["about"] or _long(item["about"])
+        if epic is not None:
+            follows[epic["state"] == "done"] = epic
 
 
 def _new(data: Dict[str, Any], title: str, **what: Any) -> Story:
-    story = _story({"id": data["next"], "title": one_line(title, MAX_TITLE), "status": "todo", "phase": _now(data), "added": time.time(), **what})
+    story = _story({"id": data["next"], "title": one_line(title, MAX_TITLE), "status": "todo", "epic": _now(data), "added": time.time(), **what})
     assert story is not None
     data["next"] += 1
     return story
@@ -403,33 +567,58 @@ def _find(data: Dict[str, Any], number: int, statuses: Iterable[str]) -> Story:
 # --- What is shown of it --------------------------------------------------------------------------------------------
 
 
+ORDER = ("waiting", "ready", "doing", "todo", "done")
+
+
 def view(book: Dict[str, Any]) -> Dict[str, Any]:
     """The stories as the screens show them: what needs the user first, then what is being built, the rest in the order
-    in which it will be, and what is done, the last one first."""
-    stories, now = book["stories"], _now(book)
-    known = {s["id"]: s for s in stories}
-    shown = [s for s in stories if s["status"] in ("doing", "todo", "waiting", "ready") or (s["status"] == "done" and s["phase"] == now)]
-    order = {"waiting": 0, "ready": 1, "doing": 2, "todo": 3, "done": 4}
-    first = next((s for s in sorted((s for s in shown if s["status"] == "todo"), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
-    rows = [
-        {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "phase", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch")},
-         "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, **_offered(s)}
-        for s in sorted(shown, key=lambda s: (order[s["status"]], -s["ended"] if s["status"] == "done" else 0))
-    ]
-    phases = []
-    for n, phase in enumerate(book["phases"]):
-        mine = [s for s in stories if s["phase"] == n and s["status"] not in ("idea", "proposed", "dropped")]
-        phases.append({**phase, "done": sum(s["status"] == "done" for s in mine), "total": len(mine)})
-    done = sum(s["status"] == "done" for s in shown)
+    in which it will be, and what is done, the last one first. Those of an epic that is still to come are with it."""
+    stories, epic, later = book["stories"], current(book), _later(book)
+    since = epic["began"] if epic else 0.0
+    now = epic["id"] if epic else None
+    rows = _rows(book, [s for s in stories if s["epic"] not in later and (s["status"] in ORDER[:4] or (s["status"] == "done" and (s["epic"] == now or (s["epic"] is None and s["ended"] >= since))))])
     proposed = [s for s in stories if s["status"] == "proposed"]
     places = {s["id"]: n for n, s in enumerate(proposed, 1)}
+    divided = to_divide(book)
+    loose = [s for s in stories if s["epic"] is None and s["status"] in ORDER]
     return {
-        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "source": book["source"], "phases": phases, "stories": rows, "done": done, "total": len(shown),
-        "needs": sum(s["status"] in ("waiting", "ready") for s in shown) + bool(proposed and not book["changes"]),
+        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "source": book["source"], "stories": rows, "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
+        "epics": _epics(book), "epic": now, "divided": divided["id"] if divided else None, "loose": {"done": sum(s["status"] == "done" for s in loose), "total": len(loose)},
+        "needs": sum(s["status"] in ("waiting", "ready") for s in rows) + bool(proposed and not book["changes"]),
         "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],
-        "planned_by": book["planned_by"], "is_new": book["is_new"], "changes": book["changes"],
+        "planned_by": book["planned_by"], "is_new": epic is not None and epic["by"] not in (USER, GUIDE), "changes": book["changes"],
         "ideas": [{"id": s["id"], "status": "idea", "title": s["title"], "about": s["about"], "done_when": s["done_when"], "by": s["by"], "why": s["why"], "after": [], **_offered(s)} for s in stories if s["status"] == "idea"],
     }
+
+
+def stories_of(book: Dict[str, Any], epic: int) -> List[Dict[str, Any]]:
+    """All the stories of an epic, or with 0 those that are in none, as `view` shows them."""
+    return _rows(book, [s for s in book["stories"] if s["epic"] == (epic or None) and s["status"] in ORDER])
+
+
+def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
+    known, later = {s["id"]: s for s in book["stories"]}, _later(book)
+    first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
+    return [
+        {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "epic", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch")},
+         "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, **_offered(s)}
+        for s in sorted(shown, key=lambda s: (ORDER.index(s["status"]), -s["ended"] if s["status"] == "done" else 0))
+    ]
+
+
+def _epics(book: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The epics with how far each one is. `open` is one that another came after while a story of it waits."""
+    rows = []
+    for number, epic in enumerate((e for e in book["epics"] if e["state"] != "dropped"), 1):
+        mine = [s["status"] for s in book["stories"] if s["epic"] == epic["id"] and s["status"] not in ("idea", "dropped")]
+        done, state = mine.count("done"), epic["state"]
+        if state != "later":
+            state = "done" if done == len(mine) and not epic["more"] else "now" if state == "now" else "open"
+        rows.append({
+            "id": epic["id"], "number": number, "title": epic["title"], "about": epic["about"], "by": epic["by"], "state": state, "more": epic["more"],
+            "done": done, "total": len(mine) - mine.count("proposed"), "needs": sum(status in ("waiting", "ready") for status in mine),
+        })
+    return rows
 
 
 def _offered(story: Story) -> Dict[str, Any]:
@@ -466,15 +655,16 @@ def when_done(story: Mapping[str, Any], begins: str) -> str:
 IDEA_LINE = "`OVERSEER_IDEA: <a title of a few words> | <what there is today, what to do and why, for somebody who did not see this work>`, all in that one line"
 
 
-def goal_of(story: Story, phase: str, extra: str = "") -> str:
+def goal_of(story: Story, epic: Optional[Epic], extra: str = "") -> str:
     """The story as the goal of a turn. The reviewer judges the work against it too."""
     parts = [f"Build this story, and nothing beyond it: **{story['title']}**"]
     if story["about"]:
         parts.append(story["about"])
     if story["done_when"]:
         parts.append(when_done(story, "It is done when"))
-    if phase:
-        parts.append(f"It is part of the phase “{phase}” of the guide.")
+    if epic:
+        about = "\n".join(f"> {line}".rstrip() for line in epic["about"].splitlines())
+        parts.append(f"It is part of the epic “{epic['title']}”, which has other stories too." + (f" What the epic is about, to understand the story and not to build more than it:\n\n{about}" if about else ""))
     if story["said"]:
         parts.append(f"What the user says about it:\n\n{story['said']}")
     if extra:
@@ -507,36 +697,43 @@ def ci_problem(name: str, log: str, url: str) -> str:
 
 
 def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem: str = "") -> str:
-    stories = book["stories"]
-    phase_now = next((p["title"] for p in book["phases"] if p["state"] == "now"), "")
+    stories, epic, names = book["stories"], to_divide(book), names_epic(book)
     proposed = [s for s in stories if s["status"] == "proposed"]
-    if proposed:  # it is planned again
-        phase_now = ""
-    earlier = [p["title"] for p in book["phases"] if p["state"] == "done"] + ([phase_now] if phase_now else [])
     unfinished = [s for s in stories if s["status"] in ("todo", "doing", "waiting", "ready")]
     done = [s["title"] for s in stories if s["status"] == "done"][-60:]
+    epics = [e for e in book["epics"] if e is not epic]
+    bare = [e for e in book["epics"] if e["by"] == GUIDE and not e["about"] and e["state"] in ("now", "later")] if guide else []
 
     def listed(title: str, lines: List[str]) -> List[str]:
         return ["", title, "", *(f"- {line}" for line in lines)] if lines else []
 
-    where = f"Read the guide `{guide}` to its end, then" if guide else "There is no guide, so"
+    def told(story: Story) -> str:
+        notes = [f"part of the epic “{of['title']}”" if (of := epic_of(book, story)) else "", f"waits for the user: {story['why']}" if story["status"] == "waiting" and story["why"] else ""]
+        return story["title"] + (f" ({', '.join(filter(None, notes))})" if any(notes) else "")
+
+    says = {"done": "done, or being finished", "now": "the one before this", "later": "comes later", "dropped": "the user took it out: leave it out"}
+    where = f"Read the guide `{guide}` to its end, then look" if guide else "There is no guide, so look"
     return "\n".join([
-        "Plan the next phase of this project: divide it into stories, which other agents then build one by one. This turn only plans, so change no file.",
+        f"{'Divide the epic below' if epic else 'Find the next epic of this project, and divide it'} into stories, which other agents then build one by one. This turn only plans, so change no file.",
         "",
-        f"{where} look at the code and at the last commits, to know what is there already.",
-        *listed("### Phases that were planned before", [f"{title} (planned already: do not plan it again)" for title in earlier]),
+        "An epic is a larger result that the project wants, such as a phase of its guide. The epics are built one at a time, in their order.",
+        "",
+        f"{where} at the code and at the last commits, to know what is there already.",
+        *(["", "### The epic", "", f"**{epic['title']}**{' (the user wrote it, so what it says is what they want)' if epic['by'] == USER else ''}", *(["", epic["about"]] if epic["about"] else [])] if epic else []),
+        *(["", "It was divided before, and those stories are built. Plan what is still missing."] if epic and epic["more"] and not proposed else []),
+        *listed("### The other epics, in their order" if epic else "### The epics so far, in their order", [f"{e['title']} ({says[e['state']]})" for e in epics]),
         *listed("### Stories that are done", done),
-        *listed("### Stories that are not finished, and that nobody should plan again", [f"{s['title']}{f' (waits for the user: ' + s['why'] + ')' if s['status'] == 'waiting' and s['why'] else ''}" for s in unfinished]),
+        *listed("### Stories that are not finished, and that nobody should plan again", [told(s) for s in unfinished]),
         *(["", "### The plan that you change", "", "```json", json.dumps([{"title": s["title"], "about": s["about"], "done_when": s["done_when"].splitlines(), "asks": s["why"], "options": s["options"], "recommended": s["recommended"]} for s in proposed], ensure_ascii=False, indent=1), "```"] if proposed else []),
         *(["", "What the user wants changed in it. What they do not mention stays as it is:", "", changes] if changes else []),
         *(["", f"Your last answer could not be used: {problem}. Answer again, complete."] if problem else []),
         "",
         "### What a story is",
         "",
-        f"- Something that works for whoever uses the project, built and checked by itself in one to three turns of an agent. A phase has between 2 and {MAX_PLANNED} of them.",
+        "- Something that works for whoever uses the project, built and checked by itself in one to three turns of an agent.",
         "- It has one scope: one result, which can be reviewed, merged and undone without the others. If its title needs an `and` or a list, or if one part of it would be of use without the rest, it is more than one story. "
         "Never put things together because they are small, alike or in the same file: the same change in four places that do not need each other is four stories.",
-        "- When a phase has more of them than that, plan the first ones: the rest is planned after these are done.",
+        f"- An epic has as many of them as it needs, and one answer has up to {MAX_PLANNED}. When there are more, plan the first ones and say `\"more\": true`: the rest is planned after these are done.",
         "- Its title says what is there afterwards, in a few words, and not how it is made.",
         "- `about` is the story itself, in Markdown, for the user who reads it and for the agent who builds it without having seen this conversation. It has these parts, with their headings in the language of the guide:",
         "    - `## Context`: why it is worth doing now and what is there today, with the paths and the documents that matter.",
@@ -549,24 +746,34 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         f"- With `asks` come its `options`, from 2 to {MAX_OPTIONS}, each a whole answer in a few words, and the number of the one that you recommend (0 for none). The user picks one or answers in words. "
         "When a picture or a sound that is in the project already shows what an option is, its path goes into `media`.",
         "- Do not ask now what the user can only judge later. When an earlier story prepares what there is to choose from, such as drafts, that story asks for the choice at its end, and the ones after it have no `asks` about it.",
-        "- They are in the language of the guide.",
+        "- They are in the language of the guide, or in the one of the epic when the user wrote it." if epic and epic["by"] == USER else "- They are in the language of the guide.",
+        *([
+            "",
+            "### The rest of the guide",
+            "",
+            "`epics` has the phases of the guide that are not among the epics above, in the order of the guide, whether they are done or still to come. One that is there in other words is there. "
+            "`about` tells the user in one to four sentences what the phase brings and what it covers, from what the guide says. When all of them are there, the list is empty.",
+            *([f"These have no such text yet, so put them into the list too, with the title as it is here: {'; '.join(e['title'] for e in bare)}."] if bare else []),
+        ] if guide else []),
         "",
         "### What to answer",
         "",
-        "One or two sentences about the phase, and then exactly one JSON block:",
+        "One or two sentences about the epic, and then exactly one JSON block:",
         "",
         "```json",
-        '{"phase": "name of the phase", "before": ["phases of the guide that are done"], "later": ["phases of the guide that come after it"], "new_plan": false,',
+        "{" + ('' if not names else '"epic": {"title": "name of the epic", "about": "what it brings and what it covers, in one to four sentences"}, ') + ('"epics": [{"title": "…", "about": "…", "done": false}], ' if guide else "") + '"more": false,' + (' "new_plan": false,' if names else ""),
         ' "stories": [{"title": "…", "about": "## Context\\n\\n…\\n\\n## What to do\\n\\n…", "done_when": ["…", "…"], "after": [], "asks": ""}, {"title": "…", "about": "…", "done_when": ["…", "…"], "after": [1], "asks": "…?", "options": [{"text": "…", "media": ""}, {"text": "…", "media": ""}], "recommended": 1}]}',
         "```",
         "",
-        "When everything in the guide is done, propose what the project needs most now, with `\"new_plan\": true`: the user approves it before anything is built. "
-        "If there is nothing worth doing, answer `{\"phase\": \"\", \"stories\": [], \"nothing\": \"why\"}`.",
+        "When the project has all of this epic already, answer `{\"stories\": [], \"nothing\": \"why\"}`: the next epic comes then." if not names else
+        ("The epic is the first phase of the guide that is not done. When everything in the guide is done, propose" if guide else "Propose") + " what the project needs most now, with `\"new_plan\": true`: the user approves it before anything is built. "
+        "If there is nothing worth doing, answer `{\"stories\": [], \"nothing\": \"why\"}`.",
     ])
 
 
-def read_plan(text: str) -> Plan:
-    """The plan in the answer of the planner. Raises PlanProblem with what is wrong with it."""
+def read_plan(text: str, *, names: bool) -> Plan:
+    """The plan in the answer of the planner, which has to name the epic as well when `names_epic`. Raises PlanProblem with
+    what is wrong with it."""
     blocks = _FENCE_RE.findall(text)
     if not blocks and "{" in text:
         blocks = [text[text.index("{") : text.rindex("}") + 1]] if "}" in text else []
@@ -579,32 +786,29 @@ def read_plan(text: str) -> Plan:
     if not isinstance(data, dict) or not isinstance(data.get("stories"), list):
         raise PlanProblem("it has no JSON block with a list of `stories`")
 
-    def titles(name: str) -> List[str]:
-        return [title for title in (one_line(t, MAX_TITLE) for t in data[name] if isinstance(t, str)) if title][:30] if isinstance(data.get(name), list) else []
+    def named(raw: Any) -> Tuple[str, str]:
+        given = raw if isinstance(raw, dict) else {"title": raw}
+        title, whole = titled(given["title"]) if isinstance(given.get("title"), str) else ("", "")
+        return title, _long("\n\n".join(filter(None, (whole, given["about"] if isinstance(given.get("about"), str) else ""))))
 
+    epics = [{"title": title, "about": about, "done": isinstance(raw, dict) and raw.get("done") is True} for raw in (data["epics"] if isinstance(data.get("epics"), list) else [])[:MAX_EPICS] for title, about in [named(raw)] if title]
+    title, about = named(data.get("epic"))
     if not data["stories"]:
-        return Plan("", [], [], [], False, one_line(data.get("nothing"), MAX_LINE) or "The planner found nothing left to do")
-    phase = one_line(data.get("phase"), MAX_TITLE)
-    if not phase:
-        raise PlanProblem("`phase` has no name")
+        return Plan("", "", epics, [], False, False, one_line(data.get("nothing"), MAX_LINE) or "The planner found nothing left to do")
+    if names and not title:
+        raise PlanProblem("`epic` has no title")
     if len(data["stories"]) > MAX_PLANNED:
-        raise PlanProblem(f"it has {len(data['stories'])} stories, and {MAX_PLANNED} is the most for a phase")
+        raise PlanProblem(f"it has {len(data['stories'])} stories, and {MAX_PLANNED} is the most for one answer")
     stories: List[Dict[str, Any]] = []
     for number, raw in enumerate(data["stories"], 1):
-        title, whole = titled(raw["title"]) if isinstance(raw, dict) and isinstance(raw.get("title"), str) else ("", "")
-        done_when = criteria(raw.get("done_when")) if title else ""
-        if not title or not done_when:
+        name, text = named(raw) if isinstance(raw, dict) else ("", "")
+        done_when = criteria(raw.get("done_when")) if name else ""
+        if not name or not done_when:
             raise PlanProblem(f"story {number} needs a `title` and a `done_when`")
         after = raw.get("after") if isinstance(raw.get("after"), list) else []
         if not all(type(n) is int and 1 <= n < number for n in after):
             raise PlanProblem(f"`after` of story {number} may only have the numbers of stories before it")
         asks = one_line(raw.get("asks"), MAX_LINE)
         options = _options(raw.get("options")) if asks else []
-        stories.append({"title": title, "about": _long("\n\n".join(filter(None, (whole, raw["about"] if isinstance(raw.get("about"), str) else "")))), "done_when": done_when, "after": sorted({n - 1 for n in after}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
-    return Plan(phase, titles("before"), titles("later"), stories, data.get("new_plan") is True, "")
-
-
-def phase_of(book: Dict[str, Any], story: Story) -> str:
-    n = story["phase"]
-    return book["phases"][n]["title"] if n is not None and n < len(book["phases"]) else ""
-
+        stories.append({"title": name, "about": text, "done_when": done_when, "after": sorted({n - 1 for n in after}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
+    return Plan(title, about, epics, stories, data.get("more") is True, names and data.get("new_plan") is True, "")

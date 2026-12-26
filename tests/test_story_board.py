@@ -12,8 +12,8 @@ from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from overseer.orchestrator import Overseer
-from overseer.stories import Plan, StoryBook, view
-from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, idea_rows, show, story_rows, usage
+from overseer.stories import Plan, StoryBook, stories_of, view
+from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, epic_rows, idea_rows, one_epic, show, story_rows, usage
 from overseer.ui import visible_len
 
 from .helpers import CliCase, Harness, implement_then_approve, run_repl
@@ -24,7 +24,8 @@ PR = {"number": 14, "url": "https://github.com/ada/bay/pull/14"}
 
 def plan(*titles: str, asks: str = "", new: bool = False) -> Plan:
     stories = [{"title": t, "done_when": f"{t} is there", "after": [n - 1] if n else [], "asks": asks if n == 0 else ""} for n, t in enumerate(titles)]
-    return Plan("The bay at night", ["The pier"], ["The fair"], stories, new, "")
+    epics = [{"title": "The pier", "about": "", "done": True}, {"title": "The fair", "about": "## Stands\n\nIn winter.", "done": False}]
+    return Plan("A shop" if new else "The bay at night", "Lamps and stars.", [] if new else epics, stories, False, new, "")
 
 
 class BoardCase(unittest.TestCase):
@@ -57,7 +58,8 @@ class TestRows(BoardCase):
 
     def test_all_of_one_story(self) -> None:
         def read(number: int, **what: Any) -> str:
-            self.book.update(number, **what)
+            if what:
+                self.book.update(number, **what)
             return "\n".join(show(self.book, str(number), opened=[], doing=None, cols=60, shell=False, color=False) or [])
 
         self.plan("A lamp", "A bell", approved=True)
@@ -65,11 +67,11 @@ class TestRows(BoardCase):
         said = read(1, about=about, done_when="It is lit at dusk\nIt goes out", status="waiting", why="White or amber?", options=[{"text": "White"}, {"text": "Amber"}], recommended=2)
         self.assertEqual(said, "\n".join([
             "  A lamp   needs you", "", "  ! White or amber?", "    A  White", "    B  Amber (recommended)", "", "  Context", "",
-            "  The pier is dark at night, and whoever comes home late", "  falls into the water.", "", "  - A step", "", "  Done when", "  ○ It is lit at dusk", "  ○ It goes out",
+            "  The pier is dark at night, and whoever comes home late", "  falls into the water.", "", "  - A step", "", "  Done when", "  ○ It is lit at dusk", "  ○ It goes out", "", "  Epic 2: The bay at night",
         ]))
-        self.assertIn("after A lamp", read(2))
+        self.assertIn("Epic 2: The bay at night · after A lamp", " ".join(read(2).split()))
         done = read(1, status="done", ended=NOW, options=[], built_by=["codex"], reviewed_by=["claude"], pr=PR, said="Which?\nAnswer: Amber")
-        for part in ("  ✓ It goes out", "  What you said\n  Which?\n  Answer: Amber", "built by Codex · reviewed by Claude", "https://github.com/ada/bay/pull/14"):
+        for part in ("  ✓ It goes out", "  What you said\n  Which?\n  Answer: Amber", "Epic 2: The bay at night · built by Codex · reviewed by\n  Claude", "https://github.com/ada/bay/pull/14"):
             self.assertIn(part, done)
         self.assertIn("There is no story 9", "\n".join(show(self.book, "9", opened=[], doing=None, cols=60, shell=False, color=False) or []))
         self.plan("A gull", approved=False, asks="Big?")
@@ -80,22 +82,23 @@ class TestRows(BoardCase):
         doing = Doing(2, ["Write", "Check", "Review", "CI", "Merge"], "Review", "codex")
         text = "\n".join(self.rows(doing=doing))
         for said in (
-            "  Stories   The bay at night, phase 2 of 3 · 1 of 6 done",
-            "  ! The harbor bell   Which bell should ring?\n    /stories reply 4 <answer>",
-            "GitHub asks for a second approval. Pull request 14 waits for you to merge it\n    https://github.com/ada/bay/pull/14",
-            "  ! A gull            Its branch waits for you to merge it\n    overseer/a-gull\n    /stories merged 6, once it is",
-            "  ◈ Fishing boats come home at dusk   pull request 14\n    Write ─ Check ─ Codex reviews ─ CI ─ Merge",
-            "  ○ Stars over the bay   after Fishing boats come home at dusk",
-            "  ✓ Windows light up one by one   pull request 13 · merged ",
+            "  Stories   Epic 2: The bay at night · 1 of 6 done",
+            "  ! 4  The harbor bell   Which bell should ring?\n       /stories reply 4 <answer>",
+            "GitHub asks for a second approval. Pull request 14 waits for you to merge it\n       https://github.com/ada/bay/pull/14",
+            "  ! 6  A gull            Its branch waits for you to merge it\n       overseer/a-gull\n       /stories merged 6, once it is",
+            "  ◈ 2  Fishing boats come home at dusk   pull request 14\n       Write ─ Check ─ Codex reviews ─ CI ─ Merge",
+            "  ○ 3  Stars over the bay   after Fishing boats come home at dusk",
+            "  ✓ 1  Windows light up one by one   pull request 13 · merged ",
+            "  Then comes Epic 3: The fair   /stories epics",
             "  1 idea from the agents: /stories ideas",
         ):
             self.assertIn(said, text)
         self.assertIn("overseer stories reply 4 <answer>", "\n".join(self.rows(shell=True)))
         self.assertIn("It is not finished. The next run goes on with it", "\n".join(self.rows()))
         self.book.update(4, options=[{"text": "The bell of the ship", "media": ""}, {"text": "The bell of the church", "media": ""}], recommended=1)
-        self.assertIn("Which bell should ring?\n    A  The bell of the ship (recommended)\n    B  The bell of the church\n    /stories reply 4 <A, B, or in words>", "\n".join(self.rows()))
+        self.assertIn("Which bell should ring?\n       A  The bell of the ship (recommended)\n       B  The bell of the church\n       /stories reply 4 <A, B, or in words>", "\n".join(self.rows()))
         self.book.update(4, decisions=["bell"], options=[])
-        self.assertIn("Which bell should ring?\n    /decisions", "\n".join(self.rows(opened=["bell"])))
+        self.assertIn("Which bell should ring?\n       /decisions", "\n".join(self.rows(opened=["bell"])))
 
     def test_it_fits_in_every_terminal(self) -> None:
         self.fill()
@@ -105,6 +108,7 @@ class TestRows(BoardCase):
         for cols in (40, 57, 80, 100, 160):
             for color in (True, False):
                 rows = [*self.rows(cols=cols, doing=doing, color=color), *idea_rows(told, cols=cols, shell=True, color=color), *asks_row(told, [], cols=cols, color=color)]
+                rows += [*epic_rows(told, cols=cols, shell=True, color=color), *one_epic(told, 2, stories_of(self.book.read(), told["epic"]), cols=cols, color=color)]
                 rows += [usage(shell=shell, cols=cols) for shell in (True, False)]
                 for row in "\n".join(rows).splitlines():
                     self.assertLessEqual(visible_len(row), cols, row)
@@ -116,12 +120,50 @@ class TestRows(BoardCase):
             self.assertIn(said, text)
         self.book.ask_changes("Only the lamp")
         self.assertIn("Your changes go to the planner: Only the lamp", "\n".join(self.rows()))
+        self.book.remove_epic(2)
+        self.book.remove_epic(3)
         self.plan("A shop", approved=False, new=True)
         self.assertIn("1 story to approve   proposed by Codex\n", "\n".join(self.rows()))
 
     def test_nothing_yet(self) -> None:
-        self.assertEqual(self.rows(), ["  Stories   none yet", "", "  /stories start plans the next phase and shows it to you. /stories add puts one of yours in"])
-        self.assertIn("overseer continue --stories plans", " ".join(row.strip() for row in self.rows(shell=True)))
+        self.assertEqual(self.rows(), ["  Stories   none yet", "", "  /stories start divides the next epic and shows you the stories. /stories add puts one of yours in"])
+        self.assertIn("overseer continue --stories divides", " ".join(row.strip() for row in self.rows(shell=True)))
+
+    def test_the_epics(self) -> None:
+        def shown(what: str, cols: int = 90) -> str:
+            return "\n".join(show(self.book, what, opened=[], doing=None, cols=cols, shell=False, color=False) or [])
+
+        self.assertIn("  Epics   none yet\n\n  The phases of the guide become epics with the first plan.", shown("epics"))
+        self.plan("A lamp", "A bell")
+        self.book.update(1, status="done", ended=NOW)
+        self.book.add_epic("Boats", "They come home.")
+        self.book.add("A boat", epic=4)
+        self.book.add("Loose", epic=0)
+        self.assertEqual(shown("epics"), "\n".join([
+            "  Epics   1 of 4 done", "",
+            "  ✓ 1  The pier",
+            "  ◈ 2  The bay at night   1 of 2 done",
+            "  ○ 3  Boats              next, 1 story so far, yours",
+            "  ○ 4  The fair", "",
+            "  /stories epic <number> reads one, /stories epic add <title> adds one of yours",
+        ]))
+        self.assertEqual(shown("epic 3"), "\n".join([
+            "  Epic 3: Boats   still to come · 1 story so far · yours", "", "  They come home.", "", "  Stories", "  ○ 3  A boat", "", "  An agent divides it into stories when its turn comes",
+        ]))
+        self.assertIn("being built now · 1 of 2 done · from the guide\n\n  Lamps and stars.\n\n  Stories\n  ○ 2  A bell\n  ✓ 1  A lamp", shown("EPIC 2"))
+        self.assertIn("  Stands\n\n  In winter.", shown("epic 4"))
+        self.assertIn("There is no epic 5", shown("epic 5"))
+        self.assertIn("  ○ 4  Loose    next, no epic\n", "\n".join(self.rows()))
+        self.assertIn("A boat   in the list", shown("3"))
+        self.book.update(2, status="waiting", why="Which?")
+        self.assertIn("1 of 2 done, 1 needs you", shown("epics"))
+        # The count is of the epic alone, and what is in another place says so
+        self.book.update(4, status="done", ended=NOW)
+        rows = "\n".join(self.rows())
+        self.assertIn("Epic 2: The bay at night · 1 of 2 done\n", rows)
+        self.assertRegex(rows, r"✓ 4  Loose +done [0-9:]+, no epic\n")
+        self.book.update(4, status="waiting", why="Which?")
+        self.assertIn("! 4  Loose    Which?  no epic\n", "\n".join(self.rows()))
 
     def test_which_step_a_story_is_at(self) -> None:
         self.plan("A")
@@ -172,12 +214,19 @@ class TestCommands(BoardCase):
         self.do("deliver pr")
         self.assertEqual(self.do("merge overseer", running=True), "  ✓ Overseer merges a pull request once it passes  From the next run on")
         self.do("merge me")
+        self.assertEqual(self.do("epic add Boats | They come home."), "  ✓ Added: “Boats” is epic 3 now  /stories epics")
+        self.assertEqual(self.do("epic down 3"), "  ✓ Moved: “Boats” is epic 4 now  /stories epics")
+        self.assertEqual(self.do("epic UP 4", shell=True), "  ✓ Moved: “Boats” is epic 3 now  overseer stories epics")
+        self.assertEqual(self.do("move 1 3"), "  ✓ “A” is in “Boats” now")
+        self.assertEqual(self.do("move 1 0"), "  ✓ “A” is in no epic now")
+        self.assertEqual(self.do("epic remove 3"), "  ✓ Taken out: “Boats”  /stories epics")
         self.assertEqual({k: self.book.read()[k] for k in ("deliver", "merge")}, {"deliver": "pr", "merge": "you"})
 
     def test_what_is_wrong_is_said(self) -> None:
         for line, said in (
             ("reply", "Usage: /stories reply <number> [answer]"), ("remove A", "Usage: /stories remove <number>"), ("add", "Usage: /stories add <story>"), ("deliver", "Usage: /stories deliver <main|pr>"),
             ("deliver ftp", "Usage: /stories deliver <main|pr>"), ("explode 1", "There is no `/stories explode`"), ("remove 9", "There is no story 9"), ("approve", "No story waits for your approval"),
+            ("epic", "Usage: /stories epic <number>"), ("epic up", "Usage: /stories epic up <number>"), ("epic add", "Usage: /stories epic add <title>"), ("epic remove 9", "There is no epic 9"), ("move 1", "Usage: /stories move <number> <epic>"),
         ):
             with self.subTest(line=line):
                 self.assertIn(said, self.do(line))
@@ -210,7 +259,7 @@ class TestWhereTheyAreTyped(BoardCase):
             run_repl(self.h.ov, ["/stories add Ring the bell", "/stories", "/stories start", "/stories nonstop"])
         said = self.h.out.getvalue()
         self.assertIn("Added “Ring the bell”", said)
-        self.assertIn("○ Ring the bell", said)
+        self.assertIn("○ 1  Ring the bell", said)
         self.assertEqual([c.kwargs["always"] for c in ran.call_args_list], [False, True])
         self.assertTrue(all(c.kwargs["stories"] for c in ran.call_args_list))
         self.assertEqual((self.book.read()["way"], self.h.calls), ("stories", []))
@@ -261,7 +310,7 @@ class TestShell(CliCase):
         self.assertEqual(self.run_("stories", "add", "Ring", "the", "bell")[0], 0)
         self.assertEqual([s["title"] for s in self.told()["stories"]], ["Ring the bell"])
         code, out, _ = self.run_("stories")
-        self.assertEqual((code, "○ Ring the bell" in out), (0, True), out)
+        self.assertEqual((code, "○ 1  Ring the bell" in out), (0, True), out)
         code, out, _ = self.run_("stories", "remove", "9")
         self.assertEqual((code, "There is no story 9" in out), (1, True), out)
         code, _, err = self.run_("stories", "nonstop")

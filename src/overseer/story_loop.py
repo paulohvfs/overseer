@@ -1,4 +1,4 @@
-"""The run that builds story by story: it plans the phase, builds one story at a time with the loop of `Overseer`, and
+"""The run that builds story by story: it divides the epics into stories, builds one story at a time with the loop of `Overseer`, and
 delivers each one, straight to the branch or as a pull request that waits for CI.
 
 A story that needs the user is set aside, so that the others go on. What was made of it waits on its own branch.
@@ -18,14 +18,16 @@ from .stories import (
     StoryBook,
     ci_problem,
     done_when_in,
-    when_done,
+    epic_of,
     goal_of,
     ideas_in,
-    phase_of,
+    names_epic,
     plan_request,
     read_plan,
     rules_of,
     slug,
+    to_divide,
+    when_done,
 )
 from .ui import format_notice, format_rule, plain_line, supports_color
 from .words import listed, name_of, plural, span
@@ -58,7 +60,7 @@ class StoryTurns:
 
     def goal(self) -> str:
         data, story = self._story()
-        return goal_of(story, phase_of(data, story), self.extra)
+        return goal_of(story, epic_of(data, story), self.extra)
 
     def rules(self) -> List[str]:
         return rules_of(self._story()[1], nonstop=bool(self._overseer._always))
@@ -116,7 +118,7 @@ class StoryLoop:
     # --- The run
 
     def run(self, *, draw_header: bool, auto_cross_review: Optional[bool]) -> List["TurnOutcome"]:
-        """Builds one story, or with a nonstop run one after the other, phase after phase."""
+        """Builds one story, or with a nonstop run one after the other, epic after epic."""
         o = self.o
         self._options = {"max_steps": None, "auto_cross_review": auto_cross_review}
         problem = self._problem()
@@ -198,18 +200,20 @@ class StoryLoop:
                 if not o._goes_on() or not self._rest("The plan waits for your approval", "approve", tell=False):
                     break
                 continue
-            now = next((n for n, p in enumerate(data["phases"]) if p["state"] == "now"), None)
-            behind = [s for s in stories if s["status"] in ("todo", "waiting") and now is not None and s["phase"] is not None and s["phase"] < now]
+            earlier = [e["id"] for e in data["epics"] if e["state"] == "done"]
+            behind = [s for s in stories if s["status"] in ("todo", "waiting") and s["epic"] in earlier]
             if not data["changes"] and (ready or behind or (waiting and not o._goes_on())):
                 self._tell(self._what_waits(ready, waiting), "warn", more="/stories shows them")
                 if not o._goes_on() or not self._rest(self._what_waits(ready, waiting), "merge" if ready else "stories", tell=False):
                     break
                 continue
             done = sum(s["status"] == "done" for s in stories)
-            planned = "nothing" if done == self._nothing_since and not data["changes"] else self._plan()
+            planned = "nothing" if done == self._nothing_since and not data["changes"] and not to_divide(data) else self._plan()
             self._nothing_since = done if planned == "nothing" else -1  # nor is it asked again until there is more
             if planned == "stopped":
                 return
+            if planned == "none here":  # so the epic after it has its turn
+                continue
             if planned == "nothing" and waiting and o._goes_on():
                 if not self._rest(self._what_waits([], waiting), "stories"):
                     break
@@ -345,8 +349,9 @@ class StoryLoop:
                     self._github.drop_branch(story["branch"])
         self.book.update(story["id"], status="done", ended=time.time(), stage="", why="", sha=(pull.merged_as if pull else "") or story["built"])
         data = self.book.read()
-        mine = [s for s in data["stories"] if s["phase"] == story["phase"] and s["status"] in ("todo", "doing", "waiting", "ready", "done")]
-        self._tell(f"“{story['title']}” is done. That makes {sum(s['status'] == 'done' for s in mine)} of {len(mine)}", "ok", about="story")
+        epic = epic_of(data, story)
+        mine = [s for s in data["stories"] if s["epic"] == story["epic"] and s["status"] in ("todo", "doing", "waiting", "ready", "done")]
+        self._tell(f"“{story['title']}” is done." + (f" That makes {sum(s['status'] == 'done' for s in mine)} of {len(mine)} in “{epic['title']}”" if epic else ""), "ok", about="story")
         return "done"
 
     # --- Its branch and its pull request
@@ -563,18 +568,23 @@ class StoryLoop:
         self._tell("CI passed", "ok", about="checks")
         return "passed", seen, None
 
-    # --- The plan of a phase
+    # --- The plan of an epic
 
     def _plan(self) -> str:
-        """Returns planned, nothing or stopped."""
+        """Returns planned, nothing, stopped, or `none here` when the epic turned out to have nothing to build."""
         o, problem = self.o, ""
         guide = find_guide(o.config).path
         o._emit("")
         o._emit(format_rule("Plan", cols=o._cols(), color=supports_color(o.out)))
-        self._tell("The next phase is divided into stories", about="story")
+        told: Optional[str] = None
         tries = 0
         while True:
             data = self.book.read()
+            epic, names = to_divide(data), names_epic(data)
+            what = f"“{epic['title']}” is divided into stories" if epic else "The next epic is planned"
+            if what != told:
+                self._tell(what, about="epic")
+            told = what
             with o._listening():
                 outcome = o.ask(plan_request(data, guide=guide, changes=data["changes"], problem=problem), role="plan", record_user_turn=False, gate_turn="plan")
             if self._asked_to_end():
@@ -586,11 +596,15 @@ class StoryLoop:
             if not outcome.ok or outcome.status != "DONE":
                 o.loop_failed = True
                 self._outcomes = [outcome]
-                self._tell(f"The phase was not planned: {outcome.pause_reason or outcome.status}", "error")
+                self._tell(f"The epic was not divided into stories: {outcome.pause_reason or outcome.status}", "error")
                 return "stopped"
             try:
-                plan = read_plan(outcome.response_text)
-                break
+                plan = read_plan(outcome.response_text, names=names)
+                now = self.book.read()
+                if (to_divide(now), now["changes"]) == (epic, data["changes"]):
+                    break
+                problem = ""
+                self._tell("You changed the epics meanwhile, so this plan is made again", "warn")
             except PlanProblem as exc:
                 problem, tries = str(exc), tries + 1
                 if tries >= 2:
@@ -599,12 +613,15 @@ class StoryLoop:
                     self._tell(f"The plan could not be used: {problem}", "error")
                     return "stopped"
         self._outcomes = [outcome]
-        if not plan.stories:
+        if not plan.stories and not epic:
             self._tell(f"Nothing is left to plan: {plan.nothing}", "ok")
             return "nothing"
-        approved = o._goes_on() and bool(guide) and not plan.is_new and not data["changes"]
-        made = self.book.planned(plan, by=outcome.provider, source=guide, approved=approved)
-        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{plan.phase}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story")
+        made = self.book.planned(plan, by=outcome.provider, source=guide, approved=o._goes_on() and not data["changes"])
+        if not made:
+            self._tell(f"“{epic['title'] if epic else plan.title}” needs no more stories: {plan.nothing}", "ok", about="epic")
+            return "none here"
+        of = epic_of(self.book.read(), made[0])
+        self._tell("\n".join([f"{plural(len(made), 'story', 'stories')} for “{of['title'] if of else plan.title}”", *(f"{n}  {s['title']}" for n, s in enumerate(made, 1))]), "ok", about="story")
         return "planned"
 
 

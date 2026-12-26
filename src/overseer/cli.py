@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cont.add_argument("goal", nargs="*", help="Optional goal override")
     how_far = p_cont.add_mutually_exclusive_group()
     how_far.add_argument("--max-steps", type=int, help="Maximum autonomous steps per run (default: no limit)")
-    p_cont.add_argument("--stories", action="store_true", help="Go story by story: plan the next phase, and build one story, or with --always one after the other")
+    p_cont.add_argument("--stories", action="store_true", help="Go story by story: divide the next epic into stories, and build one, or with --always one after the other")
     p_cont.add_argument("--deliver", choices=DELIVERIES, help="With --stories: send each story straight to the branch (main), or as a pull request (pr). It is remembered")
     p_cont.add_argument("--merge", choices=MERGERS, help="With --deliver pr: who merges a pull request that passes. It is remembered")
     how_far.add_argument("--always", action="store_true", help="Keep going: wait when nobody has quota, and begin again after a pause, until nothing is left to do")
@@ -102,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ans.add_argument("note", nargs="*", help="Optional note")
 
     p_stories = sub.add_parser("stories", help="Show the stories of the project, or change them: `overseer stories help`")
-    p_stories.add_argument("words", nargs="*", metavar="command", help="add, approve, change, reply, remove, merged, ideas, take, deliver or merge, and what it needs")
+    p_stories.add_argument("words", nargs="*", metavar="command", help="add, approve, change, reply, remove, merged, ideas, take, epics, epic, move, deliver or merge, and what it needs")
 
     sub.add_parser("init", help="Create a starter overseer.json in the repository root")
 

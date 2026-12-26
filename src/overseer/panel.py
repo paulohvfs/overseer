@@ -43,7 +43,7 @@ from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, stories_of, view
 from .team import JOBS, Team, load_team, save_team
 
 DEFAULT_PANEL_PORT = 4820
@@ -584,6 +584,10 @@ class Project:
             "stories": self.stories(changes.get("branch") or ""),
         }
 
+    def epic(self, number: int) -> Dict[str, Any]:
+        """The stories of an epic, also those that are done, or with 0 those that are in none."""
+        return {"id": number, "stories": stories_of(StoryBook(self.root).read(), number)}
+
     def stories(self, branch: str) -> Dict[str, Any]:
         book = StoryBook(self.root).read()
         # In the middle of a story the checkout is on the branch of that story
@@ -848,14 +852,18 @@ class Project:
             tell.start_loop(self.root, goal.strip(), steps, always)
         self._owner = (-1e9, None, False)
 
-    def change_stories(self, action: str, number: Any, told: Callable[[str], str]) -> Dict[str, Any]:
-        """What the user does with the stories. A run that waits for it sees it by itself."""
+    def change_stories(self, action: str, number: Any, told: Callable[[str], str], epic: Any = None, after: Any = None) -> Dict[str, Any]:
+        """What the user does with the stories and the epics. A run that waits for it sees it by itself."""
         book, n = StoryBook(self.root), number if type(number) is int else 0
+        if any(value is not None and type(value) is not int for value in (epic, after)):
+            raise Refused("`epic` and `after` are numbers of epics")
         if max(len(told(name)) for name in ("text", "title", "about", "done_when")) > MAX_PROMPT_CHARS:
             raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
         does: Dict[str, Callable[[], Any]] = {
-            "add": lambda: book.add(told("text"), told("done_when"), told("about")), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when")), "remove": lambda: book.remove(n),
+            "add": lambda: book.add(told("text"), told("done_when"), told("about"), epic), "edit": lambda: book.edit(n, title=told("title"), about=told("about"), done_when=told("done_when"), epic=epic), "remove": lambda: book.remove(n),
             "take": lambda: book.take(n), "reply": lambda: book.reply(n, told("text"), told("option")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
+            "add epic": lambda: book.add_epic(told("title"), told("about"), after), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about")), "remove epic": lambda: book.remove_epic(n),
+            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
@@ -1009,6 +1017,10 @@ class Panel:
         project = self.project(query.get("project", ""))
         if path == "/api/overview":
             return project.overview()
+        if path == "/api/epic":
+            if not re.fullmatch(r"\d{1,9}", query.get("id", "")):
+                raise Refused("`id` is the number of an epic")
+            return project.epic(int(query["id"]))
         if path == "/api/turn":
             return project.turn_detail(query.get("agent", ""), query.get("log", ""))
         if path == "/api/about":
@@ -1041,7 +1053,7 @@ class Panel:
         if path == "/api/start":
             return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
         if path == "/api/stories":
-            return project.change_stories(told("action"), body.get("id"), told)
+            return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"))
         if path == "/api/guide":
             return {"agent": project.write_guide(told("about"))}
         if path == "/api/control":

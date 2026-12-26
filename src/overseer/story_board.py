@@ -1,4 +1,4 @@
-"""The stories in the terminal: how `/stories` and `overseer stories` show them, and what the user can do with them there."""
+"""The stories and the epics in the terminal: how `/stories` and `overseer stories` show them, and what the user can do with them there."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
-from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, asks_of, view
+from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
 
@@ -15,16 +15,22 @@ TITLE_COLUMNS = 46
 FORMS: Tuple[Tuple[str, str], ...] = (
     ("", "show them: what needs you, what is being built, and what comes next"),
     ("<number>", "read one: what it is about, when it is done, and what came of it"),
-    ("start", "build the next story, or plan the phase when it has none"),
-    ("nonstop", "build one after the other, phase after phase"),
+    ("start", "build the next story, or divide the next epic when none is left"),
+    ("nonstop", "build one after the other, epic after epic"),
     ("add <story>", "put a story of yours before those that the agents planned"),
-    ("approve", "accept the plan of the phase"),
+    ("approve", "accept the plan that waits for you"),
     ("change <what>", "have the plan made again, with what you want changed"),
     ("reply <number> [answer]", "answer a story that waits for you, or have it tried again"),
     ("remove <number>", "take a story or an idea out"),
     ("merged <number>", "say that you merged a branch that Overseer cannot look at"),
     ("ideas", "show what the agents noticed on the way"),
     ("take <number>", "make a story of an idea"),
+    ("epics", "show the epics in their order, and how far each one is"),
+    ("epic <number>", "read one, with its stories"),
+    ("epic add <title>", "add one of yours. An agent divides it into stories when its turn comes"),
+    ("epic up <number>", "have it built earlier, or later with `epic down`"),
+    ("epic remove <number>", "take one out, with the stories in it"),
+    ("move <number> <epic>", "put a story into another epic, or into none with 0"),
     ("deliver <main|pr>", "send each story straight to the branch, or as a pull request"),
     ("merge <you|overseer>", "say who merges the pull requests that pass"),
 )
@@ -60,17 +66,21 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
     def bold(text: str, tone: str = FG_WHITE) -> str:
         return style(text, BOLD, tone, enabled=color)
 
-    at = next((n for n, p in enumerate(told["phases"]) if p["state"] == "now"), None)
-    of = f"{plain_line(told['phases'][at]['title'])}{f', phase {at + 1} of ' + str(len(told['phases'])) if len(told['phases']) > 1 else ''}" if at is not None else ""
-    rows = fold(f"  {bold('Stories')}   {soft(' · '.join(filter(None, (of, '{} of {} done'.format(told['done'], told['total']) if told['total'] else ''))) or 'none yet')}", cols - 1, hang=2)
+    epics = {epic["id"]: epic for epic in told["epics"]}
+    epic = epics.get(told["epic"])
+    of, count = (named(epic), epic) if epic else ("", told)
+    rows = fold(f"  {bold('Stories')}   {soft(' · '.join(filter(None, (of, '{} of {} done'.format(count['done'], count['total']) if count['total'] else ''))) or 'none yet')}", cols - 1, hang=2)
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for story in told["stories"]:
         groups.setdefault("waiting" if story["status"] == "ready" else story["status"], []).append(story)
+    digits = max((len(story_id(s)) for s in told["stories"]), default=1)
+    under = " " * (digits + 6)
 
-    def line(sign: str, title: str, tail: str, wide: int) -> List[str]:
-        name = pad(title, wide) if tail else title
-        whole = f"  {sign} {name}{'   ' + tail if tail else ''}"
-        return [whole] if visible_len(whole) < cols else [*fold(f"  {sign} {title}", cols - 1, hang=2), *(fold(f"    {tail}", cols - 1) if tail else [])]
+    def line(sign: str, story: Mapping[str, Any], title: str, tail: str, wide: int) -> List[str]:
+        return _line(f"{sign} {soft(story_id(story).rjust(digits))}", title, tail, wide, len(under), cols)
+
+    def elsewhere(story: Mapping[str, Any]) -> str:
+        return "" if story["epic"] == told["epic"] or not epics else f"epic {epics[story['epic']]['number']}" if story["epic"] else "no epic"
 
     for status in ("waiting", "doing", "todo", "done"):
         group = groups.get(status) or []
@@ -81,34 +91,91 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
             number = f"pull request {pull['number']}" if pull and pull["number"] else ""
             if story["status"] == "waiting":
                 decided = opened and not set(opened).isdisjoint(story["decisions"])
-                rows += line(bold("!", FG_YELLOW), bold(title, FG_YELLOW), plain_line(story["why"]), wide)
-                rows += option_rows(story, "    ", cols=cols, color=color)
+                rows += line(bold("!", FG_YELLOW), story, bold(title, FG_YELLOW), plain_line(story["why"]) + soft(f"  {elsewhere(story)}" if elsewhere(story) else ""), wide)
+                rows += option_rows(story, under, cols=cols, color=color)
                 answer = f"<{', '.join(option['id'] for option in story['options'])}, or in words>" if story["options"] else "<answer>"
-                rows += fold(f"    {soft((f'{APP_SLUG} decisions' if shell else '/decisions') if decided else f'{command} reply {story_id(story)} {answer}')}", cols - 1)
+                rows += fold(f"{under}{soft((f'{APP_SLUG} decisions' if shell else '/decisions') if decided else f'{command} reply {story_id(story)} {answer}')}", cols - 1)
             elif story["status"] == "ready":
                 why = f"{plain_line(story['why'])}. " if story["why"] else ""
-                rows += line(bold("!", FG_YELLOW), bold(title, FG_YELLOW), f"{why}{number.capitalize() or 'Its branch'} waits for you to merge it", wide)
-                rows += fold(f"    {soft(plain_line(pull['url']) if pull and pull['url'] else plain_line(story['branch']))}", cols - 1)
+                rows += line(bold("!", FG_YELLOW), story, bold(title, FG_YELLOW), f"{why}{number.capitalize() or 'Its branch'} waits for you to merge it", wide)
+                rows += fold(f"{under}{soft(plain_line(pull['url']) if pull and pull['url'] else plain_line(story['branch']))}", cols - 1)
                 if not number:
-                    rows += fold(f"    {soft(f'{command} merged {story_id(story)}, once it is')}", cols - 1)
+                    rows += fold(f"{under}{soft(f'{command} merged {story_id(story)}, once it is')}", cols - 1)
             elif status == "doing":
                 here = doing is not None and doing.story == story["id"]
-                rows += line(style("◈", provider_color(doing.provider) if here and doing and doing.provider else FG_CYAN, enabled=color), bold(title), soft(number), wide)
-                rows += [f"    {_path(doing, color=color)}"] if here and doing else [f"    {soft('It is not finished. The next run goes on with it')}"]
+                rows += line(style("◈", provider_color(doing.provider) if here and doing and doing.provider else FG_CYAN, enabled=color), story, bold(title), soft(", ".join(filter(None, (number, elsewhere(story))))), wide)
+                rows += [f"{under}{_path(doing, color=color)}"] if here and doing else [f"{under}{soft('It is not finished. The next run goes on with it')}"]
             elif status == "todo":
                 held = f"after {listed([plain_line(name) for name in story['after']])}" if story["after"] else ""
-                rows += line(soft("○"), style(title, FG_WHITE, enabled=color), soft("next" if story["next"] else held), wide)
+                rows += line(soft("○"), story, style(title, FG_WHITE, enabled=color), soft(", ".join(filter(None, ("next" if story["next"] else held, elsewhere(story))))), wide)
             else:
                 when_ = f"{number} · merged {clock(story['ended'], now)}" if number else f"{story['sha'][:7] + ' · ' if story['sha'] else ''}done {clock(story['ended'], now)}"
-                rows += line(style("✓", FG_GREEN, enabled=color), style(title, FG_WHITE, enabled=color), soft(when_), wide)
+                rows += line(style("✓", FG_GREEN, enabled=color), story, style(title, FG_WHITE, enabled=color), soft(", ".join(filter(None, (when_, elsewhere(story))))), wide)
     if told["proposed"]:
         rows += ["", *plan_rows(told, cols=cols, command=command, color=color)]
     if told["ideas"]:
         rows += ["", *fold(f"  {soft('{} from the agents: {} ideas'.format(plural(len(told['ideas']), 'idea'), command))}", cols - 1)]
     if not (told["stories"] or told["proposed"]):
         start = f"{APP_SLUG} continue --stories" if shell else "/stories start"
-        rows += ["", *fold(f"  {soft(f'{start} plans the next phase and shows it to you. {command} add puts one of yours in')}", cols - 1)]
+        rows += ["", *fold(f"  {soft(f'{start} divides the next epic and shows you the stories. {command} add puts one of yours in')}", cols - 1)]
+    coming = next((epic for epic in told["epics"] if epic["state"] == "later"), None)
+    if coming and not told["proposed"]:
+        rows += ["", *fold(f"  {soft(f'Then comes {named(coming)}   {command} epics')}", cols - 1)]
     return [fit(row, cols) for row in rows]
+
+
+def _line(begin: str, title: str, tail: str, wide: int, hang: int, cols: int) -> List[str]:
+    """One row, or the tail under the title where the two do not fit next to each other."""
+    whole = f"  {begin}  {pad(title, wide) if tail else title}{'   ' + tail if tail else ''}"
+    return [whole] if visible_len(whole) < cols else [*fold(f"  {begin}  {title}", cols - 1, hang=hang), *(fold(f"{' ' * hang}{tail}", cols - 1, hang=hang) if tail else [])]
+
+
+def far(epic: Mapping[str, Any]) -> str:
+    """How far an epic is, in a few words."""
+    count = f"{epic['done']} of {epic['total']} done" if epic["total"] and epic["state"] != "later" else plural(epic["total"], "story", "stories") + " so far" if epic["total"] else ""
+    needs = f"{epic['needs']} {'needs' if epic['needs'] == 1 else 'need'} you" if epic["needs"] else ""
+    return ", ".join(filter(None, (count, needs, "more to come" if epic["more"] else "")))
+
+
+def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -> List[str]:
+    command = f"{APP_SLUG} stories" if shell else "/stories"
+    epics = told["epics"]
+
+    def soft(text: str) -> str:
+        return style(text, FG_GRAY, enabled=color)
+
+    rows = [f"  {style('Epics', BOLD, FG_WHITE, enabled=color)}   {soft('{} of {} done'.format(sum(e['state'] == 'done' for e in epics), len(epics)) if epics else 'none yet')}"]
+    wide, digits = min(TITLE_COLUMNS, max((visible_len(plain_line(e["title"])) for e in epics), default=0)), len(str(len(epics)))
+    first = next((e for e in epics if e["state"] == "later"), None)
+    rows += [""] if epics else []
+    for epic in epics:
+        sign = {"done": style("✓", FG_GREEN, enabled=color), "now": style("◈", FG_CYAN, enabled=color), "open": style("!", BOLD, FG_YELLOW, enabled=color), "later": soft("○")}[epic["state"]]
+        title = style(plain_line(epic["title"]), *((BOLD,) if epic["state"] == "now" else ()), FG_WHITE, enabled=color)
+        tail = ", ".join(filter(None, ("next" if epic is first else "", far(epic), "yours" if epic["by"] == USER and epic["state"] == "later" else "")))
+        rows += _line(f"{sign} {soft(str(epic['number']).rjust(digits))}", title, soft(tail) if tail else "", wide, digits + 6, cols)
+    says = f"{command} epic <number> reads one, {command} epic add <title> adds one of yours" if epics else f"The phases of the guide become epics with the first plan. {command} epic add <title> adds one of yours"
+    return [fit(row, cols) for row in (*rows, "", *fold(f"  {soft(says)}", cols - 1))]
+
+
+def one_epic(told: Mapping[str, Any], number: int, stories: List[Dict[str, Any]], *, cols: int, color: bool) -> List[str]:
+    """What an epic is about, and its stories. `number` is its place in the list."""
+    epic = told["epics"][number - 1]
+    by = "yours" if epic["by"] == USER else "from the guide" if epic["by"] == GUIDE else f"proposed by {name_of(epic['by'])}"
+    state = {"done": "done", "now": "being built now", "open": "waits for you", "later": "still to come"}[epic["state"]]
+    rows = fold(f"  {style(named(epic), BOLD, FG_WHITE, enabled=color)}   {style(' · '.join(filter(None, (state, far(epic), by))), FG_GRAY, enabled=color)}", cols - 1, hang=2)
+    rows += ["", *(row for line in epic["about"].splitlines() for row in (fold("  " + _markdown(line, color=color), cols - 1) if line.strip() else [""]))] if epic["about"] else []
+    digits = max((len(story_id(s)) for s in stories), default=1)
+    rows += ["", f"  {style('Stories', BOLD, enabled=color)}"] if stories else []
+    for story in stories:
+        sign = {"done": style("✓", FG_GREEN, enabled=color), "doing": style("◈", FG_CYAN, enabled=color), "todo": style("○", FG_GRAY, enabled=color)}.get(story["status"], style("!", BOLD, FG_YELLOW, enabled=color))
+        rows += _line(f"{sign} {style(story_id(story).rjust(digits), FG_GRAY, enabled=color)}", style(plain_line(story["title"]), FG_WHITE, enabled=color), "", 0, digits + 6, cols)
+    if epic["state"] == "later":
+        rows += ["", *fold(f"  {style('An agent divides it into stories when its turn comes', FG_GRAY, enabled=color)}", cols - 1)]
+    return rows
+
+
+def named(epic: Mapping[str, Any]) -> str:
+    return f"Epic {epic['number']}: {plain_line(epic['title'])}"
 
 
 def story_id(story: Mapping[str, Any]) -> str:
@@ -179,7 +246,9 @@ def one_story(told: Mapping[str, Any], number: int, *, cols: int, shell: bool, c
     if story.get("said"):
         rows += ["", f"  {style('What you said', BOLD, enabled=color)}", *(row for line in story["said"].splitlines() for row in fold(f"  {plain_line(line)}", cols - 1))]
     pull = story.get("pr")
+    epic = next((epic for epic in told["epics"] if epic["id"] == story.get("epic")), None)
     facts = [
+        named(epic) if epic else "",
         plain_line(story["why"]) if status == "idea" else "",
         f"after {listed(after)}" if after else "",
         f"built by {listed([name_of(n) for n in story['built_by']])}" if story.get("built_by") else "",
@@ -238,10 +307,12 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
         return True, format_notice(text, kind="ok", more=more, color=color)
 
     form = next((f"{command} {form}" for form, _ in FORMS if form.split(" ")[0] == word and word), "")
-    needs_number = word in ("reply", "remove", "merged", "take")
+    needs_number = word in ("reply", "remove", "merged", "take", "move")
     if not form or (needs_number and not first.isdigit()) or (word in ("add", "change", "deliver", "merge") and not rest):
         return False, format_notice(f"Usage: {form}" if form else f"There is no `{plain_line(f'{command} {word}')}`", kind="warn", more="" if form else f"{command} help tells what there is", color=color)
     try:
+        if word == "epic":
+            return _change_epic(book, first.lower(), said.strip(), command=command, color=color)
         if word == "add":
             story = book.add(rest)
             return well(f"Added “{story['title']}”", "" if running else f"{begins} builds it")
@@ -259,6 +330,12 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
             says = {"main": "Each story goes straight to the branch", "pr": "Each story goes into a pull request of its own", "you": "You merge the pull requests", "overseer": "Overseer merges a pull request once it passes"}
             return well(says[wanted], "From the next run on" if running else "")
         number = int(first)
+        if word == "move":
+            if not said.strip().isdigit():
+                return False, format_notice(f"Usage: {form}", kind="warn", more=f"{command} epics shows their numbers", color=color)
+            story, epic = book.move(number, _epic_id(book, int(said)) if int(said) else 0)
+            where = f"in “{epic['title']}”" if epic else "in no epic"
+            return well(f"“{story['title']}” is {where} now")
         if word == "take":
             return well(f"“{book.take(number)['title']}” is at the end of the list")
         if word == "reply":
@@ -274,16 +351,49 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
         return False, format_notice(f"{text[:1].upper()}{text[1:]}", kind="warn", color=color)
 
 
+def _epic_id(book: StoryBook, number: int) -> int:
+    """The user counts the epics as the list shows them."""
+    epics = view(book.read())["epics"]
+    if not 1 <= number <= len(epics):
+        raise StoryRefused(f"there is no epic {number}")
+    return int(epics[number - 1]["id"])
+
+
+def _change_epic(book: StoryBook, word: str, rest: str, *, command: str, color: bool) -> Tuple[bool, str]:
+    if word not in ("add", "up", "down", "remove") or not rest or (word != "add" and not rest.isdigit()):
+        form = {"add": "add <title>", "up": "up <number>", "down": "down <number>", "remove": "remove <number>"}.get(word, "<number>")
+        return False, format_notice(f"Usage: {command} epic {form}", kind="warn", more=f"{command} epics shows their numbers", color=color)
+    if word == "add":
+        title, _, about = rest.partition(" | ")
+        epic, said = book.add_epic(title, about), "Added"
+    elif word == "remove":
+        epic, said = book.remove_epic(_epic_id(book, int(rest))), "Taken out"
+    else:
+        epic, said = book.move_epic(_epic_id(book, int(rest)), up=word == "up"), "Moved"
+    place = next((e["number"] for e in view(book.read())["epics"] if e["id"] == epic["id"]), 0)
+    return True, format_notice(f"{said}: “{epic['title']}”" + (f" is epic {place} now" if place else ""), kind="ok", more=f"{command} epics", color=color)
+
+
 def show(book: StoryBook, argument: str, *, opened: Collection[str], doing: Optional[Doing], cols: int, shell: bool, color: bool) -> Optional[List[str]]:
     """What to print for a command that only shows something, or None when it is one that changes something."""
     word = argument.strip().lower()
     if word == "help":
         return [usage(shell=shell, cols=cols)]
-    told = view(book.read())
+    data = book.read()
+    told = view(data)
+    kind, _, which = word.partition(" ")
+    if word == "epics":
+        return epic_rows(told, cols=cols, shell=shell, color=color)
+    if kind == "epic" and which.strip().isdigit():
+        number = int(which)
+        if not 1 <= number <= len(told["epics"]):
+            return [format_notice(f"There is no epic {number}", kind="warn", color=color)]
+        return one_epic(told, number, stories_of(data, told["epics"][number - 1]["id"]), cols=cols, color=color)
     if word == "":
         return story_rows(told, opened=opened, now=time.time(), cols=cols, doing=doing, shell=shell, color=color)
     if word.isdigit():
-        return one_story(told, int(word), cols=cols, shell=shell, color=color) or [format_notice(f"There is no story {int(word)}", kind="warn", color=color)]
+        every = [story for number in (0, *(epic["id"] for epic in told["epics"])) for story in stories_of(data, number)]
+        return one_story({**told, "stories": every}, int(word), cols=cols, shell=shell, color=color) or [format_notice(f"There is no story {int(word)}", kind="warn", color=color)]
     if word == "ideas":
         return idea_rows(told, cols=cols, shell=shell, color=color) or [format_notice("The agents left no idea so far", color=color)]
     return None

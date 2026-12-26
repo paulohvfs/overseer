@@ -149,7 +149,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
     ),
     "plan": SpecialistProfile(
         role="plan",
-        label="Planner (stories of a phase)",
+        label="Planner (stories of an epic)",
         claude_model="opus",
         claude_effort="high",
         codex_effort="high",
