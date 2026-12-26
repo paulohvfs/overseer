@@ -129,11 +129,16 @@ class Line:
     def stuck(self) -> Optional[PullWatch]:
         return next((watch for watch in self.open if watch.stuck), None)
 
+    def and_also(self, *more: PullWatch) -> List[PullWatch]:
+        """Those that are open, and `more` where they would be: at the end, or before the one that was built on top of them."""
+        found = self.open
+        for watch in more:
+            found.insert(next((n for n, other in enumerate(found) if other.upon == watch.story), len(found)), watch)
+        return found
+
     def add(self, watch: PullWatch) -> None:
-        """At the end, or before the one that was built on top of it."""
         self.stop()
-        at = next((n for n, other in enumerate(self._all) if other.upon == watch.story), len(self._all))
-        self._all.insert(at, watch)
+        self._all = [*(other for other in self._all if other.landed), *self.and_also(watch)]
         self._go_on()
 
     def take_out(self, watches: Collection[PullWatch]) -> None:

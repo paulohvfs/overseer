@@ -327,6 +327,33 @@ class TestTheBook(BookCase):
         shake["answer"] = {"option": "do", "note": "Off at first"}
         self.assertEqual([is_heard(self.book.read(), shake), len(self.book.decided([shake]))], [False, 1])  # it was asked again, or answered in another way
 
+    def test_answers_that_only_have_to_be_recorded_go_with_one_of_them(self) -> None:
+        [plain] = self.plan(planned("A"))
+        said = [{"item": {"id": name, "title": f"The {name}", "options": [{"id": "ok", "text": "All is well"}]}, "answer": {"option": "ok"}} for name in ("pier", "bell", "lamp", "rope")]
+        pier, bell, lamp, rope = (s["id"] for s in self.book.decided(said))
+        offered = lambda number: [s["id"] for s in stories.only_answers(self.book.read(), number)]  # noqa: E731
+        self.assertEqual((offered(pier), offered(plain["id"])), ([bell, lamp, rope], []))
+        self.book.comment(lamp, "And brighter")
+        self.book.edit(rope, title="The rope", about="", done_when="It is longer")
+        self.assertEqual(offered(pier), [bell])  # there is more to do in the others
+        self.assertEqual(stories.with_in("It is there.\n- `OVERSEER_WITH: #3, 4`\n"), [3, 4])
+        self.assertEqual([stories.with_in(text) for text in ("OVERSEER_WITH: none", "OVERSEER_WITH: <numbers>", "Nothing")], [[], None, None])
+        self.assertEqual([s["id"] for s in self.book.do_together(pier, [bell, lamp, plain["id"], 99])], [bell])
+        self.assertEqual(self.book.do_together(pier, [bell]), [])
+        self.book.update(pier, status="doing", began=1.0)
+        row = next(s for s in self.seen()["stories"] if s["id"] == bell)
+        self.assertEqual((row["with"], row["column"], row["status"], row["next"]), ({"id": pier, "title": "The pier: All is well"}, "working", "todo", False))
+        self.assertNotIn(bell, [(self.book.next(ahead=skip) or {}).get("id") for skip in ([], [pier], [pier, lamp], [pier, lamp, rope])])
+        self.assertIn("“The bell: All is well”", stories.with_others(self.book.read(), pier, review=True))
+        self.assertEqual(self.book.do_together(pier, []), [])  # it has to stay out
+        self.assertEqual((offered(pier), stories.with_others(self.book.read(), pier, review=True)), ([bell], ""))
+        for change in (lambda: self.book.comment(bell, "Louder"), lambda: self.book.update(pier, status="dropped")):
+            self.book.update(bell, comments=[])
+            self.book.do_together(pier, [bell])
+            self.assertEqual(stories.together_with(self.book.read(), pier)[0]["id"], bell)
+            change()
+            self.assertIn(bell, [s["id"] for s in stories._free(self.book.read())])
+
     def test_ideas(self) -> None:
         self.plan(planned("A"))
         self.assertEqual([s["title"] for s in self.book.add_ideas([("Paint it", "It is grey.", 0), ("paint  it!", "", 0), ("A", "", 0), ("", "", 0)], "claude", "while building")], ["Paint it"])

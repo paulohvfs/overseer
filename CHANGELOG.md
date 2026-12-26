@@ -19,7 +19,9 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 ### Changed
 
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
-- A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have two stories at the same time, and a third one is built meanwhile. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
+- A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have up to four stories at the same time, and the next one is built meanwhile. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
+- What you add or answer while the run waits for CI is built at once.
+- Answers that only have to be recorded, such as "All is well", go together in one change and one pull request, instead of a story, a review and a run of CI for each.
 - The page of an agent has a small header, and room for the conversation. The numbers of a turn and the files that it edited are under "Commands", and "Retire" is under "Roles and effort".
 - In the terminal too, what you type while Claude or Codex works is read during its turn. `/steer` still stops it at once.
 - A reviewer is told what you said to the author of the work while it was done, so that it does not send back what you asked for.
@@ -32,6 +34,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - A message was lost when nobody could work in the step that took it, or when the agent failed in it. The next step gets it.
 - A pull request that was merged just when the run ended is seen as merged by the next run, and not opened again.
 - The text of a red notice was hard to read in the light colors.
+- On a phone, the last tab at the top went into a second row in the playful look.
 - The page stood still for up to a minute when an agent ran a command with a very long word in it, such as a line of thousands of dashes.
 - A script that an agent ran in a virtual environment, or with a flag of Python, has its name in the list of commands, and `make test` is no longer called a build.
 

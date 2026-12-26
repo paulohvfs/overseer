@@ -115,6 +115,8 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
                 rows += fold(f"{under}{soft(plain_line(pull['url']) if pull and pull['url'] else plain_line(story['branch']))}", cols - 1)
                 if not number:
                     rows += fold(f"{under}{soft(f'{command} merged {story_id(story)}, once it is')}", cols - 1)
+            elif story["with"]:
+                rows += line(style("◈", FG_CYAN, enabled=color), story, bold(title), soft(", ".join(filter(None, (f"goes with “{plain_line(story['with']['title'])}”", elsewhere(story))))), wide)
             elif column == "working":
                 here = doing is not None and doing.story == story["id"]
                 rows += line(style("◈", provider_color(doing.provider) if here and doing and doing.provider else FG_CYAN, enabled=color), story, bold(title), soft(", ".join(filter(None, (number, elsewhere(story))))), wide)
@@ -315,7 +317,7 @@ def one_story(told: Mapping[str, Any], number: int, *, comments: Sequence[Commen
 
     status = "proposed" if number in proposed else story["status"]
     after = [story_id(told["proposed"][n - 1]) for n in story["after"]] if number in proposed else [plain_line(name) for name in story["after"]]
-    says = {"proposed": "waits for your approval", "waiting": "needs you", "ready": "waits for you to merge it", "doing": "is being built", "todo": "next" if story.get("next") else "in the list", "idea": "an idea, not in the list yet", "done": f"done {clock(story.get('ended') or 0, time.time())}"}
+    says = {"proposed": "waits for your approval", "waiting": "needs you", "ready": "waits for you to merge it", "doing": "is being built", "todo": "next" if story.get("next") else "is done together with another story" if story.get("with") else "in the list", "idea": "an idea, not in the list yet", "done": f"done {clock(story.get('ended') or 0, time.time())}"}
     rows = fold(f"  {style(plain_line(story['title']), BOLD, FG_WHITE, enabled=color)}   {soft(says[status])}", cols - 1, hang=2)
     asks = asked_by(story)
     if asks["title"] and (number in proposed or status == "waiting"):
@@ -335,6 +337,7 @@ def one_story(told: Mapping[str, Any], number: int, *, comments: Sequence[Commen
         named(epic) if epic else "",
         plain_line(story["why"]) if status == "idea" else "",
         f"after {listed(after)}" if after else "",
+        f"goes with “{plain_line(story['with']['title'])}”" if story.get("with") else "",
         f"built by {listed([name_of(n) for n in story['built_by']])}" if story.get("built_by") else "",
         f"reviewed by {listed([name_of(n) for n in story['reviewed_by']])}" if story.get("reviewed_by") else "",
         plain_line(pull["url"]) if pull and pull["url"] else "",

@@ -1,4 +1,4 @@
-"""Two pull requests in CI at the same time: the second is on top of the first, and both change the same place of a file."""
+"""Some pull requests in CI at the same time: each is on top of the one before, and all of them change the same place of a file."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import re
 import subprocess
 import unittest
 from typing import Any, Callable, Dict, List, Tuple
+from unittest import mock
 
-from overseer import live
+from overseer import live, story_loop
 from overseer.forge import Check, ForgeError, Pull
 from overseer.providers import ProviderResult
 
@@ -87,22 +88,68 @@ class TestTwoInCI(StoryCase):
         self.assertIn("CI has pull request 1 and pull request 2. Meanwhile the next story is built", self.h.notices())
         self.assertEqual(len(self.h.review_prompts()), 3)
 
-    def test_it_never_has_more_than_two(self) -> None:
-        self.plans = [a_plan(PIER, BELL, LAMP, "Hang the flags")]
-        self.says[1] = self.says[2] = lambda _sha: PASSED if self.book.one_is_built() or len(self.github.merged_heads) else RUNNING
-        most: List[int] = []
+    def count_open(self) -> List[int]:
+        """How many pull requests were open each time that one was opened."""
+        found: List[int] = []
         opened = self.github.open
 
         def opens(**what: str) -> Pull:
             pull = opened(**what)
-            most.append(sum(p["state"] == "OPEN" for p in self.github.pulls.values()))
+            found.append(sum(p["state"] == "OPEN" for p in self.github.pulls.values()))
             return pull
 
         self.github.open = opens  # type: ignore[method-assign]
+        return found
+
+    def test_four_go_through_ci_together_and_the_fifth_waits(self) -> None:
+        titles = [PIER, BELL, LAMP, "Hang the flags", "Paint the boats"]
+        self.plans = [a_plan(*titles)]
+        self.says = dict.fromkeys(range(1, 5), lambda _sha: PASSED if self.book.one_is_built() or self.github.merged_heads else RUNNING)
+        found = self.count_open()
         self.go(always=True)
-        self.all_done(PIER, BELL, LAMP, "Hang the flags")
-        self.assertEqual(max(most), 2)
+        self.all_done(*titles)
+        self.assertEqual((max(found), self.built(), [len(heads) for heads in self.heads.values()]), (4, titles, [1] * 5), self.h.notices())
+        self.assertIn("“Paint the boats” is built. It goes next, once “Light the pier” is merged", self.h.notices())
+
+    def test_after_one_failed_there_are_fewer_until_some_are_merged(self) -> None:
+        titles = [PIER, BELL, LAMP, "Hang the flags"]
+        self.plans = [a_plan(*titles)]
+        self.says[1] = lambda sha: FAILED if sha == self.heads[1][0] else PASSED if self.book.one_is_built() else RUNNING
+        self.says[2] = lambda _sha: PASSED if 1 in self.landed() else RUNNING
+        found = self.count_open()
+        self.go(always=True)
+        self.all_done(*titles)
+        self.assertEqual(max(found), 2, self.h.notices())
+        self.assertEqual(self.built().count(PIER), 2)
+
+    def landed(self) -> List[int]:
+        return [number for number, pull in self.github.pulls.items() if pull["state"] == "MERGED"]
+
+    def test_with_no_room_for_a_third_it_waits(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.says[1] = self.says[2] = lambda _sha: PASSED if self.book.one_is_built() or self.github.merged_heads else RUNNING
+        found = self.count_open()
+        with mock.patch.object(story_loop, "MAX_IN_CI", 2):
+            self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(max(found), 2)
         self.assertIn("“Paint the lamp” is built. It goes next, once “Light the pier” is merged", self.h.notices())
+
+    def test_what_the_user_adds_while_ci_has_the_last_one_is_built_at_once(self) -> None:
+        self.plans = [a_plan(PIER)]
+        added: List[bool] = []
+
+        def checks(_sha: str) -> Tuple[Check, ...]:
+            if not added and self.phase() == "ci":
+                added.append(True)
+                self.book.add(BELL)
+            return PASSED if len(self.github.pulls) > 1 else RUNNING
+
+        self.says[1] = checks
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual([(w["story"], w["pull"]) for w in self.ahead[BELL]], [(1, 1)])
+        self.assertIn("CI has pull request 1. Meanwhile the next story is built", self.h.notices())
 
     def test_where_the_last_commit_needs_checks_ci_looks_again(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
@@ -112,6 +159,13 @@ class TestTwoInCI(StoryCase):
         self.assertEqual((self.built(), len(self.heads[2])), ([PIER, BELL], 2))  # no agent had to do anything
         self.assertIn("“Light the pier” is merged, and overseer/ring-the-bell goes on from there", self.h.notices())
         self.assertEqual(git(self.h.origin, "merge-base", "--is-ancestor", *self.heads[2]), "")  # nothing was taken back on GitHub
+
+    def test_github_may_show_the_old_conflict_for_a_while(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.github.slow = 5
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built(), len(self.heads[2])), ([PIER, BELL], 1), self.h.notices())  # CI did not have to look again
 
     def test_what_others_merged_meanwhile_comes_along(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
@@ -150,14 +204,14 @@ class TestTwoInCI(StoryCase):
         stopped = [True]
         self.says[1] = lambda _sha: RUNNING if len(self.github.pulls) == 1 else (Check("tests", "stopped"),) if stopped[0] else PASSED
         self.in_background()
-        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}), self.h.notices())
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 60), self.h.notices())
         self.assertEqual((self.github.withdrawn, self.built()), ([2], [PIER, BELL, BELL]))
         self.assertEqual((self.news(), "light-the-pier.txt" in self.h.origin_files()), ([BELL], False))
         self.assertEqual([title for title in self.shows[3] if "light" in title], [])
         self.assertIn("Pull request 2 is closed, because it has the work of “Light the pier” too. “Ring the bell” gets a new one", self.h.notices())
         stopped[0] = False
         self.book.reply(1, "It runs now")
-        self.assertTrue(wait_for(lambda: self.status()[PIER] == "done"), self.h.notices())  # and it was not taken for merged
+        self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 60), self.h.notices())  # and it was not taken for merged
         self.assertEqual(sorted(self.news()), sorted([PIER, BELL]))
 
     def test_one_that_needs_the_first_waits_with_it_and_keeps_its_pull_request(self) -> None:

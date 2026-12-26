@@ -134,7 +134,7 @@ You choose it at the start, and it is remembered for the project.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
 - The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
 
-**While CI runs.** A nonstop run does not wait for CI while there is another story to build. It begins the next one, and looks at CI in the background. Once that one is built it goes to CI too, and a third one begins. CI never has more than two stories, so that little has to be done again when something is wrong, and they are merged in their order:
+**While CI runs.** A nonstop run does not wait for CI while there is another story to build. It begins the next one, and looks at CI in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
 
 - When Overseer merges, each story begins on top of the one before it, so it has what that one made. Its pull request says so, and shows the changes of both until the first one is merged.
 - If the first one is merged as CI saw it, the second one goes after it without another run of CI. CI runs again if the first one had to be fixed, if something else was merged meanwhile, or if the rules of your repository ask for checks on the last commit.
@@ -142,6 +142,7 @@ You choose it at the start, and it is remembered for the project.
 - If the first one ends up waiting for you, the second one goes on without it. That one's work is taken out of the branch, an agent and the reviewer look at what is left, and the story gets a new pull request. A story that needs the other one ("After …") waits with it instead.
 - When you merge, each story begins from your branch, because a pull request may wait for you for long.
 - If your repository allows nothing but rebase merges, the second one goes to CI once the first one is merged.
+- When there is nothing left to build, the run waits for CI. A story that you add then, or an answer that you give, begins at once.
 
 Overseer merges only the commit that was approved here and passed there, with the rules of your repository: it does not get around a protected branch. If GitHub asks for something else, such as the approval of a person, the pull request waits for you.
 
@@ -163,6 +164,8 @@ Answer it in the panel, where the window of the story has the question as it is 
 A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story.
 
 When an agent leaves a decision for you that no story waits for, your answer becomes a story of its own, in the epic of the story that asked. You can edit it or take it out like any other.
+
+Many answers only have to be recorded, such as "All is well" about a picture. The agent that builds the first of these gets the others too, and records those that ask for nothing else in the same change: one check, one review and one pull request for all of them. They say "Goes with" and the name of that story, and are done when it is. An answer that asks for a change of anything else stays a story of its own.
 
 After 3 stories in a row that need you, a nonstop run rests for 30 minutes or until you answer, because then something else is probably wrong.
 

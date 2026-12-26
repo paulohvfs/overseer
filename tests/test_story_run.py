@@ -70,6 +70,7 @@ class FakeGitHub:
         self.hidden: Tuple[str, ...] = ()
         self.stacks = True
         self.needs_checks = False  # by the rules of the repository, on the last commit
+        self.slow = 0  # how many looks it takes to see that a pull request has no conflict any more
         self.merged_heads: List[str] = []
         self.withdrawn: List[int] = []
 
@@ -84,7 +85,12 @@ class FakeGitHub:
     def look(self, number: int) -> Pull:
         pull = self.pulls[number]
         head = git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}", check=False)
-        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head), self.conflicts() or bool(head and pull["state"] == "OPEN" and self.clash(pull, head)))  # type: ignore[arg-type]
+        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head), self.conflicts() or bool(head and pull["state"] == "OPEN" and (self.clash(pull, head) or self.still(pull))))  # type: ignore[arg-type]
+
+    def still(self, pull: Dict[str, object]) -> bool:
+        left = pull.get("stale")
+        pull["stale"] = left - 1 if isinstance(left, int) and left else 0
+        return bool(left)
 
     def clash(self, pull: Dict[str, object], sha: str) -> bool:
         return subprocess.run(["git", "-C", str(self.origin), "merge-tree", "--write-tree", f"refs/heads/{pull['base']}", sha], capture_output=True, check=False).returncode != 0
@@ -100,7 +106,7 @@ class FakeGitHub:
             raise ForgeError(self.refuses)
         pull = self.pulls[number]
         ref = f"refs/heads/{pull['base']}"
-        if self.clash(pull, sha) or sha != git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}"):
+        if self.clash(pull, sha) or pull.get("stale") or sha != git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}"):
             raise ForgeError(f"Pull request {number} was not merged: it is not mergeable")
         self.merged_heads.append(sha)
         tree = git(self.origin, "merge-tree", "--write-tree", ref, sha).splitlines()[0]
@@ -121,6 +127,7 @@ class FakeGitHub:
             return ""
         made = git(self.origin, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit-tree", tree, "-p", sha, "-p", merged, "-m", "Bring them together [skip ci]")
         git(self.origin, "update-ref", f"refs/heads/{branch}", made, sha)
+        self.pulls[number]["stale"] = self.slow
         return made
 
     def withdraw(self, number: int, branch: str, _why: str) -> None:
@@ -583,6 +590,35 @@ class TestPullRequests(StoryCase):
         prompt = [text for _p, role, text in self.h.prompts if role.startswith("implement") and title_in(text) == "Light the pier"][-1]
         self.assertIn("Which beam? (decision `beam`)\nAnswer: Brighter, please\n\nWhich beam? (decision `beam`)\nAnswer: Amber (`amber`)", prompt)
         self.assertIn("take it out of the open ones", prompt)
+
+    def test_answers_that_are_only_recorded_go_together(self) -> None:
+        store = DecisionStore(self.h.repo)
+        asked = [{"id": name, "title": f"The {name}", "options": [{"id": "ok", "text": "All is well"}, {"id": "more", "text": "Something is missing"}]} for name in ("pier", "bell", "lamp", "rope")]
+        store.items_path.parent.mkdir(parents=True, exist_ok=True)
+        store.items_path.write_text(json.dumps(asked), encoding="utf-8")
+        git(self.h.repo, "add", "-A")
+        git(self.h.repo, "commit", "-qm", "docs: what is open")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        for name, option in (("pier", "ok"), ("bell", "ok"), ("lamp", "more"), ("rope", "ok")):
+            store.answer(name, option)
+        self.plans = []
+        self.book.choose(deliver="pr", merge="overseer")
+        self.verdicts = ["REJECTED"]
+        self.answers = {"The pier: All is well": ["OVERSEER_WITH: #2, #4, #77\nOVERSEER_NEXT: DONE"]}
+        self.go()
+        self.go()
+        first, bell, lamp, rope = ({s["title"].partition(":")[0]: s for s in self.book.read()["stories"]}[f"The {name}"] for name in ("pier", "bell", "lamp", "rope"))
+        self.assertEqual([s["status"] for s in (first, bell, lamp, rope)], ["done"] * 4, self.h.notices())
+        self.assertEqual((len(self.github.pulls), bell["pr"], rope["pr"], lamp["pr"]["number"]), (2, first["pr"], first["pr"], 2))
+        self.assertEqual((bell["sha"], bell["built_by"], bell["reviewed_by"]), (first["sha"], first["built_by"], first["reviewed_by"]))
+        self.assertEqual(self.built(), [first["title"], first["title"], lamp["title"]])  # the review sent the first one back once
+        self.assertIn("“The bell: All is well” and “The rope: All is well” go with this story", self.h.notices())
+        prompt = next(text for _p, role, text in self.h.prompts if role.startswith("implement"))
+        self.assertIn("- #3 “The lamp: Something is missing”. The question: The lamp The answer: Something is missing", prompt)
+        for text in self.h.review_prompts()[:2]:
+            self.assertIn("The same change also records these answers", text)
+            self.assertIn("- #2 “The bell: All is well”", text)
+            self.assertNotIn("The question: The lamp", text)
 
     def test_an_answer_that_comes_during_the_turn_goes_to_the_story_that_asked(self) -> None:
         turn = self.turn

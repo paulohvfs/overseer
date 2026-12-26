@@ -61,6 +61,7 @@ _FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(.*?)```", re.DOTALL)
 _LINE_RE = r"(?im)^[ \t]*(?:[-*>][ \t]*)?(?P<quoted>`)?{name}:[ \t]*(?P<said>.+?)(?(quoted)`?)[ \t]*$"
 _IDEA_RE = re.compile(_LINE_RE.format(name="OVERSEER_IDEA"))
 _OF_STORY_RE = re.compile(r"#(\d{1,6})[:,.]?\s+(?=\S)")
+_WITH_RE = re.compile(_LINE_RE.format(name="OVERSEER_WITH"))
 _NAMED_RE = re.compile(r"(?m)\(decision `(.+)`\)$")
 _DONE_WHEN_RE = re.compile(_LINE_RE.format(name="OVERSEER_DONE_WHEN"))
 _ANSWER_RE = re.compile(r"(?:\A|\n\n)(?P<asked>[^\n]+)\nAnswer: (?P<answer>.*?)(?=\n\n[^\n]+\nAnswer: |\Z)", re.DOTALL)
@@ -190,6 +191,12 @@ def done_when_in(text: str) -> str:
     return criteria(found[-1]) if found else ""
 
 
+def with_in(text: str) -> Optional[List[int]]:
+    """The stories that an agent says to have done together with the one that it builds, or None when it says nothing of it."""
+    said = _said(_WITH_RE, text)
+    return [int(n) for n in re.findall(r"\d{1,6}", said[-1])] if said else None
+
+
 def criteria(value: Any, most: int = MAX_CRITERIA) -> str:
     """How one can tell that a story is done: one sentence in each line, whatever list it was."""
     lines = value if isinstance(value, list) else str(value or "").splitlines()
@@ -271,6 +278,7 @@ def _story(raw: Any) -> Optional[Story]:
     story["tasks"] = _tasks(raw.get("tasks"))
     story["comments"] = comments_in(raw.get("comments"))
     story["part_of"] = raw["part_of"] if type(raw.get("part_of")) is int else 0  # of an idea: the story that it belongs to
+    story["with"] = raw["with"] if type(raw.get("with")) is int else 0  # the story whose change has what this one asks for
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
     # The story that its branch was made on top of, before that one was merged, and the commit. `made` is what GitHub has
@@ -383,7 +391,7 @@ class StoryBook:
             if not title.strip():
                 raise StoryRefused("a story needs a title")
             _join(data, story, epic)
-            story.update(title=one_line(title, MAX_TITLE), about=_long(about), done_when=criteria(done_when))
+            story.update(title=one_line(title, MAX_TITLE), about=_long(about), done_when=criteria(done_when), **{"with": 0})
 
     def move(self, number: int, epic: int) -> Tuple[Story, Optional[Epic]]:
         """Into another epic, or into none with 0."""
@@ -419,7 +427,7 @@ class StoryBook:
             if len(story["tasks"]) >= MAX_TASKS:
                 raise StoryRefused(f"“{story['title']}” has {MAX_TASKS} tasks already")
             story["tasks"].append({"title": idea["title"], "about": _long("\n\n".join(filter(None, (idea["about"], when_done(idea, "It is done when"))))), "by": idea["by"]})
-            story["built"] = ""  # an agent has to read it, also when only CI was left
+            story.update(built="", **{"with": 0})  # an agent has to read it, also when only CI was left
             idea.update(status="dropped", ended=time.time(), why="")
         return story
 
@@ -432,7 +440,7 @@ class StoryBook:
             done = story["status"] == "done"
             story["comments"].append(new_comment(USER, text, **({} if done else {"state": WAITS})))
             if not done:
-                story["built"] = ""
+                story.update(built="", **{"with": 0})
             if story["status"] == "ready":
                 story.update(status="todo", why="", stage="")
         return story
@@ -666,6 +674,24 @@ class StoryBook:
                 made.append(story)
         return made
 
+    def do_together(self, number: int, numbers: Collection[int]) -> List[Story]:
+        """An agent says which answers it recorded together with this story: they are done when it is, and no other agent
+        does them. Those that it named before and does not now are by themselves again. Returns the new ones."""
+        def new(data: Mapping[str, Any]) -> List[Story]:
+            return [s for s in only_answers(data, number) if s["id"] in numbers]
+
+        data = self.read()
+        if not new(data) and all(s["id"] in numbers for s in together_with(data, number)):
+            return []
+        with self._change() as data:
+            for story in together_with(data, number):
+                if story["id"] not in numbers:
+                    story["with"] = 0
+            found = new(data)
+            for story in found:
+                story["with"] = number
+        return found
+
     def found_at_home(self, number: int, open_ones: Mapping[str, str]) -> None:
         """Of what a story asks, the decisions that are open on the branch of the run too are answered there, like any other.
         `open_ones` has the id of each."""
@@ -850,11 +876,35 @@ def _under(story: Story) -> int:
     return int(story["upon"]["story"]) if story["upon"] else 0
 
 
+def _carrier(story: Story, known: Mapping[int, Story]) -> Optional[Story]:
+    """The story that this one is done together with. Without that one, it is by itself again."""
+    of = known.get(story["with"])
+    return of if of and of["status"] not in CLOSED and story["status"] == "todo" else None
+
+
+def together_with(data: Mapping[str, Any], number: int) -> List[Story]:
+    """The stories that are done once this one is."""
+    return [s for s in data["stories"] if s["with"] == number and s["status"] == "todo"]
+
+
+def only_answers(data: Mapping[str, Any], number: int) -> List[Story]:
+    """The answers to decisions that wait as stories of their own and may need nothing but to be recorded, when this one is
+    such an answer too. Nobody has begun them or added something to them."""
+    def is_answer(story: Story) -> bool:
+        return bool(story["by"] == USER and settled_by(story) and not story["tasks"] and not story["comments"])
+
+    story = next((s for s in data["stories"] if s["id"] == number), None)
+    if not story or not is_answer(story):
+        return []
+    return [s for s in _free(data) if s["id"] != number and s["status"] == "todo" and not s["began"] and not s["branch"] and not s["done_when"] and is_answer(s)]
+
+
 def _free(data: Mapping[str, Any], under: Collection[int] = ()) -> List[Story]:
     """What can be built now. Those `under` it count as done."""
     stories, later = data["stories"], _later(data)
     closed = {*under, *(s["id"] for s in stories if s["status"] in CLOSED), *({n for s in stories for n in s["after"]} - {s["id"] for s in stories})}
-    return [s for s in stories if s["status"] in ("doing", "todo") and s["epic"] not in later and closed.issuperset(s["after"])]
+    known = {s["id"]: s for s in stories}
+    return [s for s in stories if s["status"] in ("doing", "todo") and s["epic"] not in later and closed.issuperset(s["after"]) and not _carrier(s, known)]
 
 
 def _later(data: Mapping[str, Any]) -> List[int]:
@@ -1085,10 +1135,10 @@ def _history(epic: Optional[Epic], mine: List[Story]) -> List[Dict[str, Any]]:
 
 def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
     known, later = {s["id"]: s for s in book["stories"]}, _later(book)
-    first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known)), None)
+    first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known) and not _carrier(s, known)), None)
     return [
         {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "epic", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch", "tasks")},
-         "column": _column(s, known, later), "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), "answers": _answers(s), "comments": how_many(s), **_offered(s)}
+         "column": _column(s, known, later), "with": {"id": of["id"], "title": of["title"]} if (of := _carrier(s, known)) else None, "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), "answers": _answers(s), "comments": how_many(s), **_offered(s)}
         for s in sorted(shown, key=lambda s: (ORDER.index(s["status"]), -s["ended"] if s["status"] == "done" else 0))
     ]
 
@@ -1096,7 +1146,7 @@ def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
 def _column(story: Story, known: Dict[int, Story], later: Collection[int]) -> str:
     """Where it is on the board. What is in the backlog has no turn yet, what is planned waits for another story, and
     what is to do can begin at once. What is on hold needs the user."""
-    settled = {"proposed": "planned", "doing": "working", "waiting": "hold", "ready": "hold", "done": "done"}.get(story["status"])
+    settled = {"proposed": "planned", "doing": "working", "waiting": "hold", "ready": "hold", "done": "done"}.get((_carrier(story, known) or story)["status"])
     return settled or ("backlog" if story["epic"] in later else "planned" if _held_by(story, known) else "todo")
 
 
@@ -1113,7 +1163,7 @@ def _epics(book: Dict[str, Any]) -> List[Dict[str, Any]]:
             state = "done" if done == len(mine) and not epic["more"] and not ideas[epic["id"]] else "now" if state == "now" else "open"
         rows.append({
             "id": epic["id"], "number": number, "title": epic["title"], **{name: epic[name] for name in EPIC_TEXTS}, "by": epic["by"], "state": state, "more": epic["more"], "written": epic["written"], "bare": _is_bare(book, epic), "write": epic["id"] in due, "writing": epic["id"] in book["writing"],
-            "done": done, "total": len(mine) - mine.count("proposed"), "needs": sum(status in ("waiting", "ready") for status in mine), "doing": mine.count("doing"), "ideas": ideas[epic["id"]], "todo": at["todo"], "planned": at["planned"],
+            "done": done, "total": len(mine) - mine.count("proposed"), "needs": sum(status in ("waiting", "ready") for status in mine), "doing": at["working"], "ideas": ideas[epic["id"]], "todo": at["todo"], "planned": at["planned"],
             "began": _began(epic, stories), "ended": max((s["ended"] for s in stories if s["status"] == "done"), default=0.0),
         })
     return rows
@@ -1175,7 +1225,32 @@ def where_ideas_go(book: Mapping[str, Any], but: int) -> str:
     ) if waiting else ""
 
 
-def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Optional[Mapping[int, str]] = None, review: bool = False) -> str:
+def _said_in(stories: List[Story]) -> str:
+    return "\n".join(f"- #{s['id']} “{s['title']}”. " + " ".join(f"The question: {one['asked']} The answer: {one['answer']}".replace("\n", "\n  ") for one in _answers(s)) for s in stories)
+
+
+def with_others(book: Mapping[str, Any], number: int, *, review: bool = False) -> str:
+    """What to add to the goal when other answers may only need to be recorded too: each by itself would go through the
+    checks, a review and CI for a line in a file."""
+    joined, others = together_with(book, number), [] if review else only_answers(book, number)
+    parts = []
+    if joined:
+        parts.append(
+            "The same change also records these answers of the user, which are stories of their own and ask for nothing else. That is part of its scope"
+            + (", and one that asks for more than that is a finding:" if review else ". To leave one out again, name the others once more, or `OVERSEER_WITH: none`:")
+            + f"\n\n{_said_in(joined)}"
+        )
+    if others:
+        parts.append(
+            "These other answers of the user wait as stories of their own. When all that this story asks for is to record its answer, do the same for those of them that ask for nothing else either, in the same commit, "
+            "and name them in a line of its own: `OVERSEER_WITH: #<number>, #<number>`. They are done together with this one then. One that needs any other change is not for now, and neither is any of them when this story needs more itself. "
+            "What it says elsewhere about the decisions of other stories does not count for the ones that you name:"
+            f"\n\n{_said_in(others)}"
+        )
+    return "\n\n".join(parts)
+
+
+def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Optional[Mapping[int, str]] = None, review: bool = False, others: str = "") -> str:
     """The story as the goal of a turn. The reviewer judges the work against it too, and does not get what the agents say."""
     parts = [f"Build this story, and nothing beyond it: **{story['title']}**"]
     if story["about"]:
@@ -1192,6 +1267,8 @@ def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Opti
         settled = " A decision that has its answer here is settled: act on it, and take it out of the open ones. That may be all there is to do." if _NAMED_RE.search(story["said"]) else ""
         parts.append(f"What the user says about it:{settled}\n\n{story['said']}")
     parts += said_by_user(story) if review else told_to_builder(story, titles or {})
+    if others:
+        parts.append(others)
     if extra:
         parts.append(extra)
     return "\n\n".join(parts)
