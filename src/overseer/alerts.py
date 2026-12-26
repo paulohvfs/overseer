@@ -313,6 +313,9 @@ def events(before: Seen, seen: Seen) -> List[Tuple[str, str]]:
             found.append((f"{name}: the run ended", seen["ended"] or "Open Overseer to see why."))
     elif seen["running"] and seen["stuck"] and seen["stuck"] != before["stuck"]:
         found.append((f"{name}: this may be stuck", seen["stuck"]))
+    for message, (who, said) in seen.get("replies", {}).items():
+        if message not in before.get("replies", {}):
+            found.append((f"{name}: {who} answered you", said))
     if seen.get("reset") and seen["reset"] != before.get("reset"):
         found.append(("Overseer used a free reset of Codex", "It was about to expire. The 5 hours and the week of Codex begin again from zero."))
     return found

@@ -37,6 +37,7 @@ from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, r
 from .history import REVIEWS, commits_of, done_since, turns_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
+from .messages import ANSWERED, TAKEN, WAITS, MessageGone, Messages
 from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
@@ -48,7 +49,9 @@ from .specialists import EFFORTS, SPECIALISTS
 from .state import atomic_write_json, owner_is_running, private_dir, process_start
 from .stories import StoryBook, StoryRefused, as_decision, asks_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
+from .ui import plain_line
 from .updates import UPDATED_FROM, Updates, restart
+from .words import name_of
 
 DEFAULT_PANEL_PORT = 4820
 WEB_DIR = pathlib.Path(__file__).resolve().parent / "panel_web"
@@ -371,6 +374,7 @@ class Project:
             "answered": [key(pair["item"]) for pair in answered], "stories": asks_of(view(book), {str(item.get("id")) for item in asked.values()}),
             "logins": self._lost_logins(), "reset": self._reset_lately(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
+            "replies": {m["id"]: (name_of(m["turns"][-1]["provider"]) if m["turns"] else "The agent", plain_line(m["reply"])) for m in Messages(self.root).all() if m["state"] == ANSWERED and m["reply"]},
         }
 
     def _reset_lately(self) -> Optional[float]:
@@ -622,7 +626,7 @@ class Project:
             "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
-            "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "home": self.home(),
+            "messages": self.messages(live), "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "home": self.home(),
         }
 
     def change_pages(self, action: str, path: str) -> None:
@@ -832,7 +836,8 @@ class Project:
             raise Refused("somebody has to review: pick another agent for it first, or turn cross-review off")
         save_team(self.root, team)
 
-    def send(self, provider: str, role: str, text: str, mode: str) -> str:
+    def send(self, provider: str, role: str, text: str, mode: str, *, of_user: bool = True) -> str:
+        """`of_user` is for what the user wrote: it is kept, with what becomes of it."""
         text = text.strip()
         if not text or len(text) > MAX_PROMPT_CHARS:
             raise Refused("write something first" if not text else f"the message is longer than {MAX_PROMPT_CHARS} characters")
@@ -848,15 +853,46 @@ class Project:
         if self.running():
             if not live["talks"]:
                 raise Refused("The Overseer that runs here is an older version and does not hear the panel. Type it in its terminal, or restart it.", 409)
-            if mode == "now" and live.get("phase") == "turn" and live.get("provider") == provider:
-                send_request(self.root, "steer", text=text)
-                return "steered"
-            send_request(self.root, "prompt", text=text, to=provider, role=role)
-            return "queued"
+            now = mode == "now" and live.get("phase") == "turn" and live.get("provider") == provider
+            if live.get("messages"):
+                made = Messages(self.root).add(text, to=provider, role=role, first=now)
+                send_request(self.root, "steer" if now else "prompt", about=made.id)
+            else:  # a version that has no list of them
+                send_request(self.root, "steer" if now else "prompt", text=text, **({} if now else {"to": provider, "role": role}))
+            return "steered" if now else "queued"
         if usage and not usage["quotas"][provider].eligible:
             raise Refused(f"{provider.capitalize()} cannot work now: {usage['quotas'][provider].reason}", 409)
-        tell.start(self.root, provider, role, text)
+        tell.start(self.root, provider, role, text, message=Messages(self.root).add(text, to=provider, role=role, first=True).id if of_user else "")
         return "started"
+
+    def messages(self, live: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        """What the user told the agents, the newest first."""
+        found = Messages(self.root).all()
+        if not self.running():  # the run that had it is gone, and the next one gets it
+            found = [{**m, "state": WAITS} if m["state"] == TAKEN else m for m in found]
+        older = [{"id": "", "text": q.get("text"), "to": q.get("to"), "role": q.get("role"), "state": WAITS, "turns": []} for q in live.get("queue") or [] if isinstance(q, dict)]
+        return [*older, *reversed(found)]
+
+    def change_message(self, action: str, message_id: str, text: str) -> str:
+        messages, running = Messages(self.root), self.running()
+        one = next((m for m in messages.all() if m["id"] == message_id), None)
+        try:
+            if action == "edit":
+                if not text.strip() or len(text) > MAX_PROMPT_CHARS:
+                    raise Refused("write something first" if not text.strip() else f"the message is longer than {MAX_PROMPT_CHARS} characters")
+                messages.edit(message_id, text, running=running)
+            elif action == "remove":
+                messages.remove(message_id, running=running)
+            elif action == "again" and one:
+                result = self.send(one["to"] or str(self.live().get("provider") or ""), one["role"], one["text"], "next")
+                messages.remove(message_id, running=running)
+                return result
+            else:
+                raise Refused("unknown action, or a message that is not in the list any more")
+        except MessageGone as exc:
+            had = one["turns"][-1]["provider"] if one and one["turns"] else ""
+            raise Refused(f"{name_of(had)} has this message already" if one and one["state"] == TAKEN and had else str(exc), 409) from exc
+        return ""
 
     def write_guide(self, about: str) -> str:
         """Asks an agent for the guide that the project does not have. The user reads it before anything runs with it."""
@@ -870,7 +906,7 @@ class Project:
         writer = self._overseer().current_route(usage["quotas"], time.time())[0] if usage else None
         if writer is None or not writer.provider:
             raise Refused(f"nobody can write it now: {writer.reason if writer else 'still reading which agents there are'}", 409)
-        self.send(writer.provider, "implement", writing_request(about), "next")
+        self.send(writer.provider, "implement", writing_request(about), "next", of_user=False)
         return writer.provider
 
     def begin(self, goal: str, steps: Any, always: Any, keep: Any = None, *, way: str = "", deliver: str = "", merge: str = "") -> None:
@@ -893,6 +929,11 @@ class Project:
         # Quota comes back by itself. A CLI that is not there, or a plan that ended, does not.
         if usage and not any(q.eligible or (always and q.status not in ("unavailable", "unpaid")) for q in quotas):
             raise Refused("nobody can work now: " + "; ".join(f"{name}: {q.reason or q.status}" for name, q in usage["quotas"].items()), 409)
+        last = read_json(self.state_dir / LIVE_NAME)
+        if isinstance(last, dict) and not last.get("messages"):  # until 0.16 what waited was gone when a run ended
+            for one in last.get("queue") or []:
+                if isinstance(one, dict) and str(one.get("text") or "").strip():
+                    Messages(self.root).add(str(one["text"]), to=str(one.get("to") or ""), role=str(one.get("role") or ""))
         book = StoryBook(self.root)
         by_story = way == "stories"
         if by_story:
@@ -1179,6 +1220,8 @@ class Panel:
             return self.forget(project.id)
         if path == "/api/send":
             return {"result": project.send(told("agent"), told("role"), told("text"), told("mode"))}
+        if path == "/api/messages":
+            return {"result": project.change_message(told("action"), told("id"), told("text"))}
         if path == "/api/start":
             return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
         if path == "/api/stories":

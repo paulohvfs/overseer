@@ -2,6 +2,24 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+### Added
+
+- "Your messages", on the page of each agent and on the overview, says where each message that you sent is: it waits, an agent is working on it, or it has an answer. The agent answers in a few sentences what it did about it, and you can open all that it did.
+- You can edit a message, or take it back, until an agent has it. In the terminal: `/queue edit <number> <text>` and `/queue remove <number>`.
+- An alert when an agent answers a message of yours and you are not at the panel.
+
+### Changed
+
+- When a run is stopped, the messages that nobody got stay in the list as not answered, and "Send again" puts one back.
+
+### Fixed
+
+- A message that waited was lost when the run ended, or began again with a new version. It stays for the next run now.
+- A message was lost when nobody could work in the step that took it, or when the agent failed in it. The next step gets it.
+- The text of a red notice was hard to read in the light colors.
+
 ## [0.16.0] - 2026-12-26
 
 A run can go story by story: it divides an epic into stories, builds one after the other, and delivers each one, up to a pull request that is merged when CI passes.

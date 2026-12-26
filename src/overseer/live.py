@@ -126,8 +126,8 @@ def save_tuning(repo_root: pathlib.Path, provider: str, role: str, choice: Dict[
 # --- What the user asks in the panel -------------------------------------------------------------------------------
 
 
-def send_request(repo_root: pathlib.Path, kind: str, *, text: str = "", to: str = "", role: str = "") -> str:
-    """Leaves a request for the Overseer that runs in the repository, and returns its id."""
+def send_request(repo_root: pathlib.Path, kind: str, *, text: str = "", to: str = "", role: str = "", about: str = "") -> str:
+    """Leaves a request for the Overseer that runs in the repository, and returns its id. `about` is a message of the user."""
     directory = project_dir(repo_root)
     if kind not in REQUESTS or directory is None:
         raise ValueError(f"unknown request: {kind}")
@@ -136,7 +136,7 @@ def send_request(repo_root: pathlib.Path, kind: str, *, text: str = "", to: str 
     private_dir(inbox)
     # By name they are in the order in which they were made.
     name = f"{time.time_ns():020d}-{secrets.token_hex(4)}"
-    atomic_write_json(inbox / f"{name}.json", {"id": name, "kind": kind, "text": encodable(text)[:MAX_PROMPT_CHARS], "to": to, "role": role, "at": time.time()})
+    atomic_write_json(inbox / f"{name}.json", {"id": name, "kind": kind, "text": encodable(text)[:MAX_PROMPT_CHARS], "to": to, "role": role, "about": about, "at": time.time()})
     return name
 
 
@@ -154,7 +154,7 @@ def take_requests(repo_root: pathlib.Path) -> List[Dict[str, Any]]:
             continue  # it would be taken again and again
         if isinstance(data, dict) and data.get("kind") in REQUESTS and isinstance(data.get("at"), (int, float)):
             if abs(time.time() - data["at"]) <= REQUEST_SECONDS:
-                taken.append({**data, **{k: str(data.get(k) or "") for k in ("id", "text", "to", "role")}})
+                taken.append({**data, **{k: str(data.get(k) or "") for k in ("id", "text", "to", "role", "about")}})
     return taken
 
 
@@ -163,11 +163,12 @@ class QueuedPrompt(str):
 
     to: str = ""
     role: str = ""
+    id: str = ""  # among the messages of the user
 
     @classmethod
-    def of(cls, text: str, *, to: str = "", role: str = "") -> "QueuedPrompt":
+    def of(cls, text: str, *, to: str = "", role: str = "", id: str = "") -> "QueuedPrompt":
         prompt = cls(text)
-        prompt.to, prompt.role = to, role
+        prompt.to, prompt.role, prompt.id = to, role, id
         return prompt
 
 
@@ -193,7 +194,7 @@ class LiveStatus:
             self._on = True
             self._events.clear()
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
-            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "queue", "ended", "pausing", "always", "until", "cause", "stories", "story"):
+            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story"):
                 self._told.pop(name, None)
             self._write()
 

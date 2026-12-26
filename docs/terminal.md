@@ -57,7 +57,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/steer <msg>` / `!<msg>` | Redirect the active worker immediately mid-turn (cancels current run, preserves partial work, pivots right away) |
 | `/pause` / `/resume` / `/stop` | Pause after the current step, cancel the pause, or stop the active turn and the loop now |
 | `/always [on\|off]` | While the loop runs: keep it going, as `overseer continue --always` does, or let it end with this round. During a wait, `/resume` tries again at once |
-| `/queue [clear]` | Show or drop the prompts waiting for the next step |
+| `/queue [edit <n> <text> \| remove <n> \| clear]` | Show the prompts waiting for the next step, change or remove one, or remove all |
 | `/status` / `/clear` / `/new` / `/help` / `/exit` | Tell what runs and what waits, clear the screen and show the agents, forget the conversation, list the commands, or exit |
 
 From the shell, the same are `overseer stories`, `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer connections`, `overseer decisions` and `overseer status`. For scripts, `stories`, `quotas`, `decisions` and `status` take `--json`.

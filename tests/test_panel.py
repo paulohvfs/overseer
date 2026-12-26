@@ -21,6 +21,7 @@ from overseer.config import OverseerConfig
 from overseer.decisions import DecisionStore
 from overseer.alerts import asks
 from overseer.media import Gallery
+from overseer.messages import Messages
 from overseer.quotas import ProviderQuota
 from overseer.stories import Plan, StoryBook
 from overseer.team import TEAM_NAME, Team, load_team
@@ -340,11 +341,49 @@ class TestWhileItRuns(PanelCase):
     def test_a_message_reaches_the_agent_and_the_role_that_the_user_chose(self) -> None:
         h = self.start()
         self.assertEqual(self.post("send", agent="antigravity", role="explore", text=f"Where are the lamps? {'Look well. ' * 200}", mode="next"), (200, {"result": "queued"}))
-        self.assertTrue(wait_for(lambda: bool(live.read_json(h.repo / ".overseer" / live.LIVE_NAME).get("queue"))))
-        queued = self.get("overview")["live"]["queue"][0]
-        self.assertEqual((queued["to"], queued["text"]), ("antigravity", f"Where are the lamps? {'Look well. ' * 200}".strip()))
+        waits = self.get("overview")["messages"][0]
+        self.assertEqual((waits["to"], waits["text"], waits["state"]), ("antigravity", f"Where are the lamps? {'Look well. ' * 200}".strip(), "waits"))
         self.finish()
         self.assertIn("Where are the lamps?", next(text for name, role, text in h.prompts if (name, role) == ("antigravity", "explore")))
+        done = self.get("overview")["messages"][0]
+        self.assertEqual((done["state"], [t["provider"] for t in done["turns"]]), ("answered", ["antigravity"]))
+
+    def test_a_message_that_waits_can_be_changed_and_taken_back(self) -> None:
+        h = self.start()
+        for text in ("Paint the pier red", "Forget the ferry"):
+            self.post("send", agent="codex", role="", text=text, mode="next")
+        ids = {m["text"]: m["id"] for m in self.get("overview")["messages"]}
+        self.assertEqual(self.post("messages", action="edit", id=ids["Paint the pier red"], text="  ")[0], 400)
+        self.assertEqual(self.post("messages", action="edit", id=ids["Paint the pier red"], text="Paint the pier blue")[0], 200)
+        self.assertEqual(self.post("messages", action="remove", id=ids["Forget the ferry"])[0], 200)
+        self.assertEqual(self.post("messages", action="remove", id=ids["Forget the ferry"])[0], 409)
+        self.finish()
+        told = "".join(text for _name, _role, text in h.prompts)
+        self.assertIn("Paint the pier blue", told)
+        self.assertNotIn("Paint the pier red", told)
+        self.assertNotIn("Forget the ferry", told)
+        code, reply = self.post("messages", action="edit", id=ids["Paint the pier red"], text="Green")
+        self.assertEqual((code, reply["error"]), (409, "this message was answered already"))
+
+    def test_an_agent_that_is_interrupted_gets_the_message_at_once(self) -> None:
+        h = self.start()
+        self.assertEqual(self.post("send", agent="codex", role="", text="Use the blue one", mode="now"), (200, {"result": "steered"}))
+        self.assertTrue(wait_for(lambda: h.ov._cancel_event.is_set()))
+        self.finish()
+        self.assertEqual([m["state"] for m in self.get("overview")["messages"]], ["answered"])
+        self.assertIn("Use the blue one", h.prompts[-1][2] + h.prompts[1][2])
+
+    def test_what_was_dropped_can_be_sent_again(self) -> None:
+        self.start()
+        self.post("send", agent="codex", role="", text="Paint the pier", mode="next")
+        self.post("control", action="stop")
+        self.assertTrue(wait_for(lambda: self.get("overview")["messages"][0]["state"] == "dropped"))
+        self.finish()
+        one = self.get("overview")["messages"][0]
+        self.assertEqual(one["why"], "the run was stopped")
+        with mock.patch.object(panel.Project, "send", return_value="started") as sent:
+            self.assertEqual(self.post("messages", action="again", id=one["id"]), (200, {"result": "started"}))
+        self.assertEqual((sent.call_args.args, self.get("overview")["messages"]), (("codex", "", "Paint the pier", "next"), []))
 
     def test_pause_waits_for_the_step_and_can_be_taken_back(self) -> None:
         h = self.start()
@@ -388,6 +427,18 @@ class TestWithoutALoop(PanelCase):
                 self.assertEqual(code, 409)
                 self.assertIn("older version", reply["error"])
         self.assertEqual(live.take_requests(h.repo), [])
+
+    def test_an_answer_can_be_an_alert(self) -> None:
+        repo = Harness(self.root, implement_then_approve).repo
+        self.open_panel(repo)
+        kept = Messages(repo)
+        one = kept.add("When does it ring?", to="claude")
+        kept.given([one.id], {"provider": "claude", "role": "implement", "log": "a.log"})
+        self.assertEqual(self.get("overview")["messages"][0]["state"], "waits")  # no run has it
+        kept.answered([one.id], {0: "At\nmidnight."})
+        project = panel.Project(repo)
+        self.addCleanup(project.close)
+        self.assertEqual(project.seen()["replies"], {one.id: ("Claude", "At midnight.")})
 
     def test_nothing_to_stop(self) -> None:
         self.open_panel(Harness(self.root, implement_then_approve).repo)
@@ -437,6 +488,13 @@ class TestStart(PanelCase):
                 with self.subTest(steps=steps):
                     self.assertEqual(self.post("start", goal="x", steps=steps)[0], 400)
             self.assertEqual(ran.call_count, 3)
+
+    def test_what_waited_in_a_run_of_an_older_version_goes_to_the_next(self) -> None:
+        (self.h.repo / ".overseer").mkdir(exist_ok=True)
+        (self.h.repo / ".overseer" / live.LIVE_NAME).write_text(json.dumps({"phase": "idle", "queue": [{"text": "Paint it", "to": "codex", "role": ""}, {"text": " "}, 3]}), encoding="utf-8")
+        with mock.patch.object(tell, "_run"), mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": []}):
+            self.assertEqual(self.post("start", goal="Draw")[0], 200)
+        self.assertEqual([(m["text"], m["to"], m["state"]) for m in self.get("overview")["messages"]], [("Paint it", "codex", "waits")])
 
     def test_always_may_begin_without_quota_and_not_without_agents(self) -> None:
         def quotas(status: str) -> Dict[str, Any]:

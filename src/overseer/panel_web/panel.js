@@ -481,7 +481,7 @@ function draw() {
       : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')])] : route.agent
       ? [part('problem', 'div'), part('hero', 'section', `hero ${ownOf(route.agent)}`), part('say', 'section', `card say ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent))]
       : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
-        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team')))]));
+        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('told', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team')))]));
     scrollTo(0, 0);
     if (route.agent === LINKS) askServices(o);
   }
@@ -608,6 +608,10 @@ function drawOverview(o) {
     return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, worker.name), 'more', 'See all it did')), story(o.now, live.since), why || live.story ? h('p', { class: 'soft small why' }, [live.story && live.goal ? `For the story “${live.goal}”.` : '', why ? `Why ${nameOf(worker.name)}: ${why}.` : ''].filter(Boolean).join(' ')) : '',
       h('div', { class: 'steps', vars: { 'margin-top': '16px' } }, o.now.recent.filter((e) => e.kind !== 'say' && !e.running).slice(-8).reverse().map((e) => stepRow(e)))];
   });
+  lateEdits(o);
+  const told = o.messages.filter((m) => ['waits', 'taken'].includes(m.state) || now() - m.ended < ANSWERED_LATELY);
+  parts.told.hidden = !told.length;
+  paint(parts.told, [o.id, told, whileTheyWait(o), opened.has('told'), [...edits.keys()]], () => [h('header', {}, h('h2', {}, 'Your messages')), upTo('told', told, 3, (some) => h('ul', { class: 'messages' }, some.map((m) => messageRow(o, m))))]);
   parts.commits.hidden = !o.commits.length;
   paint(parts.commits, [o.commits, opened.has('commits')], () => [h('header', {}, h('h2', {}, 'What changed'), h('span', { class: 'soft small' }, 'Open one to see its files')), h('div', { class: 'steps' }, some(o.commits, 'commits', 5).map((c) =>
     h('button', { class: 'step', 'data-k': c.sha, onclick: () => showCommit(o, c) }, icon('i-commit'), h('span', {}, c.subject, c.waiting ? h('span', { class: 'tag' }, 'To review') : c.pushed === false ? h('span', { class: 'tag' }, 'Not pushed') : ''), h('span', { class: 't num' }, clock(c.at))))), more(o.commits, 'commits', 5)]);
@@ -673,7 +677,7 @@ const PLAIN = [
   [/^approved by (\w+), which wrote (?:it|part of it), and by no other provider/, (m) => `Approved by ${nameOf(m[1])}, which worked on it. No other agent reviewed it`, 'i-ok'],
   [/^the wait is over/, () => 'The run ended', 'i-stop'],
 ];
-const SIGNS = { story: 'i-story', epic: 'i-epic', idea: 'i-idea', checks: 'i-ok', push: 'i-push', back: 'i-again', wait: 'i-clock', reset: 'i-again', commit: 'i-commit', read: 'i-read', agent: 'i-agent', step: 'i-play' };
+const SIGNS = { story: 'i-story', epic: 'i-epic', idea: 'i-idea', checks: 'i-ok', push: 'i-push', back: 'i-again', wait: 'i-clock', reset: 'i-again', commit: 'i-commit', read: 'i-read', agent: 'i-agent', step: 'i-play', reply: 'i-note' };
 function plainly(event) {
   if (event.about !== undefined) return [event.text.split('\n')[0], SIGNS[event.about] || { ok: 'i-ok', warn: 'i-warn', error: 'i-warn' }[event.kind] || 'i-note'];
   for (const [form, words, sign] of PLAIN) {
@@ -1634,17 +1638,66 @@ function drawAgent(o) {
   ]);
   drawTab(o, agent, d);
 }
+// --- What the user told the agents: who has it, and what came of it
+const ANSWERED_LATELY = 3600; // seconds that an answer stays on the overview
+const edits = new Map(); // by message: what it is being changed into
+const changeMessage = (o, m, action, done, text = '') => act(() => call('/api/messages', { project: o.id, action, id: m.id, text }), done);
+// What the words about a message that waits depend on
+const whileTheyWait = (o) => [o.running, o.live.phase === 'turn' && o.live.provider, o.agents.map((a) => [a.name, a.state])];
+function standingOf(o, m) {
+  const to = m.to && nameOf(m.to), has = m.turns.at(-1)?.provider, who = has && nameOf(has);
+  if (m.state === 'taken') return ['i-working', `${who || 'An agent'} is working on it${to && has && has !== m.to ? `, because ${to} could not` : ''}`];
+  if (m.state === 'answered') return ['i-done', m.reply ? `${who || 'The agent'} answered at ${clock(m.ended)}` : `${who || 'The agent'} finished with it at ${clock(m.ended)}, and left no answer`];
+  if (m.state === 'dropped') return ['i-warn', `${who ? `${who} did not finish it` : 'Nobody got it'}: ${m.why}`];
+  const as = ROLES[m.role] ? ` as ${ROLES[m.role].toLowerCase()}` : '';
+  if (!o.running) return ['i-clock', `Waits for the next run${to ? `. ${to} gets it${as}` : ''}`];
+  const away = m.to && !['working', 'ready'].includes(o.agents.find((a) => a.name === m.to)?.state);
+  const busy = o.live.phase === 'turn' && o.live.provider;
+  return ['i-clock', `${to ? `${to} gets it${as} in` : 'It goes into'} the next step${busy ? `, when ${busy === m.to ? 'this one ends' : `${nameOf(busy)} is done`}` : ''}${away ? `. If ${to} still cannot work then, another agent gets it` : ''}`];
+}
+// One that stopped waiting while it was being changed: what was written goes to the message field
+function lateEdits(o) {
+  for (const [id, text] of edits) {
+    const m = o.messages.find((one) => one.id === id);
+    if (!m || m.state === 'waits') continue;
+    edits.delete(id);
+    const to = m.to || m.turns.at(-1)?.provider || route.agent, key = `${o.id}/${to}`;
+    if (!text.trim() || text.trim() === m.text) continue;
+    if (!drafts.get(key)) drafts.set(key, text);
+    toast(`${m.turns.length ? `${nameOf(m.turns.at(-1).provider)} got it before you saved` : 'It stopped waiting before you saved'}. ${drafts.get(key) === text ? `Your new text is in the message field${to === route.agent ? '' : ` of ${nameOf(to)}`}.` : `This was your new text: ${text}`}`);
+  }
+}
+function messageRow(o, m) {
+  const [sign, words] = standingOf(o, m);
+  const last = m.turns.at(-1);
+  if (edits.has(m.id)) {
+    const box = h('textarea', { 'aria-label': 'Your message', 'data-k': `message-text-${m.id}`, maxLength: 20000, oninput: () => edits.set(m.id, box.value) });
+    box.value = edits.get(m.id);
+    const close = () => { edits.delete(m.id); draw(); view.querySelector(`[data-k="message-edit-${m.id}"]`)?.focus({ preventScroll: true }); };
+    const save = async () => { if (await changeMessage(o, m, 'edit', 'Saved', box.value)) close(); };
+    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } });
+    return h('li', {}, box, h('div', { class: 'acts' }, h('button', { class: 'btn main', onclick: save, 'data-k': `message-save-${m.id}` }, 'Save'), h('button', { class: 'btn bare', onclick: close }, 'Cancel')));
+  }
+  const button = (action, sign, label, onclick) => h('button', { class: 'btn bare', 'data-k': `message-${action}-${m.id}`, onclick }, icon(sign), label);
+  return h('li', {}, h('p', { class: 'said' }, m.text), h('p', { class: `small standing is-${m.state}` }, icon(sign), h('span', {}, `${words}.`)),
+    m.reply ? h('div', { class: `reply ${ownOf(last?.provider || m.to)}` }, prose(m.reply)) : '',
+    m.id ? h('div', { class: 'acts' },
+      m.state === 'waits' ? [button('edit', 'i-edit', 'Edit', () => { edits.set(m.id, m.text); draw(); view.querySelector(`[data-k="message-text-${m.id}"]`)?.focus(); }), button('remove', 'i-remove', 'Remove', () => changeMessage(o, m, 'remove', 'Removed. No agent gets it.'))] : '',
+      m.state === 'dropped' ? [button('again', 'i-again', 'Send again', () => changeMessage(o, m, 'again', 'Sent again')), button('remove', 'i-remove', 'Remove', () => changeMessage(o, m, 'remove', 'Removed'))] : '',
+      last && ['taken', 'answered'].includes(m.state) ? onward(link(o.id, last.provider, 'story', last.log), `message-${m.id}`, m.state === 'taken' ? 'See what it does' : 'See all it did') : '') : '');
+}
 function drawSay(o, agent) {
   const live = o.live;
   const deaf = o.running && !live.talks;
   const working = agent.state === 'working';
-  const queue = (live.queue || []).filter((q) => q.to === agent.name || !q.to);
-  paint(parts.say, [o.id, agent.name, o.running, deaf, working, agent.state, queue], () => {
+  lateEdits(o);
+  const mine = o.messages.filter((m) => m.to === agent.name || !m.to || m.turns.some((turn) => turn.provider === agent.name));
+  paint(parts.say, [o.id, agent.name, o.running, deaf, working, agent.state, mine, whileTheyWait(o), opened.has(`told-${agent.name}`), [...edits.keys()]], () => {
     const key = `${o.id}/${agent.name}`;
     const box = h('textarea', { placeholder: `Message ${nameOf(agent.name)}`, 'aria-label': `Message to ${nameOf(agent.name)}`, 'data-k': 'message', maxLength: 20000, disabled: deaf, oninput: () => drafts.set(key, box.value) });
     box.value = drafts.get(key) || '';
     const role = h('select', { 'aria-label': 'Role', 'data-k': 'role', disabled: deaf }, h('option', { value: '' }, 'Automatic role'), Object.entries(ROLES).map(([id, label]) => h('option', { value: id }, `As ${label.toLowerCase()}`)));
-    const told = { steered: `${nameOf(agent.name)} stopped to read your message`, queued: 'Queued for the next step', started: `${nameOf(agent.name)} is on it` };
+    const told = { steered: `${nameOf(agent.name)} stopped to read your message`, queued: `Sent. ${nameOf(agent.name)} gets it in the next step`, started: `${nameOf(agent.name)} is on it` };
     const send = async (mode) => {
       const sent = await act(() => call('/api/send', { project: o.id, agent: agent.name, role: role.value, text: box.value, mode }), (r) => told[r.result]);
       if (sent) { drafts.delete(key); box.value = ''; }
@@ -1654,7 +1707,7 @@ function drawSay(o, agent) {
     return [box, h('div', { class: 'row' }, role, h('span', { class: 'small soft' }, help),
       working ? h('button', { class: 'btn', disabled: deaf, onclick: () => send('now'), 'data-k': 'now' }, icon('i-stop'), 'Interrupt now') : '',
       h('button', { class: 'btn main', disabled: deaf || agent.state === 'away' || (!o.running && agent.state === 'resting'), title: 'Cmd or Ctrl + Enter', onclick: () => send('next'), 'data-k': 'send' }, icon('i-send'), o.running ? 'Queue for next step' : 'Send')),
-    queue.length ? h('ul', { class: 'queued' }, queue.map((q) => h('li', {}, h('p', { class: 'soft small' }, `Queued for the next step${ROLES[q.role] ? `, as ${ROLES[q.role].toLowerCase()}` : ''}`), h('p', {}, q.text)))) : ''];
+    mine.length ? [h('h3', {}, 'Your messages'), upTo(`told-${agent.name}`, mine, 3, (some) => h('ul', { class: 'messages' }, some.map((m) => messageRow(o, m))))] : ''];
   });
 }
 function drawTab(o, agent, d) {

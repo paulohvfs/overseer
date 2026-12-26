@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, TextIO, Tuple
+from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, TextIO, Tuple
 
 from . import __version__, connections, costs, pace, resets
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
@@ -32,10 +32,12 @@ from .decisions import DecisionStore, Snapshot, ensure_decisions_server, in_word
 from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .history import Presence, done_since
 from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, take_requests
+from .messages import HOW_TO_REPLY, MessageGone, Messages, as_instruction, replies_in
 from .preflight import PreflightReport, build_provider_env, email_of, forbidden_marker, identity_problem, run_preflight
 from .providers import (
     ADAPTER_REGISTRY,
     REJECTED_RE,
+    STORY_LINE_RE,
     ProviderAdapter,
     ProviderResult,
     extract_suggested_commit,
@@ -215,7 +217,7 @@ COMMANDS: Dict[str, Command] = {
         Command("/resume", "go on without the pause, or try again now", "run"),
         Command("/stop", "stop the agent and the loop now", "run"),
         Command("/always [on|off]", "keep the loop going: wait for quota, and begin again", "run"),
-        Command("/queue [clear]", "show or drop what waits for the next step", "both"),
+        Command("/queue [edit <n> <text> | remove <n> | clear]", "show or change what waits for the next step", "both"),
         Command("/recap [all]", "tell what was done while you were away", "both"),
         Command("/quotas", "show what each agent has left, and until when", "both"),
         Command("/reset [codex]", "show the free resets of the quota, or use one now", "both"),
@@ -358,7 +360,8 @@ class Overseer:
         self._now = now_fn or time.time
 
         self._live_lock = threading.Lock()
-        self._steer_queue: Deque[str] = collections.deque()
+        self.messages = Messages(self.repo_root)
+        self._given: List[str] = []  # the messages of the user that the agent of now has
         self._immediate_steer: Deque[str] = collections.deque()
         self._cancel_event = threading.Event()
         # True while an agent runs: only then is there something for /steer to redirect.
@@ -1977,51 +1980,47 @@ class Overseer:
         return live.current_buffer() if live is not None else ""
 
     def queued_prompt_count(self) -> int:
-        with self._live_lock:
-            return len(self._steer_queue)
+        return len(self.messages.waiting())
 
     def enqueue_prompt(self, text: str, *, to: str = "", role: str = "") -> int:
         """`to` and `role` are the agent and the role that the user chose for it, in the panel."""
-        cleaned = text.strip()
-        if not cleaned:
-            return self.queued_prompt_count()
-        with self._live_lock:
-            self._steer_queue.append(QueuedPrompt.of(cleaned, to=to, role=role))
-            count = len(self._steer_queue)
-        self._wake.set()
-        self._tell_queue()
-        return count
+        if text.strip():
+            self.messages.add(text, to=to, role=role)
+            self._wake.set()
+        return self.queued_prompt_count()
 
-    def drain_queued_prompts(self) -> List[str]:
-        with self._live_lock:
-            items = list(self._steer_queue)
-            self._steer_queue.clear()
-        self._tell_queue()
+    def drain_queued_prompts(self, why: str = "it was taken out of the queue") -> List[str]:
+        items: List[str] = [*self.messages.waiting()]
+        self.messages.drop([self._id_of(item) for item in items], why)
         return items
 
-    def _take_queued_for_one(self) -> List[str]:
-        """The prompts for the next step: those at the front that are for the same agent and role."""
-        with self._live_lock:
-            taken: List[str] = []
-            while self._steer_queue and (not taken or self._meant_for(self._steer_queue[0]) == self._meant_for(taken[0])):
-                taken.append(self._steer_queue.popleft())
-        self._tell_queue()
-        return taken
-
-    def _next_queued_prompt(self) -> str:
-        with self._live_lock:
-            prompt = self._steer_queue.popleft() if self._steer_queue else ""
-        self._tell_queue()
-        return prompt
+    @staticmethod
+    def _id_of(prompt: str) -> str:
+        return prompt.id if isinstance(prompt, QueuedPrompt) else ""
 
     @staticmethod
     def _meant_for(prompt: str) -> Tuple[str, str]:
         return (prompt.to, prompt.role) if isinstance(prompt, QueuedPrompt) else ("", "")
 
-    def _tell_queue(self) -> None:
-        with self._live_lock:
-            waiting = [{"text": str(item), "to": self._meant_for(item)[0], "role": self._meant_for(item)[1]} for item in self._steer_queue]
-        self.live.tell(queue=waiting)
+    def _put_down(self, outcome: Optional[TurnOutcome], *, in_loop: bool) -> None:
+        """What became of the messages that the agent had, once its turn is over."""
+        ids, self._given = self._given, []
+        if not ids:
+            return
+        if outcome is None or self._stop_is_requested():
+            self.messages.drop(ids, "it was stopped before an answer")
+        elif outcome.nobody or (in_loop and not outcome.ok):
+            self.messages.wait_again(ids)
+        elif not outcome.ok:
+            self.messages.drop(ids, plain_line(outcome.pause_reason) or "the turn failed")
+        else:
+            replies = replies_in(outcome.response_text)
+            if not replies and not in_loop:  # a chat: all of it is the answer
+                replies = {0: STORY_LINE_RE.sub("", outcome.response_text).strip()}
+            self.messages.answered(ids, replies)
+            if in_loop:
+                said = plain_line(" ".join(replies[n] for n in sorted(replies)))
+                self._emit(format_notice(f"{name_of(outcome.provider)} answered you: {said}" if said else f"{name_of(outcome.provider)} is done with your message", kind="ok", about="reply", color=supports_color(self.out)))
 
     def _choice_of_user(self, prompt: str) -> Dict[str, str]:
         """What `ask` needs to give a queued prompt to the agent, and in the role, that the user chose for it."""
@@ -2066,6 +2065,8 @@ class Overseer:
             return [(self.config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, self.config, base_env=self.base_env, home_dir=self.home_dir)}, after_reset)]
 
         self.live.start()
+        self.messages.run_begins(self._given)
+        self.live.tell(messages=True)
         reader = threading.Thread(target=serve, name="overseer-panel-requests", daemon=True)
         reader.start()
         threading.Thread(target=resets.keep_looking, args=(places, done), name="overseer-resets", daemon=True).start()
@@ -2086,6 +2087,13 @@ class Overseer:
             self.live.tell(pausing=kind if kind != "resume" else "")
         elif kind == "always":
             self.handle_live_line(f"/always {text}")
+        elif request["about"]:  # it is among the messages already
+            said = next((m for m in self.messages.waiting() if m.id == request["about"]), None)
+            if said is not None:
+                self._wake.set()
+                if kind != "steer" or not self._steer(said, color=color):
+                    self._emit(format_notice(f"Queued{f' for {name_of(said.to)}' if said.to else ''}, from the panel: {plain_line(said)}", kind="ok", color=color))
+                self._redraw_spinner()
         elif kind == "steer" and text:
             self.handle_live_line(f"/steer {text}")
         elif kind == "prompt" and text:
@@ -2191,24 +2199,50 @@ class Overseer:
             self._usage("/switch", color=color)
             return
 
-    def _queue_command(self, argument: str, *, color: bool) -> None:
-        if argument.lower() not in ("", "clear"):
-            self._usage("/queue", color=color)
-            return
-        if argument:
-            self.drain_queued_prompts()
-            self._emit(format_notice("Nothing is queued any more", kind="ok", color=color))
-            return
+    def _steer(self, prompt: str, *, color: bool) -> bool:
+        """Turns the agent that works now around with this. Returns False when none does."""
         with self._live_lock:
-            items = list(self._steer_queue)
-        if not items:
-            self._emit(format_notice("Nothing is queued", kind="info", color=color))
-        for idx, item in enumerate(items, 1):
-            self._emit(f"  {idx}  {item}")
+            steering = self._turn_active and not self._stop_requested
+            if steering:
+                self._immediate_steer.append(prompt)
+                # Under the lock, or it could reach the turn after the one the steer was typed in.
+                self._cancel_event.set()
+        if steering:
+            self._emit(format_notice("Turning the agent around now", kind="ok", color=color))
+        return steering
+
+    def _queue_command(self, argument: str, *, color: bool) -> None:
+        items = self.messages.waiting()
+        action, _, rest = argument.partition(" ")
+        number, _, text = rest.strip().partition(" ")
+        chosen = items[int(number) - 1 : int(number)] if number.isdecimal() and int(number) else []
+        action, text = action.lower(), text.strip()
+        try:
+            if action == "clear" and not rest:
+                for item in items:
+                    self.messages.remove(item.id)
+                self._emit(format_notice("Nothing is queued any more", kind="ok", color=color))
+            elif action == "remove" and chosen and not text:
+                self.messages.remove(chosen[0].id)
+                self._emit(format_notice(f"Taken out of the queue: {plain_line(chosen[0])}", kind="ok", color=color))
+            elif action == "edit" and chosen and text:
+                self.messages.edit(chosen[0].id, text)
+                self._emit(format_notice(f"Number {number} in the queue says now: {plain_line(text)}", kind="ok", color=color))
+            elif action in ("remove", "edit") and number.isdecimal() and (text or action == "remove"):
+                self._emit(format_notice(f"There is no number {number} in the queue", kind="warn", more="/queue shows them", color=color))
+            elif action:
+                self._usage("/queue", color=color)
+            elif not items:
+                self._emit(format_notice("Nothing is queued", kind="info", color=color))
+            else:
+                for idx, item in enumerate(items, 1):
+                    self._emit(f"  {idx}  {f'{name_of(item.to)}: ' if item.to else ''}{item}")
+        except MessageGone as exc:
+            self._emit(format_notice(sentence(str(exc)), kind="warn", color=color))
 
     def _discard_queue_on_interrupt(self, *, color: bool) -> None:
         """What was typed for the work that Ctrl+C ended must not run later."""
-        self._emit("\n" + interrupted_notice(len(self.drain_queued_prompts()), color=color))
+        self._emit("\n" + interrupted_notice(len(self.drain_queued_prompts("the run was stopped")), color=color))
 
     def _show_decisions_url(self, *, color: bool) -> None:
         try:
@@ -2305,12 +2339,11 @@ class Overseer:
                 self._stop_requested = True
                 self._pause_requested = True
                 # It also stops what was typed before it and has not run yet; what is typed after it is new work.
-                dropped = len(self._immediate_steer) + len(self._steer_queue)
+                dropped = sum(1 for steer in self._immediate_steer if not self._id_of(steer))
                 self._immediate_steer.clear()
-                self._steer_queue.clear()
                 self._cancel_event.set()
             self._wake.set()
-            self._tell_queue()
+            dropped += len(self.drain_queued_prompts("the run was stopped"))
             self._emit(format_notice("Stopping now", kind="warn", color=color))
             if dropped:
                 self._emit(format_notice(f"{plural(dropped, 'prompt')} from before /stop {'is' if dropped == 1 else 'are'} dropped", kind="warn", color=color))
@@ -2332,14 +2365,7 @@ class Overseer:
             if not argument:
                 self._usage("/steer", color=color)
                 return
-            with self._live_lock:
-                steering = self._turn_active and not self._stop_requested
-                if steering:
-                    self._immediate_steer.append(argument)
-                    # Under the lock, or it could reach the turn after the one the steer was typed in.
-                    self._cancel_event.set()
-            if steering:
-                self._emit(format_notice("Turning the agent around now", kind="ok", color=color))
+            if self._steer(argument, color=color):
                 return
             self.enqueue_prompt(argument)
             self._emit(format_notice("No agent works right now, so it goes into the next step", kind="warn", color=color))
@@ -2348,9 +2374,8 @@ class Overseer:
             self._emit(_help("A line without `/` waits for the next step. `!` before it turns the agent around now.", _usages("run", "both"), cols=self._cols()))
         elif name == "/status":
             with self._live_lock:
-                qlen = len(self._steer_queue)
                 paused = self._pause_requested
-            waits = [plural(qlen, "queued prompt")] if qlen else []
+            waits = [plural(count, "queued prompt") for count in [self.queued_prompt_count()] if count]
             self._emit(format_notice(". ".join([self._live_status, *waits, *(["Pausing after this step"] if paused else [])]), kind="info", color=color))
         elif name == "/quotas":
             self._later(functools.partial(self._show_quotas, color=color), color=color)
@@ -2466,6 +2491,33 @@ class Overseer:
         exclude_providers: Iterable[str] = (),
         prefer_providers: Iterable[str] = (),
         gate_turn: str = "",
+        given: Sequence[str] = (),
+    ) -> TurnOutcome:
+        """Runs one turn, for the messages of the user in `given` if there are any. The rest is as in `_ask`."""
+        in_loop = autonomous_step is not None or bool(gate_turn)
+        self._given = [one for one in map(self._id_of, given or [user_message]) if one]
+        outcome: Optional[TurnOutcome] = None
+        try:
+            outcome = self._ask(
+                user_message, role=role, forced_provider=forced_provider, forced_reason=forced_reason, autonomous_step=autonomous_step, record_user_turn=record_user_turn,
+                exclude_providers=exclude_providers, prefer_providers=prefer_providers, gate_turn=gate_turn,
+            )
+            return outcome
+        finally:
+            self._put_down(outcome, in_loop=in_loop)
+
+    def _ask(
+        self,
+        user_message: str,
+        *,
+        role: str,
+        forced_provider: str,
+        forced_reason: str,
+        autonomous_step: Optional[int],
+        record_user_turn: bool,
+        exclude_providers: Iterable[str],
+        prefer_providers: Iterable[str],
+        gate_turn: str,
     ) -> TurnOutcome:
         """Runs one turn. `exclude_providers` are used only when nobody else is left: the
         cross-review passes the authors here, the one that wrote last at the end.
@@ -2504,7 +2556,8 @@ class Overseer:
             recent_before = self.session.recent_turns()
 
             if record_user_turn:
-                turn_num = self.session.append_turn(role="user", content=user_message, head_sha=self.head_sha())
+                said = [m["text"] for m in self.messages.all() if m["id"] in self._given]  # without how to answer, which is for this turn alone
+                turn_num = self.session.append_turn(role="user", content="\n\n".join(said) or user_message, head_sha=self.head_sha())
             else:
                 turn_num = int(sess_data.get("turn_count", 0)) + 1
 
@@ -2656,6 +2709,7 @@ class Overseer:
                         **({"step": autonomous_step} if autonomous_step is not None else {}),
                         **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
                     )
+                    self.messages.given(self._given, {"provider": prov, "role": profile.role, "log": log_path.name, "story": self._story.number if self._story else 0})
                     with contextlib.suppress(OSError):  # only for the panel
                         atomic_write_json(
                             out_path.with_suffix(".turn.json"),
@@ -2707,6 +2761,7 @@ class Overseer:
                     if steers and steer_restarts < MAX_STEER_RESTARTS:
                         steer_restarts += 1
                         steer_text = "\n".join(f"- {s}" for s in steers)
+                        self._given += [one for one in map(self._id_of, steers) if one]
                         applied_steers.append(steer_text)
                         if not (role or pinned_role) and autonomous_step is None:
                             # What the agent may do was a guess from the first prompt: the newest word counts.
@@ -2720,14 +2775,15 @@ class Overseer:
                         all_steers = "\n".join(applied_steers)
                         active_message = (
                             "Live mid-turn steer from the user (highest priority — pivot immediately, keeping any useful work already on disk):\n"
-                            f"{all_steers}\n\n"
+                            f"{all_steers}\n\n{HOW_TO_REPLY if self._given else ''}"
                             f"Previous task context: {user_message}"
                         )
                         self._emit(format_notice("The turn begins again with what you said", kind="ok", color=color))
                         continue
                 if steers:
-                    for steer in steers:
-                        self.enqueue_prompt(steer)
+                    for steer in steers:  # one that came from the panel is among those that wait already
+                        if not self._id_of(steer):
+                            self.enqueue_prompt(steer)
                     self._emit(format_notice("The turn ended before that could change it, so it goes into the next step", kind="warn", color=color))
                 if result.status == "STEERED":
                     return interrupted(prov, f"{name_of(prov)} was interrupted before it finished")
@@ -3337,12 +3393,11 @@ class Overseer:
 
                     if self._story:
                         goal = self._story.goal()  # the user, or the turn before, may have said more about it
-                    queued = self._take_queued_for_one()
+                    queued = self.messages.take(alike=True)
                     asked = ["\n".join(queued), goal]
                     if queued:
-                        joined = "\n".join(f"- {q}" for q in queued)
                         self._emit(format_notice(f"{'What you typed goes' if len(queued) == 1 else f'Your {len(queued)} prompts go'} into step {step}", kind="ok", color=color))
-                        step_goal = f"Live user instruction (highest priority):\n{joined}\n\nContinuous goal: {goal}"
+                        step_goal = f"Live user instruction (highest priority):\n{as_instruction(queued)}\n\nContinuous goal: {goal}"
                         record_turn = True
                     else:
                         step_goal = goal
@@ -3359,6 +3414,7 @@ class Overseer:
                         autonomous_step=step,
                         record_user_turn=record_turn,
                         prefer_providers=writers(),
+                        given=queued,
                         **(self._choice_of_user(queued[0]) if queued else {}),
                     )
                     outcomes.append(outcome)
@@ -3789,10 +3845,10 @@ class Overseer:
                 with self._live_lock:
                     # /stop has already dropped what was typed before it: what is left came after.
                     pause = self._pause_requested and not self._stop_requested
-                    waiting = len(self._steer_queue)
+                waiting = self.queued_prompt_count()
                 if pause and waiting:
                     self._emit(format_notice(f"Paused, as you asked. {plural(waiting, 'queued prompt')} {'runs' if waiting == 1 else 'run'} after your next one", kind="warn", more="/queue shows them", color=color))
                     break
-                current_prompt = self._next_queued_prompt()
+                current_prompt = next(iter(self.messages.take(alike=False)), "")
                 if current_prompt:
                     self._emit(f"\n{format_prompt(color=color)}{plain_line(current_prompt)}")

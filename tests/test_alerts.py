@@ -200,6 +200,11 @@ class TestNews(unittest.TestCase):
             self.alerts._asked["phone"] = self.now
         return 1
 
+    def test_an_answer_of_an_agent_is_told_once(self) -> None:
+        self.look(replies={"1": ("Codex", "It is blue.")})
+        self.assertEqual(self.look(replies={"1": ("Codex", "It is blue."), "2": ("Claude", "It rings at midnight.")})[0][:2], ("Bay: Claude answered you", "It rings at midnight."))
+        self.assertEqual(self.look(replies={"1": ("Codex", "It is blue."), "2": ("Claude", "It rings at midnight.")}), [])
+
     def seen(self, **what: Any) -> Dict[str, Any]:
         return {"name": "Bay", "running": True, "ended": "", "decisions": {}, "stuck": "", **what}
 

@@ -1,0 +1,196 @@
+"""What the user tells the agents while they work: what waits for the next step, who got it, and what they answered.
+
+The file belongs to the user and not to a run. So a message outlives the run that it was sent to, and one that nobody has
+yet can be changed or taken back from the panel and from the terminal."""
+
+from __future__ import annotations
+
+import contextlib
+import pathlib
+import re
+import secrets
+import time
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+
+from .live import MAX_PROMPT_CHARS, QueuedPrompt, project_dir, read_json
+from .state import atomic_write_json, encodable, guard_for, private_dir
+
+MESSAGES_NAME = "messages.json"
+MAX_KEPT = 40  # with an answer, or that nobody got. Those that wait are all kept.
+MAX_REPLY_CHARS = 4000
+WAITS, TAKEN, ANSWERED, DROPPED = "waits", "taken", "answered", "dropped"
+_REPLY_RE = re.compile(r"(?im)^[ \t>#*_-]*(?P<quoted>`)?OVERSEER_REPLY[*_]*:[ \t*_]*(?:(?P<number>\d{1,3})[ \t]*\|[ \t]*)?(?P<said>.+?)(?(quoted)`?)[ \t]*$")
+
+Message = Dict[str, Any]
+
+
+class MessageGone(Exception):
+    """Why a message cannot be changed any more, in words for the user."""
+
+
+def _message(data: Any) -> Optional[Message]:
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k] for k in ("id", "text")):
+        return None
+    turns = data.get("turns")
+    return {
+        "id": data["id"], "text": data["text"], "state": data["state"] if data.get("state") in (TAKEN, ANSWERED, DROPPED) else WAITS,
+        "at": float(data["at"]) if isinstance(data.get("at"), (int, float)) else 0.0, "ended": float(data["ended"]) if isinstance(data.get("ended"), (int, float)) else 0.0,
+        "turns": [t for t in turns if isinstance(t, dict) and isinstance(t.get("provider"), str)] if isinstance(turns, list) else [],
+        **{name: str(data.get(name) or "") for name in ("to", "role", "reply", "why")},
+    }
+
+
+class Messages:
+    def __init__(self, repo_root: pathlib.Path) -> None:
+        self._directory = project_dir(repo_root)
+        self._path = self._directory / MESSAGES_NAME if self._directory else None
+        self._kept: List[Message] = []  # without a home directory, for as long as this program runs
+        self._seen: Tuple[Any, List[Message]] = (None, [])
+
+    def all(self) -> List[Message]:
+        """Oldest first."""
+        if self._path is None:
+            return [dict(m) for m in self._kept]
+        try:
+            info = self._path.stat()
+        except OSError:
+            return []
+        stamp = (info.st_mtime_ns, info.st_ino, info.st_size)
+        if self._seen[0] != stamp:  # the terminal asks many times a second how many there are
+            data = read_json(self._path)
+            told = data.get("messages") if isinstance(data, dict) else None
+            self._seen = stamp, [m for m in map(_message, told if isinstance(told, list) else []) if m]
+        return [dict(m) for m in self._seen[1]]
+
+    @contextlib.contextmanager
+    def _change(self) -> Iterator[List[Message]]:
+        with guard_for(self._directory or pathlib.Path("messages")).hold():
+            found = self.all()
+            yield found
+            old = [m["id"] for m in found if m["state"] in (ANSWERED, DROPPED)][:-MAX_KEPT]
+            found = [m for m in found if m["id"] not in old]
+            if self._path is not None and self._directory is not None:
+                try:
+                    private_dir(self._directory)
+                    atomic_write_json(self._path, {"schema": 1, "messages": found})
+                    return
+                except OSError:
+                    self._path = None  # they go on in memory: a message is not worth a run
+            self._kept = found
+
+    # --- What the user does
+
+    def add(self, text: str, *, to: str = "", role: str = "", first: bool = False) -> QueuedPrompt:
+        """`first` puts it before the others that wait."""
+        made = {"id": secrets.token_hex(6), "text": encodable(text.strip())[:MAX_PROMPT_CHARS], "to": to, "role": role, "at": time.time(), "state": WAITS, "ended": 0.0, "turns": [], "reply": "", "why": ""}
+        with self._change() as found:
+            at = next((n for n, m in enumerate(found) if m["state"] == WAITS), len(found)) if first else len(found)
+            found.insert(at, made)
+        return _prompt(made)
+
+    def edit(self, message_id: str, text: str, *, running: bool = True) -> None:
+        with self._change() as found:
+            _still(found, message_id, running)["text"] = encodable(text.strip())[:MAX_PROMPT_CHARS]
+
+    def remove(self, message_id: str, *, running: bool = True) -> Message:
+        """Takes back one that nobody has, or takes out of the list one that is over."""
+        with self._change() as found:
+            one = next((m for m in found if m["id"] == message_id), None)
+            if one is None or one["state"] not in (ANSWERED, DROPPED):
+                one = _still(found, message_id, running)
+            found.remove(one)
+        return one
+
+    # --- What becomes of them
+
+    def waiting(self) -> List[QueuedPrompt]:
+        return [_prompt(m) for m in self.all() if m["state"] == WAITS]
+
+    def take(self, *, alike: bool) -> List[QueuedPrompt]:
+        """The next one that waits, for the agent that begins now. With `alike` also those after it that are for the same
+        agent and role."""
+        if not self.waiting():
+            return []
+        taken: List[Message] = []
+        with self._change() as found:
+            for one in (m for m in found if m["state"] == WAITS):
+                if taken and (not alike or (one["to"], one["role"]) != (taken[0]["to"], taken[0]["role"])):
+                    break
+                one["state"] = TAKEN
+                taken.append(one)
+        return [_prompt(m) for m in taken]
+
+    def _set(self, ids: Iterable[str], **what: Any) -> None:
+        wanted = set(ids)
+        if wanted:
+            with self._change() as found:
+                for one in found:
+                    if one["id"] in wanted:
+                        one.update(what)
+
+    def given(self, ids: Sequence[str], turn: Mapping[str, Any]) -> None:
+        """An agent begins a turn with them."""
+        if ids:
+            with self._change() as found:
+                for one in found:
+                    if one["id"] in ids:
+                        one.update(state=TAKEN, turns=[*one["turns"], {**turn, "at": time.time()}][-20:])
+
+    def wait_again(self, ids: Iterable[str]) -> None:
+        """Nobody could do what they ask, so the next step gets them."""
+        self._set(ids, state=WAITS)
+
+    def drop(self, ids: Iterable[str], why: str) -> None:
+        self._set(ids, state=DROPPED, why=why, ended=time.time())
+
+    def answered(self, ids: Sequence[str], replies: Mapping[int, str]) -> None:
+        """`replies` are by the place of the message, from 1. What has no number is for all that got none of their own."""
+        with self._change() as found:
+            for place, message_id in enumerate(ids, 1):
+                for one in found:
+                    if one["id"] == message_id:
+                        one.update(state=ANSWERED, reply=(replies.get(place) or replies.get(0) or "")[:MAX_REPLY_CHARS], ended=time.time())
+
+    def run_begins(self, but: Iterable[str] = ()) -> None:
+        """What an earlier run had taken when it died goes to this one."""
+        lost = [m["id"] for m in self.all() if m["state"] == TAKEN and m["id"] not in set(but)]
+        self.wait_again(lost)
+
+
+def _prompt(message: Mapping[str, Any]) -> QueuedPrompt:
+    return QueuedPrompt.of(message["text"], to=message["to"], role=message["role"], id=message["id"])
+
+
+def _still(found: List[Message], message_id: str, running: bool) -> Message:
+    one = next((m for m in found if m["id"] == message_id), None)
+    if one is None:
+        raise MessageGone("this message is not in the list any more")
+    if one["state"] == TAKEN and running:
+        raise MessageGone("an agent has this message already")
+    if one["state"] in (ANSWERED, DROPPED):
+        raise MessageGone("this message was answered already" if one["state"] == ANSWERED else "this message does not wait any more")
+    return one
+
+
+# --- What the agents are asked, and what they answer ------------------------------------------------------------------
+
+
+_ANSWER = "The user reads it as your answer: write it in the language of the message, in one to three plain sentences, and say what you did about it, or why not, or what the answer is when it was a question."
+HOW_TO_REPLY = f"When you are done, answer the user in a line of its own: `OVERSEER_REPLY: <answer>`. {_ANSWER}\n\n"
+
+
+def as_instruction(prompts: Sequence[str]) -> str:
+    """The messages as the user wrote them, and how to answer."""
+    if len(prompts) == 1:
+        return f"- {prompts[0]}\n\n{HOW_TO_REPLY}".rstrip()
+    numbered = "\n".join(f"{n}. {prompt}" for n, prompt in enumerate(prompts, 1))
+    return f"{numbered}\n\nWhen you are done, answer each of them in a line of its own: `OVERSEER_REPLY: <its number> | <answer>`. {_ANSWER}"
+
+
+def replies_in(text: str) -> Dict[int, str]:
+    found: Dict[int, List[str]] = {}
+    for match in _REPLY_RE.finditer(text):
+        said = match["said"].strip().rstrip("*_").strip()
+        if said and not re.fullmatch(r"<[^>]*>", said):
+            found.setdefault(int(match["number"] or 0), []).append(said)
+    return {number: "\n\n".join(said) for number, said in found.items()}
