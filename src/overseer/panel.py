@@ -25,7 +25,7 @@ import urllib.parse
 import webbrowser
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from . import __version__, tell
+from . import __version__, resets, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
 from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
@@ -36,8 +36,9 @@ from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, r
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
 from .media import Gallery, Source, has_media, packed_file
 from .orchestrator import Overseer, parse_review_verdict
-from .pace import pace
+from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
+from .preflight import build_provider_env
 from .router import select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
@@ -47,6 +48,7 @@ from .team import JOBS, Team, load_team, save_team
 DEFAULT_PANEL_PORT = 4820
 WEB_DIR = pathlib.Path(__file__).resolve().parent / "panel_web"
 QUOTA_SECONDS = 15.0
+NEWS_SECONDS = 600.0  # after that, a free reset that was used is told on the page and not in an alert
 CHANGES_SECONDS = 5.0
 SIGNED_IN_SECONDS = 120.0
 OWNER_SECONDS = 3.0
@@ -372,9 +374,16 @@ class Project:
         return {
             "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
             "decisions": {f"{item.get('id')}/{_question_digest(item)}": str(item.get("title") or item.get("titulo") or item.get("id") or "") for item in store.open_and_answered()[0]},
-            "logins": self._lost_logins(),
+            "logins": self._lost_logins(), "reset": self._reset_lately(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
         }
+
+    def _reset_lately(self) -> Optional[float]:
+        """When Overseer used a free reset, if that is news."""
+        usage, now = self._usage.get(), time.time()
+        env = usage["env"].get(resets.PROVIDER) if usage else None
+        told = resets.in_words(account_of(resets.PROVIDER, self.config(), env), now) if env else None
+        return told["used_at"] if told and not told["by_user"] and told["used_at"] and now - told["used_at"] < NEWS_SECONDS else None
 
     def _lost_logins(self) -> Dict[str, float]:
         """The agents that work here and whose login ran out. Whom the user left out needs none."""
@@ -623,6 +632,8 @@ class Project:
             following = {route["implement"].provider: "implement"}
             if not working and team["review"] and route["review"].provider:
                 following.setdefault(route["review"].provider, "review")
+        builders = chosen.quotas_for("implement", quotas)
+        relieved = any(q.status == "available" and q.reviews_only_until() is None for q in builders.values())
         agents = []
         turns = self.turns()
         for name, quota in quotas.items():
@@ -631,7 +642,9 @@ class Project:
             state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "away" if name in lost else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
             agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, account), "last": last,
                            "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account), "email": "" if quota.status == "unavailable" else emails.get(name, ""),
-                           "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None})
+                           "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None,
+                           "no_builds_until": builders[name].reviews_only_until() if relieved else None,
+                           "resets": resets.in_words(account, now) if name == resets.PROVIDER and state not in ("gone", "away") else None})
         step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
         changes = self._changes.get() or {"paths": {}, "branch": ""}
@@ -662,8 +675,9 @@ class Project:
         for name, label, minutes, limit in (("five_hour", "5h", FIVE_HOUR_MINUTES, quota.five_hour_limit_pct), ("weekly", "wk", WEEKLY_MINUTES, quota.weekly_limit_pct)):
             window = getattr(quota, name)
             if window is not None:
-                told[name] = {"used": window.used_pct, "resets_at": window.resets_at, "label": window_tag(window, label), "pace": None}
-                found = pace(account, name, window.used_pct, window.resets_at, (window.window_minutes or minutes) * 60.0, limit, now=now)
+                length = (window.window_minutes or minutes) * 60.0
+                told[name] = {"used": window.used_pct, "resets_at": window.resets_at, "label": window_tag(window, label), "pace": None, "even": even_use(window.resets_at, length, limit, now=now)}
+                found = pace(account, name, window.used_pct, window.resets_at, length, limit, now=now)
                 if found:
                     told[name]["pace"] = {"per_hour": found.per_hour, "limit_at": found.limit_at}
         told["back_at"] = None if quota.eligible else quota.back_at(now)
@@ -772,6 +786,30 @@ class Project:
         else:
             end_plan(provider, account, by_user=True)
         self._usage.renew()
+
+    def free_reset(self, provider: str, auto: Any) -> None:
+        """Uses a free reset of the quota now, or says whether Overseer uses one that is about to expire. Both hold for the
+        account, in every project that uses it."""
+        usage = self._usage.get()
+        if not usage or provider != resets.PROVIDER or provider not in usage["quotas"]:
+            raise Refused("only Codex has free resets that Overseer can use")
+        config, env = self.config(), usage["env"].get(provider, {})
+        account = account_of(provider, config, env)
+        if isinstance(auto, bool):
+            resets.choose_before_it_ends(account, auto)
+            return
+        self._refuse_if_gone(provider)
+        try:
+            resets.use_reset(config, env, account, by_user=True)
+        except resets.CannotReset as exc:
+            raise Refused(str(exc), 409) from exc
+        finally:
+            self._usage.renew()
+        self.after_reset()
+
+    def after_reset(self) -> None:
+        if self.live().get("phase") == "waiting":  # for somebody who can work
+            send_request(self.root, "resume")
 
     def logged_in(self, provider: str) -> None:
         """The user says so. If it is not so, the next turn finds out."""
@@ -958,6 +996,10 @@ class Panel:
                 found[project.id] = project.seen()
         return found
 
+    def places(self) -> List[Tuple[OverseerConfig, Dict[str, Dict[str, str]], Callable[[], None]]]:
+        """Where a free reset may be about to expire: see `resets.keep_looking`."""
+        return [(config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, config)}, project.after_reset) for project in self.projects() for config in (project.config(),)]
+
     def _alert(self, action: str, endpoint: str, secret: str) -> Dict[str, Any]:
         """Turns the alerts of one browser on or off, or tries them."""
         try:
@@ -1072,6 +1114,8 @@ class Panel:
             if not isinstance(body.get("paid"), bool):
                 raise Refused("`paid` is true or false")
             return project.pay(told("agent"), body["paid"])
+        if path == "/api/reset":
+            return project.free_reset(told("agent"), body.get("auto"))
         if path == "/api/login":
             return project.logged_in(told("agent"))
         if path == "/api/tune":
@@ -1225,6 +1269,7 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
     print("Ctrl+C closes the panel; the agents go on.", flush=True)
     closed = threading.Event()
     threading.Thread(target=watch, args=(server.panel.seen, server.panel.alerts, closed), name="overseer-alerts", daemon=True).start()
+    threading.Thread(target=resets.keep_looking, args=(server.panel.places, closed), name="overseer-resets", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

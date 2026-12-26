@@ -147,20 +147,20 @@ def login_command(provider: str, config: OverseerConfig, account: str, *, home_d
     return f"{variable}={short} {command}"
 
 
-def _usage_path(account: str) -> Optional[pathlib.Path]:
+def kept_usage_path(account: str, suffix: str = ".json") -> Optional[pathlib.Path]:
     base = user_state_dir()
-    return base / "usage" / f"{hashlib.sha256(account.encode('utf-8', 'surrogateescape')).hexdigest()[:16]}.json" if base else None
+    return base / "usage" / f"{hashlib.sha256(account.encode('utf-8', 'surrogateescape')).hexdigest()[:16]}{suffix}" if base else None
 
 
 def told_usage(account: str) -> Dict[str, Any]:
     """What was kept last for this account: that of Claude in the form of its usage.json, by `keep_usage`."""
-    data = read_json(_usage_path(account))
+    data = read_json(kept_usage_path(account))
     return data if isinstance(data, dict) else {}
 
 
 def keep_told(account: str, **told: Any) -> None:
     """Adds this to what is kept for the account."""
-    path = _usage_path(account)
+    path = kept_usage_path(account)
     if path:
         with contextlib.suppress(OSError):  # no reason to stop the agent
             private_dir(path.parent.parent)

@@ -20,7 +20,7 @@
 
 ## What it does
 
-- **Spreads the work by quota.** It reads the 5-hour and the weekly usage of each subscription, and picks the agent with the most room.
+- **Spreads the work by quota.** It reads the 5-hour and the weekly usage of each subscription, measures what a build and a review take from it, and picks the agent with the most room.
 - **Goes on when one hits its limit.** The next agent takes over in the middle of the task, with the context and the unfinished changes.
 - **Has another agent review every commit.** With only one agent left, that one reviews its own work in a new session, and Overseer says so.
 - **Works through your plan.** It follows a document in your repository, step after step, and piles up the decisions that need you.

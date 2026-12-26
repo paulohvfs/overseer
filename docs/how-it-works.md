@@ -2,7 +2,11 @@
 
 ## Which agent gets the turn
 
-Overseer reads live usage from Claude Code, Codex, and Antigravity, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with the most breathing room.
+Overseer reads live usage from Claude Code, Codex, and Antigravity, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with room for the most turns of the kind that comes next.
+
+For that it measures what each turn takes: the usage after it, less the usage before. A build may take 3% of the 5 hours of one subscription and more than half of those of another, and a review usually takes less, so the two are measured apart. The average of the last 20 of each counts, for the account, in every repository. Until an agent has done one, it counts as the average of the others. Work that you do with the same account at the same time is counted too.
+
+When one more build would take an agent past a limit, it only gets reviews, until that quota begins again. If nobody else can build, it still does. One whose builds take a whole window builds when a new one begins.
 
 A turn uses the last reading of Antigravity, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
 

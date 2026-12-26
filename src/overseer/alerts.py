@@ -275,6 +275,8 @@ def news(before: Optional[Seen], seen: Seen) -> List[Tuple[str, str]]:
             found.append((f"{name}: the run ended", seen["ended"] or "Open Overseer to see why."))
     elif seen["running"] and seen["stuck"] and seen["stuck"] != before["stuck"]:
         found.append((f"{name}: this may be stuck", seen["stuck"]))
+    if seen.get("reset") and seen["reset"] != before.get("reset"):
+        found.append(("Overseer used a free reset of Codex", "It was about to expire. The 5 hours and the week of Codex begin again from zero."))
     return found
 
 
@@ -287,7 +289,8 @@ def watch(look: Callable[[], Dict[str, Seen]], alerts: Alerts, stop: threading.E
                 before = {}
                 continue
             seen = look()
-            told = [(title, text, key) for key, now in seen.items() for title, text in news(before.get(key), now)]
+            # What is of an account comes from each project that uses it, and is said once.
+            told = list({(title, text): (title, text, key) for key, now in seen.items() for title, text in news(before.get(key), now)}.values())
             before = seen
             if len(told) == 1:
                 alerts.tell(*told[0])

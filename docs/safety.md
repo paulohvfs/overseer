@@ -148,7 +148,7 @@ When an agent cleans the repository (`git clean`), the session memory, the quest
 
 </details>
 
-Your messages, your choices of team, model and effort, the goal you kept, the agents you retired, the last usage that Claude Code and Codex reported, the devices with alerts, and the list of repositories are kept in `~/.local/state/overseer` (or `$XDG_STATE_HOME/overseer`), out of the repository, where an agent in a sandbox cannot write in your name.
+Your messages, your choices of team, model and effort, the goal you kept, the agents you retired, the last usage and the free resets that Claude Code and Codex reported, what the last turns of each agent took from its quota, the devices with alerts, and the list of repositories are kept in `~/.local/state/overseer` (or `$XDG_STATE_HOME/overseer`), out of the repository, where an agent in a sandbox cannot write in your name.
 
 In `.overseer/` the panel itself writes only the last reading of the Antigravity quota, as `overseer status` does.
 

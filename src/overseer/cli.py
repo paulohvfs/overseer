@@ -16,7 +16,8 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from . import __version__
+from . import __version__, resets
+from .accounts import account_of
 from .config import CONFIG_FILENAMES, ConfigError, load_config
 from .live import remember_project
 from .orchestrator import Overseer, TurnOutcome, command_meant
@@ -310,6 +311,10 @@ def _run(raw_argv: List[str]) -> int:
         else:
             for q in quotas.values():
                 print(format_quota_line(dataclasses.replace(q, reason=plain_line(q.reason)), now))
+            free = resets.in_words(account_of(resets.PROVIDER, cfg, pf.provider_env.get(resets.PROVIDER, {})), now)
+            if free and free["count"]:
+                until = f", {'expires' if free['count'] == 1 else 'the first expires'} {time.strftime('%m/%d %H:%M', time.localtime(free['ends'][0]))}" if free["ends"] else ""
+                print(f"{resets.PROVIDER:11s}: {free['count']} free reset{'' if free['count'] == 1 else 's'} of its quota{until}. Its page in `overseer panel` uses it")
             for label, decision in (("implement", impl), ("review", rev)):
                 print(f"{label:11s}: {decision.provider or 'none'} ({plain_line(decision.reason)})")
         return 0

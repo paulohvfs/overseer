@@ -26,13 +26,17 @@ def _earliest_reset(quotas: Dict[str, ProviderQuota], now: float) -> Optional[fl
     return min(resets) if resets else None
 
 
-def _pick_best(candidates: Dict[str, ProviderQuota], now: float) -> tuple[str, ProviderQuota]:
+def _pick_best(candidates: Dict[str, ProviderQuota], job: str, now: float) -> tuple[str, ProviderQuota]:
+    """The one with room for the most turns of this job. One whose turns were not measured yet counts as the average of the
+    others: it is no reason to prefer it, nor to leave it out."""
+    known = {name: cost.weekly for name, q in candidates.items() if (cost := q.costs.get(job)) and cost.weekly}
+    average = sum(known.values()) / len(known) if known else 1.0
     return max(
         candidates.items(),
         # A provider without telemetry comes after every provider known to have quota left.
         key=lambda item: (
             item[1].status != "no_data",
-            item[1].balance_score(now),
+            item[1].balance_score(now) / known.get(item[0], average),
             item[1].headroom_per_hour(now),
             item[0],
         ),
@@ -44,13 +48,21 @@ def _solvable(quotas: Dict[str, ProviderQuota]) -> str:
     return "".join(f"; {name}: {q.reason}" for name, q in quotas.items() if q.status in ("login_failed", "left_out", "unpaid"))
 
 
-def _quota_brief(q: ProviderQuota, now: float) -> str:
+def _with_room(eligible: Dict[str, ProviderQuota], job: str) -> Dict[str, ProviderQuota]:
+    """Without those that have room only for reviews, unless nobody else can build."""
+    fit = {name: q for name, q in eligible.items() if q.reviews_only_until() is None} if job == "build" else eligible
+    return fit if any(q.status != "no_data" for q in fit.values()) else eligible
+
+
+def _quota_brief(q: ProviderQuota, job: str, now: float) -> str:
     if q.status == "no_data":
         return f"no quota telemetry: {q.reason}"
     p5 = f"{q.five_hour.used_pct:.0f}%" if q.five_hour is not None else "?"
     pw = f"{q.weekly.used_pct:.0f}%" if q.weekly is not None else "?"
     headroom = f"{q.headroom_per_hour(now):.2f}%/h" if q.weekly is not None else "?"
-    return f"5h={p5}, wk={pw}, headroom={headroom}"
+    cost = q.costs.get(job)
+    takes = f", {job}={cost.weekly:.2g}% of wk" if cost and cost.weekly else ""
+    return f"5h={p5}, wk={pw}, headroom={headroom}{takes}"
 
 
 def select_provider(
@@ -62,7 +74,7 @@ def select_provider(
     is_visual: bool = False,
     now: Optional[float] = None,
 ) -> RouteDecision:
-    """Selects the best eligible provider by 5h + weekly quota balance.
+    """Selects the best eligible provider by 5h + weekly quota balance, counted in turns of what it has to do.
 
     A provider without quota telemetry is the last choice, not a refusal.
 
@@ -73,6 +85,7 @@ def select_provider(
     ts = time.time() if now is None else now
     excluded: Set[str] = set(exclude or ())
     profile = get_specialist(role)
+    job = "review" if profile.requires_cross_review else "build"
 
     eligible = {name: q for name, q in quotas.items() if q.eligible and name not in excluded}
 
@@ -85,10 +98,10 @@ def select_provider(
                 requires_user_pause=True,
                 earliest_reset=_earliest_reset(quotas, ts),
             )
-        best_name, best_q = _pick_best(vision_eligible, ts)
+        best_name, best_q = _pick_best(_with_room(vision_eligible, job), job, ts)
         return RouteDecision(
             provider=best_name,
-            reason=f"vision-capable balanced ({_quota_brief(best_q, ts)})",
+            reason=f"vision-capable balanced ({_quota_brief(best_q, job, ts)})",
         )
 
     if not eligible:
@@ -114,18 +127,18 @@ def select_provider(
                 requires_user_pause=True,
                 earliest_reset=_earliest_reset(quotas, ts),
             )
-        best_name, best_q = _pick_best(cross_candidates, ts)
+        best_name, best_q = _pick_best(cross_candidates, job, ts)
         return RouteDecision(
             provider=best_name,
             reason=(
                 f"cross-review balanced "
-                f"(implementer={implementer_provider or 'n/a'}, {_quota_brief(best_q, ts)})"
+                f"(implementer={implementer_provider or 'n/a'}, {_quota_brief(best_q, job, ts)})"
             ),
             cross_review=bool(implementer_provider and best_name != implementer_provider),
         )
 
-    best_name, best_q = _pick_best(eligible, ts)
-    brief = _quota_brief(best_q, ts)
+    best_name, best_q = _pick_best(_with_room(eligible, job), job, ts)
+    brief = _quota_brief(best_q, job, ts)
     return RouteDecision(
         provider=best_name,
         reason=brief if best_q.status == "no_data" else f"5h+weekly balanced ({brief})",

@@ -71,7 +71,7 @@ The agents are told how to write one, so you do not have to ask for it.
 
 **Messages.** Interrupt the agent that works, or leave a message for the next step and say which agent and role should take it. When nothing runs, the message starts one turn, which commits nothing.
 
-**Team.** Which agents build and which review, in this repository. Leave one out, let one only review, or work with a single agent. The same card turns cross-review on and off, also while the loop runs.
+**Team.** Which agents build and which review, in this repository. Leave one out, let one only review, or work with a single agent. The same card turns cross-review on and off, also while the loop runs. "No builds until" a time under an agent means that a build would not fit in what it has left: it only reviews until then, unless nobody else can build. Your switches stay as you left them. See [which agent gets the turn](how-it-works.md#which-agent-gets-the-turn).
 
 With review off, a commit goes on when the verify command passes, and at once when there is none. An agent that is left out still answers when you write to it.
 
@@ -85,9 +85,14 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 **When a login runs out.** The agent shows as logged out, with the command that logs in to the account it uses here. Type it on the computer where the agents run, then press "I logged in". Until then the others go on without it, and it is tried again from time to time. Overseer never sees a password.
 
-**When a quota runs out.** Under each quota, the time when the agent reaches its limit if it goes on as lately, or that it lasts until the reset.
+**Whether a quota lasts.** The colored mark on each bar is where the use would be by now if it were spent evenly, to reach the limit at the reset. Before it, the mark is green and the agent has quota in reserve. After it, the mark is red and it is in deficit. A window that has just begun has no mark yet. The line below tells how much, and when the agent reaches its limit if it goes on as lately.
 
-Lately is the last hour for the 5h window and the last day for the week, or the whole window while there are no readings from that far back. It is an estimate: a heavier step brings it closer. The limit is where Overseer stops giving work to that agent, the mark on the bar.
+Lately is the last hour for the 5h window and the last day for the week, or the whole window while there are no readings from that far back. It is an estimate: a heavier step brings it closer. The limit is where Overseer stops giving work to that agent, the thin line on the bar.
+
+**A free reset.** Providers give one now and then: it fills the quota again when you want, at a limit or near it, and most expire.
+
+- **Codex:** the panel shows how many you have, and its page when each expires. "Use it now" uses the one that expires first. If you forget it, Overseer tries it in its last half hour, and tells you on the page and in an alert when it was used. A switch next to it turns that off. The panel or a run has to be open then, on a computer that is awake.
+- **Claude and Antigravity:** no program can use theirs. Type `/limit-reset` in Claude Code or open the usage settings of claude.ai, and look at `/usage` in `agy`. Overseer notices the new quota within 5 minutes.
 
 **An agent whose plan you cancelled.** Press "Retire" and it gets no turns, reviews, messages or settings, in every repository that uses the same account. The others share its work, down to one that does everything. With nobody left, the loop pauses. "Bring back" undoes it. In the playful look the agent is a ghost behind its gravestone, and the button says "Insert coin".
 
@@ -131,7 +136,7 @@ The bell turns them on, for each device, and the first one comes at once to show
 
 **Send a test** in the same window says whether this device got it. If it did not, **Set up again** gives the device a new address. If the test arrived and you saw nothing, the device hides it: allow notifications for the app and the browser in its settings.
 
-You get a notification on your phone or computer when a decision waits, when an agent of a run needs you to log in, when a run ends without you, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
+You get a notification on your phone or computer when a decision waits, when an agent of a run needs you to log in, when a run ends without you, when Overseer used a free reset that was about to expire, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, or a third rejection in a row.
 
 They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.
 

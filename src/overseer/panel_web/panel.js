@@ -116,10 +116,12 @@ function span(seconds) {
   if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
   return plural(Math.floor(s / 86400), 'day');
 }
+// The day is told only when the time alone could mean another one: "00:20" is clear at 22:00.
 function clock(at) {
   const date = new Date(at * 1000);
   const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+  const soon = at > now() && at - now() < 12 * 3600;
+  return soon || date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
 }
 const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 const timer = (since) => (since ? h('span', { class: 'num', 'data-since': String(since) }, span(now() - since)) : '');
@@ -434,7 +436,7 @@ function welcomeBack(o, was) {
 const WHY = [
   [/^pinned by user/, () => 'you pinned it'], [/^the prompt is for/, () => 'your message was for it'], [/^author of the work/, () => 'it wrote this, so it finishes it'],
   [/^cross-review/, () => 'it didn’t write this, so it reads it with fresh eyes'], [/^no other provider is left/, () => 'no one else can review right now'],
-  [/^vision-capable/, () => 'it can look at pictures, and has the most quota left for it'], [/^5h\+weekly balanced/, () => 'it has the most quota left'], [/^no quota telemetry/, () => 'it is the one that is free, though its quota is not known'],
+  [/^vision-capable/, () => 'it can look at pictures, and has the most quota left for it'], [/^5h\+weekly balanced.*build=/, () => 'it has quota left for the most builds'], [/^5h\+weekly balanced/, () => 'it has the most quota left'], [/^no quota telemetry/, () => 'it is the one that is free, though its quota is not known'],
 ];
 function whyOf(o, agent, reason, job) {
   const able = o.agents.filter((a) => a.state !== 'gone' && o.team.jobs[a.name]?.[job]);
@@ -685,11 +687,16 @@ function team(o) {
   };
   const alone = (name) => alive.every((n) => Object.values(t.jobs[n]).every((takes) => takes === (n === name)));
   const only = (name) => choose({ jobs: Object.fromEntries(names.map((n) => [n, { build: n === name, review: n === name }])) }, `Only ${nameOf(name)} works now`);
-  const job = (name, key, label, off) => h('button', { class: 'job-switch', role: 'switch', 'aria-checked': String(t.jobs[name][key]), 'aria-label': `${nameOf(name)}: ${label.toLowerCase()}`, disabled: off, title: off ? 'Cross-review is off' : '', 'data-k': `${name}-${key}`, onclick: () => choose({ jobs: { [name]: { [key]: !t.jobs[name][key] } } }) }, h('i'), label);
+  const agentOf = (name) => o.agents.find((a) => a.name === name);
+  const job = (name, key, label, off) => h('button', { class: `job-switch${key === 'build' && agentOf(name).no_builds_until ? ' waits' : ''}`, role: 'switch', 'aria-checked': String(t.jobs[name][key]), 'aria-label': `${nameOf(name)}: ${label.toLowerCase()}`, disabled: off, title: off ? 'Cross-review is off' : '', 'data-k': `${name}-${key}`, onclick: () => choose({ jobs: { [name]: { [key]: !t.jobs[name][key] } } }) }, h('i'), label);
+  const held = (name) => {
+    const a = agentOf(name);
+    return a.no_builds_until ? h('p', { class: 'small held', title: `A build of ${nameOf(name)} usually takes more than it has left. Your choice stays: it builds again after the reset, or if nobody else can.` }, icon('i-clock'), `No builds until ${clock(a.no_builds_until)}`) : '';
+  };
   return [h('header', {}, h('div', {}, h('h2', {}, 'Team'), h('p', { class: 'soft small' }, t.words)),
     h('button', { class: 'job-switch wide of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
-  h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', { class: 'soft small' }, 'Retired'), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review),
-    h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, o.agents.find((a) => a.name === name))))))),
+  h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', { class: 'soft small' }, 'Retired'), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
+    h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, agentOf(name))))))),
   t.fixed || old || t.chosen ? h('p', { class: 'soft small foot' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'It is saved, and applies after you start Overseer again here. ' : 'A change applies from the next turn on. ', t.chosen ? h('button', { class: 'btn bare', 'data-k': 'team-reset', onclick: () => choose({ reset: true }, 'Team reset') }, 'Reset to overseer.json') : '') : ''];
 }
 // An agent that the user does not pay for any more, and the way back
@@ -715,8 +722,28 @@ function plate(o, a) {
   const states = { working: 'Working', ready: 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
   const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}`
     : a.state === 'resting' ? `At its limit${a.quota.back_at ? `, back at ${clock(a.quota.back_at)}` : ''}`
-      : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
-  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits)];
+      : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it' : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}` : 'Waiting for its turn';
+  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits), a.resets?.count ? h('a', { class: `chip${a.state === 'resting' ? ' hot' : ''}`, href: link(o.id, a.name), title: `Use it on the page of ${nameOf(a.name)}`, 'data-k': `${a.name}-free` }, icon('i-again'), h('b', {}, resetsOf(a.resets)), a.resets.ends[0] ? h('span', {}, `${a.resets.count === 1 ? 'expires' : 'first expires'} ${clock(a.resets.ends[0])}`) : '') : ''];
+}
+// A free reset of the quota: Codex takes it from here, and the others only on their own screen
+const OWN_RESETS = {
+  claude: () => ['Claude gives a free reset now and then. If you have one, type ', h('code', {}, '/limit-reset'), ' in Claude Code, or use it in ', h('a', { href: 'https://claude.ai/settings/usage', target: '_blank', rel: 'noreferrer' }, 'its settings'), '. Overseer notices.'],
+  antigravity: () => ['Antigravity gives some accounts a free reset. If you have one, ', h('code', {}, '/usage'), ' in agy shows it. Overseer notices when you use it.'],
+};
+const resetsOf = ({ count }) => (count === 1 ? '1 free reset' : `${count} free resets`);
+function freeReset(o, a) {
+  const ask = (body, done) => act(() => call('/api/reset', { project: o.id, agent: a.name, ...body }), done);
+  if (OWN_RESETS[a.name] && a.state === 'resting') return h('p', { class: 'soft small own-reset' }, icon('i-again'), h('span', {}, OWN_RESETS[a.name]()));
+  if (!a.resets) return '';
+  const { count, ends, auto, used_at: used, by_user: mine } = a.resets;
+  const told = used ? h('p', { class: 'soft small' }, `${mine ? 'You used a free reset' : 'Overseer used a free reset that was about to expire'}, ${clock(used)}.`) : '';
+  if (!count) return h('div', { class: 'free' }, told);
+  const sure = `Use a free reset of ${nameOf(a.name)} now? Its 5 hours and its week begin again from zero. This cannot be undone.`;
+  const until = ends.length ? `${count === 1 ? 'expires' : 'expire'} ${ends.map(clock).join(', ')}${ends.length < count ? `, ${count - ends.length} without an end` : ''}` : '';
+  return h('div', { class: 'free' }, told, h('div', {}, h('p', { class: 'has' }, icon('i-again'), h('b', {}, resetsOf(a.resets)), until ? h('span', { class: ends[0] - now() < 86400 ? 'out' : 'soft' }, until) : ''), h('p', { class: 'soft small' }, 'It fills the 5 hours and the week again. OpenAI takes it only at a limit or near it.')),
+    h('div', { class: 'row' }, h('button', { class: 'btn', 'data-k': `${a.name}-reset`, onclick: () => { if (confirm(sure)) ask({}, `${nameOf(a.name)} has its whole quota again`); } }, icon('i-again'), 'Use it now'),
+      ends.length ? h('button', { class: 'job-switch', role: 'switch', 'aria-checked': String(auto), 'aria-describedby': 'reset-auto', 'data-k': `${a.name}-reset-auto`, onclick: () => ask({ auto: !auto }, auto ? 'Overseer leaves it to you' : 'Overseer uses it before it expires') }, h('i'), 'Use automatically') : ''),
+    ends.length ? h('p', { class: 'soft small', id: 'reset-auto' }, auto ? 'If you forget it, Overseer uses it in the last 30 minutes before it expires, and tells you.' : 'Overseer leaves it to you. If you forget it, it expires.') : '');
 }
 // Only the user can log in, on the computer where the agents run
 function loginOf(o, a) {
@@ -729,18 +756,27 @@ function gauges(quota, limits) {
   return rows.map(([key, limit, title], i) => {
     const w = quota[key];
     const used = Math.min(100, Math.max(0, w.used));
-    return h('div', { class: 'gauge', title: `${title}: ${w.used.toFixed(0)}% used. At ${limit}%, the mark on the bar, it gets no more work.${i === 1 && quota.eligible ? ` It can use ${quota.headroom_pct_per_h.toFixed(2)}% per hour until the reset. The agent with the most room goes first.` : ''}` }, h('span', { class: 'soft' }, w.label === 'wk' ? 'Week' : w.label === '5h' ? '5 hours' : w.label),
-      h('span', { class: 'bar' }, h('i', { class: used >= limit ? 'full' : used >= limit - 10 ? 'high' : '', vars: { width: `${used}%` } }), h('u', { vars: { left: `${limit}%` } })), h('b', { class: 'num' }, `${w.used.toFixed(0)}% used`),
-      h('span', { class: 'when' }, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`, quota.stale && i === 0 ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '', forecast(w, limit)));
+    const even = evenness(w, limit);
+    return h('div', { class: 'gauge', title: `${title}: ${w.used.toFixed(0)}% used. At ${limit}%, the thin line on the bar, it gets no more work.${i === 1 && quota.eligible ? ` It can use ${quota.headroom_pct_per_h.toFixed(2)}% per hour until the reset. The agent with the most room goes first.` : ''}` }, h('span', { class: 'soft' }, w.label === 'wk' ? 'Week' : w.label === '5h' ? '5 hours' : w.label),
+      h('span', { class: 'bar' }, h('i', { class: used >= limit ? 'full' : used >= limit - 10 ? 'high' : '', vars: { width: `${used}%` } }), h('u', { vars: { left: `${limit}%` } }), even ? h('s', { class: even.over ? 'over' : '', title: even.title, vars: { left: `${Math.min(100, w.even)}%` } }) : ''), h('b', { class: 'num' }, `${w.used.toFixed(0)}% used`),
+      h('span', { class: 'when' }, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`, quota.stale && i === 0 ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '', outlook(w, limit, even)));
   });
 }
-// When the agent stops for quota if it goes on as lately. A minute more or less would be a promise that nobody can keep.
-function forecast(w, limit) {
-  if (!w.pace) return '';
+// Where the use would be by now if it were spent evenly, up to the limit at the reset: quota in reserve, or in deficit
+function evenness(w, limit) {
+  if (w.even == null || w.used >= limit) return null;
+  const gap = Math.round(w.used - w.even);
+  return { over: gap > 2, words: Math.abs(gap) <= 2 ? 'On pace' : gap > 0 ? `${gap}% in deficit` : `${-gap}% in reserve`, title: `Spent evenly, to reach ${limit}% at the reset, it would be at ${Math.round(w.even)}% now` };
+}
+// And when the agent stops for quota if it goes on as lately. A minute more or less would be a promise that nobody can keep.
+function outlook(w, limit, even) {
+  const gap = even ? h('b', { class: even.over ? 'over' : 'spare', title: even.title }, even.words) : '';
+  if (!w.pace) return gap && h('span', {}, gap);
   const { per_hour: speed, limit_at: at } = w.pace;
   const step = at - now() < 12 * 3600 ? 300 : 3600;
   const title = `Lately it used ${speed.toFixed(speed < 1 ? 2 : 1)}% per hour, and this changes with the work. At ${limit}% it gets no more.`;
-  return at ? h('span', { class: 'out', title }, `At this pace, ${limit}% at ~${clock(Math.round(at / step) * step)}`) : h('span', { title }, 'Lasts at this pace');
+  const then = at ? `${limit}% at ~${clock(Math.round(at / step) * step)}` : !even || even.over ? 'lasts at this pace' : '';
+  return h('span', { title }, gap, then ? h('span', { class: at ? 'out' : '' }, `${gap ? ', ' : ''}${gap ? then : at ? `At this pace, ${then}` : 'Lasts at this pace'}`) : '');
 }
 function aim(stage, index) {
   const beam = stage.querySelector('.beam');
@@ -795,7 +831,7 @@ function drawAgent(o) {
   const [stage, words] = parts.hero.children;
   stage.classList.toggle('on', agent.state === 'working');
   paint(stage.lastChild, [agent.name, agent.state, wears, Boolean(agent.login)], () => [mascot(agent.name, { role: wears, state: stateOf(agent.state, agent.login) }), agent.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
-  paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, d.story, turn?.ended, turn?.began, o.limits], () => {
+  paint(words, [agent.state, agent.plan, agent.login, agent.email, agent.account, agent.detail, agent.quota, agent.resets, d.story, turn?.ended, turn?.began, o.limits], () => {
     const states = { working: 'Working', ready: 'Ready', resting: `Resting${agent.quota.back_at ? ` until ${clock(agent.quota.back_at)}` : ''}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out' };
     if (agent.state === 'gone') {
       return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: 'state gone' }, GONE[look].sign)), h('div', { class: 'story' }, h('p', { class: 'lead' }, GONE[look].words(agent.name)), h('p', {}, obituary(agent)),
@@ -804,7 +840,7 @@ function drawAgent(o) {
     return [h('div', { class: 'row', vars: { 'margin-bottom': '10px' } }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])), agent.quota.status === 'unavailable' ? '' : h('p', { class: 'soft small whose' }, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : ''),
       turn ? story({ ...d.story, said: (!live && turn.first) || d.story.said, whole: Boolean(!live && turn.first) }, turn.began) : h('p', { class: 'empty' }, `${nameOf(agent.name)} hasn’t worked in this project yet.`),
       turn && !live ? h('p', { class: 'soft small', vars: { 'margin-top': '10px' } }, turn.verdict ? h('span', { class: `stamp ${turn.verdict}`, vars: { 'margin-right': '10px' } }, turn.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '', `${clock(turn.began)}${turn.ended ? `, took ${span(turn.ended - turn.began)}` : ''}${turn.detail ? ` · ${effortOf(turn.detail)}` : ''}`) : '',
-      agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
+      agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), freeReset(o, agent), h('div', { class: 'row', vars: { 'margin-top': '8px' } }, bury(o, agent))];
   });
   parts.say.hidden = agent.state === 'gone';
   if (agent.state !== 'gone') drawSay(o, agent);
@@ -889,8 +925,9 @@ function roles(o, agent, about) {
     }
   }, by > 0 ? 'Effort raised in every role' : 'Effort lowered in every role');
   const when = o.running && !o.live.talks ? 'Saved. It applies once you restart Overseer here.' : 'Changes apply from the next turn. Higher effort thinks longer and uses more quota. The underlined level is the default.';
+  const takes = usualCost(agent.quota.costs || {});
   if (!about.models.length) return h('section', { class: 'card' }, h('p', { class: 'empty' }, `The models of ${nameOf(agent.name)} couldn’t be read, so there is nothing to adjust.`));
-  return [h('div', { class: 'row', vars: { 'margin-bottom': '14px', 'flex-wrap': 'wrap' } }, h('p', { class: 'soft' }, when), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => shift(-1), 'data-k': 'less' }, 'Lower all'), h('button', { class: 'btn', onclick: () => shift(1), 'data-k': 'more' }, 'Raise all'),
+  return [h('div', { class: 'row', vars: { 'margin-bottom': '14px', 'flex-wrap': 'wrap' } }, h('div', {}, h('p', { class: 'soft' }, when), takes ? h('p', { class: 'soft', title: 'The average of its last turns here and in your other projects. Overseer gives the work by it.' }, takes) : ''), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => shift(-1), 'data-k': 'less' }, 'Lower all'), h('button', { class: 'btn', onclick: () => shift(1), 'data-k': 'more' }, 'Raise all'),
     h('button', { class: 'btn bare', disabled: !about.roles.some((r) => r.tuned), 'data-k': 'back', onclick: () => again(() => tune('*', { model: '', effort: '' }), 'Back to the defaults') }, 'Reset to defaults'))),
   h('div', { class: 'roles' }, about.roles.map((r) => {
     const able = about.models.find((m) => m.id === r.model)?.efforts || levels;
@@ -901,6 +938,16 @@ function roles(o, agent, about) {
           h('div', { class: 'power', role: 'group', 'aria-label': `Effort as ${ROLES[r.role]}` }, levels.map((level, i) => h('button', { class: `${i <= levels.indexOf(r.effort) ? 'lit' : ''}${level === r.default.effort ? ' base' : ''}`, disabled: !able.includes(level), title: able.includes(level) ? EFFORTS[level] : `${EFFORTS[level]}: not with this model`, 'aria-label': EFFORTS[level], 'aria-pressed': String(level === r.effort), 'data-k': `${r.role}-${level}`, onclick: () => again(() => tune(r.role, { effort: level })) })))),
         h('label', { class: 'row small' }, h('span', { class: 'soft' }, 'Model'), h('select', { 'data-k': `${r.role}-model`, onchange: (e) => again(() => tune(r.role, { model: e.target.value })) }, known ? '' : h('option', { value: r.model, selected: true }, r.model), about.models.map((m) => h('option', { value: m.id, selected: m.id === r.model }, m.label))))));
   }))];
+}
+
+// What its turns take on average, as far as they were measured
+function usualCost(costs) {
+  const share = (value) => (value < 1 ? 'less than 1%' : `${Math.round(value)}%`);
+  const said = ['build', 'review'].filter((job) => costs[job]).map((job) => {
+    const { five_hour: hours, weekly } = costs[job];
+    return `a ${job} takes ${[hours ? `${share(hours)} of its 5 hours` : '', weekly ? `${share(weekly)} of its week` : ''].filter(Boolean).join(' and ')}`;
+  });
+  return said.length ? `On average, ${said.join(', and ')}.` : '';
 }
 
 // --- Skills, instructions, assets, decisions
@@ -1192,7 +1239,7 @@ const TEST = {
 function showAlerts() {
   const change = async (work, done) => { await act(work, done); if (sheet.open) showAlerts(); };
   const blocked = alerts.able && Notification.permission === 'denied';
-  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, and when a run looks stuck. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
+  openSheet('Alerts on this device', h('div', { class: 'stack', 'data-k': 'alerts-sheet' }, h('p', {}, 'Overseer tells you when a decision is waiting for you, when an agent needs a login, when a run ends, when a run looks stuck, and when it used a free reset that was about to expire. It works with this page closed, while the panel is open on your computer.'), h('p', { class: 'soft small' }, PRIVACY),
     !alerts.able ? h('p', { class: 'note' }, 'This browser can’t show alerts here. They need an address with https, or the panel on the computer it runs on. On an iPhone, add the page to the home screen first.')
       : blocked ? h('p', { class: 'note' }, 'Alerts are blocked for this page. Allow them in the settings of the browser, then come back here.')
         : alerts.on ? [alerts.test ? h('p', { class: `note${alerts.test === 'lost' ? '' : ' calm'}`, role: alerts.test === 'lost' ? 'alert' : 'status' }, TEST[alerts.test]) : '',

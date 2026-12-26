@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, NamedTuple, Optional, Set, Tuple
 
 from .accounts import keep_told, keep_usage, told_usage
 from .config import OverseerConfig
+from .costs import Cost
 from .live import user_state_dir
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
 from .providers import signals_held, start_process, stop_process_tree
@@ -31,7 +32,9 @@ CLAUDE_STALE_SECONDS = 900.0
 AGY_CACHE_TTL_SECONDS = 60.0
 AGY_LAST_READING_SECONDS = 600.0  # how long the last one serves while the next is on its way, or fails
 ASK_TIMEOUT_SECONDS = 20
+FRESH_WINDOW_PCT = 10.0  # up to here a build is started whatever it takes: one that takes a whole window has to run in some
 ASK_AGAIN_SECONDS = 300.0  # between two questions to Claude or Codex about a quota that is out
+MOST_RESETS = 20
 FIVE_HOUR_MINUTES = 300
 WEEKLY_MINUTES = 10080
 DAY_MINUTES = 1440
@@ -57,6 +60,25 @@ class ProviderQuota:
     reason: str = ""
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT
+    read_at: Optional[float] = None  # when the CLI told these numbers
+    costs: Dict[str, Cost] = dataclasses.field(default_factory=dict)  # by job, once some turns were measured
+
+    def windows(self) -> Dict[str, Tuple[float, float]]:
+        """By name, those that are known: the percentage used, and when it begins again."""
+        return {name: (w.used_pct, w.resets_at) for name, w in (("five_hour", self.five_hour), ("weekly", self.weekly)) if w is not None}
+
+    def reviews_only_until(self) -> Optional[float]:
+        """When a build fits again, if one usually takes more than what is left up to a limit. It would go past the limit, or
+        be cut in the middle by the provider, and the same room is enough for reviews."""
+        cost = self.costs.get("build")
+        if cost is None or not self.eligible:
+            return None
+        ends = [
+            window.resets_at
+            for window, takes, limit in ((self.five_hour, cost.five_hour, self.five_hour_limit_pct), (self.weekly, cost.weekly, self.weekly_limit_pct))
+            if window is not None and takes and window.used_pct > FRESH_WINDOW_PCT and window.used_pct + takes > limit
+        ]
+        return max(ends) if ends else None
 
     def headroom_per_hour(self, now: Optional[float] = None) -> float:
         """Remaining weekly budget divided by hours left until weekly reset."""
@@ -110,6 +132,8 @@ class ProviderQuota:
             "five_hour": dataclasses.asdict(self.five_hour) if self.five_hour else None,
             "weekly": dataclasses.asdict(self.weekly) if self.weekly else None,
             "cooldown_until": self.cooldown_until,
+            "costs": {job: dataclasses.asdict(cost) for job, cost in sorted(self.costs.items())},
+            "reviews_only_until": self.reviews_only_until(),
             "reason": self.reason,
         }
 
@@ -160,8 +184,10 @@ def _classify(
     no_data_reason: str = "no recent quota telemetry",
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
+    read_at: Optional[float] = None,
 ) -> ProviderQuota:
     common: Dict[str, Any] = dict(
+        read_at=read_at,
         five_hour=five_hour,
         weekly=weekly,
         stale=stale,
@@ -233,6 +259,7 @@ def read_claude_quota(
         _claude_window(data.get("seven_day"), ts),
         ts,
         stale=updated_at is None or ts - updated_at > CLAUDE_STALE_SECONDS,
+        read_at=updated_at,
         cooldown_until=cooldown_until,
         preflight_ok=preflight_ok,
         preflight_reason=preflight_reason,
@@ -306,12 +333,13 @@ def read_codex_quota(
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
 ) -> ProviderQuota:
-    """From what Codex wrote in its last turn, in any repository, or from what it answered since: see `_ask_limits`."""
+    """From what Codex wrote in its last turn, in any repository, or from what it answered since: see `ask_limits`."""
     ts = time.time() if now is None else now
     rate, written_at = _latest_codex_rate_limits(codex_home)
     told = told_usage(str(codex_home))
-    if isinstance(told.get("limits"), dict) and (finite_number(told.get("updated_at")) or 0.0) > written_at:
-        rate = told["limits"]
+    told_at = finite_number(told.get("updated_at")) or 0.0
+    if isinstance(told.get("limits"), dict) and told_at > written_at:
+        rate, written_at = told["limits"], told_at
     five_hour, weekly = _codex_windows(rate, ts) if rate else (None, None)
     return _classify(
         "codex",
@@ -322,6 +350,7 @@ def read_codex_quota(
         preflight_ok=preflight_ok,
         preflight_reason=preflight_reason,
         no_data_reason="latest codex quota record has an unknown format" if rate else "no recent quota telemetry",
+        read_at=written_at if rate else None,
         five_hour_limit_pct=five_hour_limit_pct,
         weekly_limit_pct=weekly_limit_pct,
     )
@@ -382,14 +411,12 @@ def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:
         return proc.returncode, out.read().decode("utf-8", "replace")
 
 
-class _Question(NamedTuple):
-    """How a CLI is asked for the limits of its account, which costs no quota."""
+class Question(NamedTuple):
+    """What a CLI is asked about its account, in lines of JSON. It costs no quota."""
 
     words: Tuple[str, ...]
     lines: Tuple[Dict[str, Any], ...]
-    account: str  # the variable that says which account it is
     answer: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]  # None for a line that is not the answer
-    keep: Callable[[str, Dict[str, Any], float], None]
 
 
 def _part(data: Any, *names: str) -> Dict[str, Any]:
@@ -398,8 +425,16 @@ def _part(data: Any, *names: str) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _keep_codex_limits(account: str, limits: Dict[str, Any], now: float) -> None:
-    """In the form of the records that `_latest_codex_rate_limits` reads."""
+def _keep_codex_limits(account: str, said: Dict[str, Any], now: float) -> None:
+    """In the form of the records that `_latest_codex_rate_limits` reads, and the free resets that it has: see `resets`."""
+    limits, free = _part(said, "rateLimits"), _part(said, "rateLimitResetCredits")
+    listed = free.get("credits")
+    if isinstance(listed, list):
+        resets = [{"id": str(r.get("id") or ""), "until": finite_number(r.get("expiresAt"))} for r in listed if isinstance(r, dict) and r.get("status") == "available"]
+    else:  # only how many there are
+        resets = [{"id": "", "until": None}] * min(int(finite_number(free.get("availableCount")) or 0), MOST_RESETS)
+    if limits:
+        keep_told(account, resets=resets[:MOST_RESETS])
     names = {"used_percent": "usedPercent", "window_minutes": "windowDurationMins", "resets_at": "resetsAt"}
     windows = {position: {ours: _part(limits, position).get(theirs) for ours, theirs in names.items()} for position in ("primary", "secondary") if _part(limits, position)}
     if any(_codex_windows(windows, now)):
@@ -416,26 +451,20 @@ def _keep_claude_limits(account: str, limits: Dict[str, Any], now: float) -> Non
     keep_usage(account, windows, now=now)
 
 
-_QUESTIONS = {
-    "codex": _Question(
-        ("app-server",),
-        ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "overseer", "version": "1"}}}, {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}),
-        "CODEX_HOME",
-        lambda said: _part(said, "result", "rateLimits") if said.get("id") == 2 else None,
-        _keep_codex_limits,
-    ),
-    "claude": _Question(
+CODEX_HELLO: Tuple[Dict[str, Any], ...] = ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "overseer", "version": "1"}}}, {"method": "initialized"})
+# What says which account it is, how it is asked for its limits, and how the answer is kept.
+_LIMITS: Dict[str, Tuple[str, Question, Callable[[str, Dict[str, Any], float], None]]] = {
+    "codex": ("CODEX_HOME", Question(("app-server",), (*CODEX_HELLO, {"id": 2, "method": "account/rateLimits/read"}), lambda said: _part(said, "result") if said.get("id") == 2 else None), _keep_codex_limits),
+    "claude": ("CLAUDE_CONFIG_DIR", Question(
         # Nothing of the user's setup runs for this: no hook, no MCP server.
         ("-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--settings", '{"disableAllHooks": true}'),
         tuple({"type": "control_request", "request_id": name, "request": {"subtype": name}} for name in ("initialize", "get_usage")),
-        "CLAUDE_CONFIG_DIR",
         lambda said: _part(said, "response", "response", "rate_limits") if _part(said, "response").get("request_id") == "get_usage" else None,
-        _keep_claude_limits,
-    ),
+    ), _keep_claude_limits),
 }
 
 
-def _converse(env: Dict[str, str], binary: str, question: _Question) -> Dict[str, Any]:
+def converse(env: Dict[str, str], binary: str, question: Question) -> Dict[str, Any]:
     """The answer, or {} when none came. The stdin stays open until then: these CLIs leave when it ends, with the
     answer still on its way."""
     with _asking_lock:
@@ -479,25 +508,31 @@ def _converse(env: Dict[str, str], binary: str, question: _Question) -> Dict[str
             proc.stdin.close()
 
 
-def _ask_limits(provider: str, config: OverseerConfig, turn_env: Dict[str, str], account: str, *, now: float, wait: bool) -> None:
-    """Asks the CLI itself, when the last reading says that the quota is out. Claude and Codex tell their limits in each
+def who_answers(provider: str, config: OverseerConfig, turn_env: Dict[str, str], account: str) -> Optional[Tuple[Dict[str, str], str]]:
+    """The environment and the executable to ask about the account of the turns, or None when it may not be asked."""
+    env, variable = inspection_env(provider, config, turn_env), _LIMITS[provider][0]
+    if turn_env.get(variable):
+        env[variable] = turn_env[variable]
+    binary = inspection_binary(provider, config, env)
+    return None if not binary or inside_repo(os.path.join(account, "file"), config.repo_root) else (env, binary)
+
+
+def ask_limits(provider: str, config: OverseerConfig, turn_env: Dict[str, str], account: str, *, now: float, wait: bool, every: float = ASK_AGAIN_SECONDS) -> None:
+    """Asks the CLI itself, as when the last reading says that the quota is out. Claude and Codex tell their limits in each
     turn, and an agent without quota gets none: when the provider gives the quota back before the time that it had told,
     nobody would hear of it. Without `wait`, the answer is there for a later look."""
     asked_at = finite_number(told_usage(account).get("asked_at"))
-    if user_state_dir() is None or (asked_at is not None and 0.0 <= now - asked_at < ASK_AGAIN_SECONDS):
+    if user_state_dir() is None or (asked_at is not None and 0.0 <= now - asked_at < every):
         return
-    question = _QUESTIONS[provider]
-    env = inspection_env(provider, config, turn_env)
-    if turn_env.get(question.account):
-        env[question.account] = turn_env[question.account]
-    binary = inspection_binary(provider, config, env)
-    if not binary or inside_repo(os.path.join(account, "file"), config.repo_root):
+    cli = who_answers(provider, config, turn_env, account)
+    if cli is None:
         return
+    _, question, keep = _LIMITS[provider]
     keep_told(account, asked_at=now)  # first, so that the loop and the panel do not both ask
 
     def ask() -> None:
         with contextlib.suppress(OSError, subprocess.SubprocessError):  # then what was known stays
-            question.keep(account, _converse(env, binary, question), now)
+            keep(account, converse(*cli, question), now)
 
     if wait:
         ask()
@@ -647,7 +682,7 @@ def read_antigravity_quota(
         five_hour, weekly = parse_agy_usage_json(str(entry.get("raw", "")), ts)
     except Exception as exc:  # the cache is a file, which anything may have written
         return classify(no_data_reason=f"failed to parse agy usage: {exc}")
-    return classify(five_hour, weekly, stale=bool(failed))
+    return classify(five_hour, weekly, stale=bool(failed), read_at=entry["raw_at"])
 
 
 def collect_all_quotas(
@@ -663,7 +698,7 @@ def collect_all_quotas(
     wait: bool = True,
 ) -> Dict[str, ProviderQuota]:
     """`wait` is for the answers of the CLIs, which may take ASK_TIMEOUT_SECONDS: see `read_antigravity_quota` and
-    `_ask_limits`."""
+    `ask_limits`."""
     ts = time.time() if now is None else now
     cd = cooldowns or {}
     pf = preflight_status or {}
@@ -705,7 +740,7 @@ def collect_all_quotas(
     quotas = {name: read() for name, read in told.items()}
     for name, account in (("claude", claude_dir), ("codex", codex_home)):
         if quotas[name].status == "limit_reached" and envs.get(name):
-            _ask_limits(name, config, envs[name], str(account), now=ts, wait=wait)
+            ask_limits(name, config, envs[name], str(account), now=ts, wait=wait)
             quotas[name] = told[name]()
     quotas.update(
         antigravity=read_antigravity_quota(

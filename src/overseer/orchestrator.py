@@ -23,7 +23,7 @@ import time
 import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, TextIO, Tuple
 
-from . import __version__, pace
+from . import __version__, costs, pace, resets
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server
@@ -50,7 +50,7 @@ from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, select_provider
 from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
 from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, git_dir, make_state_dir, other_worktrees, process_start
-from .team import Team, load_team
+from .team import Team, job_of, load_team
 from .ui import (
     LiveTerminalInput,
     LogActivityWatcher,
@@ -106,6 +106,8 @@ PANEL_POLL_SECONDS = 0.5
 QUOTA_LOOK_SECONDS = 600.0
 FRUITLESS_REST_SECONDS = 1800.0
 WAIT_TICK_SECONDS = 5.0
+# How a turn ends that says nothing of what one usually takes.
+UNMEASURED_ENDS = ("STEERED", "CRASH", "TIMEOUT", "AUTH_ERROR", "PLAN_ENDED")
 MAX_STEER_RESTARTS = 20  # of one turn; a person steers a few times, so this only ends a runaway caller
 MARKED_FILES = 2000  # of one commit, in the saved record: it is read and written all the time
 EMPTY_TREES = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
@@ -384,6 +386,7 @@ class Overseer:
         self._panel_depth = 0
         self.no_review = False  # the command line said so, for this run
         self._told_team = ""
+        self._unmeasured: Dict[str, costs.Turn] = {}  # by provider, until it tells what it has left
 
     def _git(self, *args: str, timeout: Optional[float] = None) -> Tuple[int, str, str]:
         proc = self._git_bytes(*args, timeout=timeout)
@@ -1743,9 +1746,14 @@ class Overseer:
         for name, plan in ended.items():
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
         for name, quota in quotas.items():
-            windows = {key: (w.used_pct, w.resets_at) for key, w in (("five_hour", quota.five_hour), ("weekly", quota.weekly)) if w is not None}
+            windows = quota.windows()
+            account = account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir)
             if windows and not quota.stale:
-                pace.note(account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir), windows, now=now)
+                pace.note(account, windows, now=now)
+            turn = self._unmeasured.get(name)
+            if turn and quota.read_at is not None and quota.read_at >= turn.ended - costs.JUST_BEFORE_SECONDS and self._unmeasured.pop(name, None):
+                costs.learn(account, turn, windows)
+            quota.costs = costs.usual(account)
         return quotas
 
     def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
@@ -1916,9 +1924,18 @@ class Overseer:
                     with contextlib.suppress(Exception):  # the next request may be a /stop
                         self._serve_panel(request)
 
+        def after_reset() -> None:
+            self._emit(format_notice("Codex had a free reset that was about to expire: it is used, and its quota begins again.", kind="ok", color=supports_color(self.out)))
+            if self._waiting:  # for somebody who can work
+                self.handle_live_line("/resume")
+
+        def places() -> List[Tuple[OverseerConfig, Dict[str, Dict[str, str]], Callable[[], None]]]:
+            return [(self.config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, self.config, base_env=self.base_env, home_dir=self.home_dir)}, after_reset)]
+
         self.live.start()
         reader = threading.Thread(target=serve, name="overseer-panel-requests", daemon=True)
         reader.start()
+        threading.Thread(target=resets.keep_looking, args=(places, done), name="overseer-resets", daemon=True).start()
         try:
             yield
         finally:
@@ -2348,7 +2365,8 @@ class Overseer:
             while failovers < max_attempts:
                 if self._stop_is_requested():
                     return interrupted("", "stopped by user request")
-                quotas = load_team(self.repo_root).quotas_for(effective_role, self.quotas(pf))
+                told = self.quotas(pf)
+                quotas = load_team(self.repo_root).quotas_for(effective_role, told)
                 if forced_provider in quotas and quotas[forced_provider].status == "unpaid" and forced_provider not in tried:
                     tried.add(forced_provider)
                     self._emit(format_notice(f"{forced_provider} cannot take this: {quotas[forced_provider].reason}.", kind="warn", color=color))
@@ -2452,6 +2470,9 @@ class Overseer:
                 turn = self._new_turn([*self._uncommitted_authors(tree), prov], tree=tree, writes=profile.write_access)
                 if not self._begin_turn():
                     return interrupted(prov, "stopped by user request")
+                # With the turn before this one still to be read, nobody can tell what each of them took.
+                before = told[prov].windows() if self._unmeasured.pop(prov, None) is None and prov in told else {}
+                began = self._now()
                 try:
                     self.store.set_open_turn(turn)
                     self.live.tell(
@@ -2507,6 +2528,9 @@ class Overseer:
                 if made:
                     self._emit(format_notice(f"the turn left a git repository of its own inside this one: {_name_paths(made)}. Left out of automatic commits, and not reviewed.", kind="warn", color=color))
                 set_terminal_title(f"Overseer · {prov}", self.out)
+                if before and (profile.write_access or profile.requires_cross_review) and result.status not in UNMEASURED_ENDS:
+                    self._unmeasured[prov] = costs.Turn(job_of(profile.role), before, began, self._now())
+                    self.quotas(pf)
 
                 if result.status == "STEERED":
                     if self._stop_is_requested():

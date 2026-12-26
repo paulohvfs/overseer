@@ -39,6 +39,11 @@ def lookback(length: float) -> float:
     return HOUR if length <= 12 * HOUR else 24 * HOUR
 
 
+def too_early(length: float) -> float:
+    """How long nothing is said of a pace: a single turn looks like a rush in a window that has just begun."""
+    return lookback(length) / 6
+
+
 def _path(account: str) -> Optional[pathlib.Path]:
     base = user_state_dir()
     return base / "usage" / f"{hashlib.sha256(account.encode('utf-8', 'surrogateescape')).hexdigest()[:16]}.pace.json" if base else None
@@ -82,6 +87,17 @@ def note(account: str, windows: Mapping[str, Tuple[float, float]], *, now: Optio
             atomic_write_json(path, told)
 
 
+def even_use(resets_at: float, length: float, limit: float, *, now: Optional[float] = None) -> Optional[float]:
+    """The percentage that would be used by now if the quota were spent evenly, to reach the limit when the window begins
+    again. None when nothing is known of the window of now, or it has just begun. That is also what it looks like when a
+    provider doesn't tell the end of a window, and a whole one is taken."""
+    at = time.time() if now is None else now
+    began = resets_at - length
+    if not began + too_early(length) <= at < resets_at:
+        return None
+    return (at - began) / length * limit
+
+
 def pace(account: str, name: str, used: float, resets_at: float, length: float, limit: float, *, now: Optional[float] = None) -> Optional[Pace]:
     """None when there is too little to tell, nothing was used lately, or the limit was reached already."""
     at = time.time() if now is None else now
@@ -92,7 +108,7 @@ def pace(account: str, name: str, used: float, resets_at: float, length: float, 
     readings: List[Reading] = [(began, 0.0), *(r for r in _kept(read_json(path) if path else None, name, resets_at) if began < r[0] <= at)]
     since, before = next((r for r in reversed(readings) if r[0] <= at - back), readings[0])
     hours = (at - since) / HOUR
-    if hours < back / HOUR / 6 or used <= before:
+    if hours < too_early(length) / HOUR or used <= before:
         return None
     per_hour = (used - before) / hours
     limit_at = at + (limit - used) / per_hour * HOUR

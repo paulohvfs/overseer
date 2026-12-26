@@ -2,6 +2,24 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.14.2] - 2026-12-25
+
+The work goes to the agent that can afford it, and a free reset of Codex does not expire because you forgot it.
+
+### Added
+
+- The bar of each quota has a mark where even use would be by now: green while the agent has quota in reserve, red when it is in deficit. The line below it tells how much.
+- When Codex has free resets of its quota, the panel shows how many and until when, and its page has a button that uses one. `overseer quotas` tells it too.
+- A free reset that is about to expire is used in its last half hour, if Codex is at a limit or near it. The page and an alert tell you. A switch on the page of Codex turns this off, for every project that uses the account.
+- When Claude or Antigravity is out of quota, its page tells where to use a free reset of theirs: only you can.
+- "Roles and effort" tells what a build and a review of the agent take from its quota on average.
+
+### Changed
+
+- Overseer measures what a build and a review take from each quota, and gives the turn to the agent with room for the most of them. Before, it went by the percentage that was left, although one build may take 3% of the 5 hours of one agent and more than half of those of another.
+- An agent with less left than one of its builds takes only reviews, until its quota begins again. It still builds when nobody else can. Your choices in the Team card stay as they are.
+- A time in the next 12 hours is told without its day, also past midnight.
+
 ## [0.14.1] - 2026-12-25
 
 An agent goes back to work when its provider renews the quota early.

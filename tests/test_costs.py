@@ -1,0 +1,204 @@
+"""What a turn takes from a quota: how it is measured, who gets the work by it, and who only reviews for lack of room."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import tempfile
+import time
+import unittest
+from typing import Dict, Optional, Tuple
+from unittest import mock
+
+from overseer import costs, pace, quotas
+from overseer.costs import Cost, Turn
+from overseer.providers import ProviderResult
+from overseer.quotas import ProviderQuota, WindowQuota
+from overseer.router import select_provider
+
+from .helpers import NOW, Harness, implement_then_approve, write_claude_quota, write_codex_quota
+from .test_panel import PanelCase
+
+HOUR = 3600.0
+DAY = 24 * HOUR
+
+
+class CostsCase(unittest.TestCase):
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = pathlib.Path(td.name)
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+
+
+class TestMeasuring(CostsCase):
+    ENDS = {"five_hour": NOW + 2 * HOUR, "weekly": NOW + 3 * DAY}
+
+    def took(self, job: str, five_hour: float, weekly: float) -> None:
+        before = {name: (10.0, ends) for name, ends in self.ENDS.items()}
+        after = {"five_hour": (10.0 + five_hour, self.ENDS["five_hour"]), "weekly": (10.0 + weekly, self.ENDS["weekly"])}
+        costs.learn("me", Turn(job, before, NOW, NOW + 60), after)
+
+    def test_it_is_the_average_of_each_job(self) -> None:
+        for used in (4, 8):
+            self.took("build", used, 1)
+        self.took("review", 3, 0.5)
+        found = costs.usual("me")
+        self.assertEqual((found["build"].five_hour, found["review"].five_hour), (6.0, 3.0))
+        self.assertEqual(costs.usual("somebody else"), {})
+
+    def test_a_week_that_is_told_in_whole_percents_is_worked_out_from_the_5_hours(self) -> None:
+        for weekly in (0, 0, 1, 0):  # 12% of the 5 hours and 1% of the week
+            self.took("build", 3, weekly)
+        for _ in range(4):
+            self.took("review", 1.5, 0)
+        found = costs.usual("me")
+        self.assertAlmostEqual(found["build"].weekly or 0, 3 * 1 / 18)
+        self.assertAlmostEqual(found["review"].weekly or 0, 1.5 * 1 / 18)
+
+    def test_turns_that_took_nothing_that_shows_say_nothing(self) -> None:
+        self.took("build", 0, 0)
+        self.assertEqual(costs.usual("me"), {})
+
+    def test_the_last_ones_count(self) -> None:
+        for _ in range(costs.KEPT_TURNS):
+            self.took("build", 50, 5)
+        self.took("review", 2, 1)
+        for _ in range(costs.KEPT_TURNS):
+            self.took("build", 4, 1)
+        found = costs.usual("me")
+        self.assertEqual((found["build"].five_hour, found["review"].five_hour), (4.0, 2.0))
+
+    def test_only_a_window_that_stayed_the_same_can_be_compared(self) -> None:
+        def taken(before: Tuple[float, float], after: Tuple[float, float]) -> Optional[Cost]:
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": tempfile.mkdtemp(dir=self.root)}):
+                costs.learn("me", Turn("build", {"five_hour": before}, NOW, NOW + 600), {"five_hour": after})
+                return costs.usual("me").get("build")
+
+        self.assertEqual(taken((20, NOW + HOUR), (25, NOW + HOUR + 30)), Cost(5.0, None))
+        self.assertIsNone(taken((20, NOW + 300), (5, NOW + 5 * HOUR)))  # a new one began in the middle
+        self.assertIsNone(taken((20, NOW + HOUR), (5, NOW + HOUR)))  # given back
+        self.assertEqual(taken((20, NOW - 60), (5, NOW + 5 * HOUR)), Cost(5.0, None))  # over before the turn
+
+
+def quota(name: str, used_5h: float, used_wk: float, build: Optional[float] = None, build_wk: Optional[float] = None, **more: object) -> ProviderQuota:
+    found: Dict[str, Cost] = {"build": Cost(build, build_wk)} if build or build_wk else {}
+    status = "available" if used_5h < 80 and used_wk < 90 else "limit_reached"
+    return ProviderQuota(name, status, WindowQuota(used_5h, NOW + 2 * HOUR), WindowQuota(used_wk, NOW + 3 * DAY), costs=found, **more)  # type: ignore[arg-type]
+
+
+def builder(*quotas: ProviderQuota) -> Optional[str]:
+    return select_provider("implement", {q.provider: q for q in quotas}, now=NOW).provider
+
+
+class TestWhoGetsTheWork(unittest.TestCase):
+    def test_the_one_with_room_for_the_most_builds_and_not_with_the_most_left(self) -> None:
+        self.assertEqual(builder(quota("claude", 30, 40), quota("codex", 30, 20)), "codex")
+        self.assertEqual(builder(quota("claude", 30, 40, 3, 0.2), quota("codex", 30, 20, 6, 0.9)), "claude")
+
+    def test_the_reason_tells_what_a_build_takes(self) -> None:
+        told = select_provider("implement", {"codex": quota("codex", 30, 20, 6, 0.9)}, now=NOW).reason
+        self.assertRegex(told, r"^5h\+weekly balanced \(.*build=0\.9% of wk\)")
+
+    def test_one_that_was_not_measured_yet_counts_as_the_others(self) -> None:
+        self.assertEqual(builder(quota("claude", 30, 40, 3, 0.2), quota("codex", 30, 20)), "codex")
+        self.assertEqual(builder(quota("claude", 30, 10, 3, 0.2), quota("codex", 30, 20)), "claude")
+
+    def test_reviews_go_by_what_a_review_takes(self) -> None:
+        quotas = {"claude": quota("claude", 30, 40), "codex": quota("codex", 30, 20), "antigravity": quota("antigravity", 30, 20)}
+        quotas["claude"].costs, quotas["codex"].costs = {"review": Cost(2.0, 0.1), "build": Cost(9.0, 9.0)}, {"review": Cost(4.0, 0.6)}
+        self.assertEqual(select_provider("review", quotas, implementer_provider="antigravity", now=NOW).provider, "claude")
+
+
+class TestRoomForReviewsOnly(unittest.TestCase):
+    def test_from_where_a_build_would_go_past_a_limit(self) -> None:
+        for used, week, until in ((73, 20, None), (75, 20, NOW + 2 * HOUR), (30, 89.5, NOW + 3 * DAY), (75, 89.5, NOW + 3 * DAY)):
+            self.assertEqual(quota("codex", used, week, 6, 0.9).reviews_only_until(), until, (used, week))
+        self.assertIsNone(quota("codex", 85, 20, 6, 0.9).reviews_only_until())  # no reviews either
+        self.assertIsNone(quota("codex", 79, 20).reviews_only_until())  # nobody knows what a build takes
+
+    def test_one_whose_builds_take_a_whole_window_builds_in_a_new_one(self) -> None:
+        self.assertIsNone(quota("antigravity", 5, 8, 96, 24).reviews_only_until())
+        self.assertEqual(quota("antigravity", 15, 8, 96, 24).reviews_only_until(), NOW + 2 * HOUR)
+
+    def test_somebody_else_builds_and_it_still_reviews(self) -> None:
+        dear, other = quota("antigravity", 30, 5, 60, 0.1), quota("claude", 60, 60, 3, 0.2)
+        self.assertEqual(builder(dear, other), "claude")
+        self.assertEqual(select_provider("review", {"antigravity": dear, "claude": other}, implementer_provider="claude", now=NOW).provider, "antigravity")
+
+    def test_with_nobody_else_it_builds(self) -> None:
+        dear = quota("antigravity", 30, 5, 60, 0.1)
+        self.assertEqual(builder(dear), "antigravity")
+        self.assertEqual(builder(dear, quota("claude", 85, 60, 3, 0.2)), "antigravity")
+        self.assertEqual(builder(dear, ProviderQuota("zeta", "no_data")), "antigravity")
+
+
+class TestInARun(CostsCase):
+    def test_the_turns_of_a_run_are_measured(self) -> None:
+        used = {"codex": 15.0, "antigravity": 10.0}
+
+        def works(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            used[provider] += 7 if role == "implement" else 4
+            write_codex_quota(h.home, used["codex"], 21.0)
+            written = h.home / ".codex" / "sessions" / "s.jsonl"
+            when = datetime.datetime.fromtimestamp(h.clock + 100, datetime.timezone.utc).isoformat()
+            written.write_text(json.dumps({"timestamp": when, **json.loads(written.read_text(encoding="utf-8"))}) + "\n", encoding="utf-8")
+            h.agy = (used["antigravity"], 76.0)
+            h.clock += 120
+            return implement_then_approve(h, provider, role, prompt, out)
+
+        h = Harness(self.root, works)
+        h.run(max_steps=2)
+        self.assertEqual(h.calls[:2], [("codex", "implement"), ("antigravity", "review")])
+        found = {name: q.costs for name, q in h.ov.quotas(wait=True).items()}
+        self.assertEqual(found["codex"]["build"].five_hour, 7.0)
+        self.assertNotIn("review", found["codex"])
+        self.assertEqual(found["antigravity"]["review"].five_hour, 4.0)
+        self.assertEqual(found["claude"], {})
+
+
+class TestInThePanel(PanelCase):
+    def seen(self, h: Harness, name: str) -> Dict[str, object]:
+        self.open_panel(h.repo)
+        return next(a for a in self.get("overview")["agents"] if a["name"] == name)
+
+    def test_the_page_tells_until_when_one_only_reviews(self) -> None:
+        h = Harness(self.root, implement_then_approve, claude_5h=10.0)
+        now, home = time.time(), (self.root / "home").resolve()
+        write_claude_quota(home, 70.0, 30.0)
+        before = {"five_hour": (10.0, now + HOUR)}
+        costs.learn(str(home / ".claude"), Turn("build", before, now - 60, now), {"five_hour": (40.0, now + HOUR)})
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([h.env["PATH"], os.environ["PATH"]])}):
+            self.assertEqual(self.seen(h, "claude")["no_builds_until"], NOW + HOUR)
+            self.assertIsNone(self.seen(h, "codex")["no_builds_until"])
+            write_codex_quota(home, 95.0, 20.0)  # now nobody else can build, so it does
+            self.assertIsNone(self.seen(h, "claude")["no_builds_until"])
+
+
+class TestEvenUse(unittest.TestCase):
+    def test_it_reaches_the_limit_at_the_reset(self) -> None:
+        def even(left: float) -> Optional[float]:
+            return pace.even_use(NOW + left * HOUR, 5 * HOUR, 80.0, now=NOW)
+
+        self.assertEqual([even(left) for left in (4, 2.5, 1.25)], [16.0, 40.0, 60.0])
+        self.assertIsNone(even(-1))  # nothing is known of the new window
+        self.assertIsNone(even(6))
+
+    def test_nothing_is_said_of_a_window_that_has_just_begun(self) -> None:
+        self.assertIsNone(pace.even_use(NOW + 5 * HOUR - 540, 5 * HOUR, 80.0, now=NOW))
+        self.assertIsNotNone(pace.even_use(NOW + 5 * HOUR - 660, 5 * HOUR, 80.0, now=NOW))
+        self.assertIsNone(pace.even_use(NOW + 165 * HOUR, 168 * HOUR, 90.0, now=NOW))
+
+    def test_a_reset_that_agy_did_not_tell_is_no_deficit(self) -> None:
+        told = {"command": {"data": {"groups": [{"name": "Gemini", "buckets": [{"window": "5h", "remaining_fraction": 0.7}]}]}}}
+        five_hour, _ = quotas.parse_agy_usage_json(json.dumps(told), NOW)
+        assert five_hour is not None
+        self.assertIsNone(pace.even_use(five_hour.resets_at, 5 * HOUR, 80.0, now=NOW + 60))
+
+
+if __name__ == "__main__":
+    unittest.main()
