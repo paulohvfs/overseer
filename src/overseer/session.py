@@ -8,7 +8,7 @@ import dataclasses
 import os
 import pathlib
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .state import SetAsideHandler, atomic_write_json, guard_for, make_state_dir, private_dir, read_json_or_set_aside
 
@@ -224,23 +224,24 @@ def build_prompt(
     switch_reason: str = "",
     recovery_patch_path: Optional[pathlib.Path] = None,
     autonomous_step: Optional[int] = None,
-    fix_turn: bool = False,
+    in_loop: bool = False,
     read_only: bool = False,
     auto_commit: bool = False,
     auto_push: bool = False,
     decisions_file: str = "",
     nonstop: bool = False,
     waits_for: str = "",
+    story_rules: Sequence[str] = (),
 ) -> str:
     """Builds a unified prompt preserving continuity across Claude, Codex, and Antigravity.
 
-    `switched_from` is only for a provider that stopped in the middle of this turn. `fix_turn` is a turn
-    of the autonomous loop that repairs what a gate refused. `read_only` is for the roles that may not
+    `switched_from` is only for a provider that stopped in the middle of this turn. `in_loop` is a turn
+    of the autonomous loop that is no step: it repairs what a gate refused, or plans. `read_only` is for the roles that may not
     write (review, explore). `auto_commit` and `auto_push` say what happens after a turn of the loop;
     after a direct prompt nothing is committed. `nonstop` is a loop that goes on without the user, and
-    `waits_for` is what its last round stopped for.
+    `waits_for` is what its last round stopped for. `story_rules` are for a turn that builds a story.
     """
-    direct_chat = autonomous_step is None and not fix_turn
+    direct_chat = autonomous_step is None and not in_loop
     if read_only:
         aftermath = "This turn is read-only: do not create, edit or delete files."
     elif direct_chat:
@@ -296,6 +297,7 @@ def build_prompt(
                 *([_HOW_TO_ASK.format(file=decisions_file)] if decisions_file and not read_only else []),
                 *(_NONSTOP if nonstop and not read_only else ()),
                 *([_WAITS_ALREADY.format(reason=waits_for)] if nonstop and waits_for and not read_only else []),
+                *story_rules,
                 "- End your response with exactly one control line:",
                 "  - `OVERSEER_NEXT: CONTINUE` (more steps remain)",
                 "  - `OVERSEER_NEXT: DONE` (goal completed)",
@@ -321,7 +323,7 @@ def _quoted(text: str) -> str:
 
 
 def build_review_request(
-    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = ""
+    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", extra_rule: str = ""
 ) -> str:
     """What a cross-review turn is asked: the target, the task to judge it against, and the verdict line.
 
@@ -360,6 +362,7 @@ def build_review_request(
             "",
             "### What to answer",
             "Check spec compliance, edge cases, and test quality, and list any Critical/Important issues.",
+            *([extra_rule] if extra_rule else []),
             "End your reply with exactly one verdict line, with nothing after it and outside any quote, list or code block: `OVERSEER_REVIEW: APPROVED` or `OVERSEER_REVIEW: REJECTED`.",
         ]
     )

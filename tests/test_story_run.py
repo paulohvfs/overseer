@@ -1,0 +1,448 @@
+"""The run that goes story by story: what it builds, where each story goes, and what it does with one that needs the user."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import subprocess
+import tempfile
+import threading
+import unittest
+from typing import Callable, Dict, List, Optional
+from unittest import mock
+
+from overseer import live, story_loop
+from overseer.decisions import DecisionStore
+from overseer.forge import Check, ForgeError, Place, Pull
+from overseer.stories import StoryBook
+
+from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
+
+
+
+def wait_for(condition: Callable[[], bool]) -> bool:
+    return wait_for_(condition, 60.0)  # some of these are several rounds of a whole loop
+
+
+PASSED = (Check("tests", "passed"),)
+FAILED = (Check("tests", "failed", "https://github.com/a/b/actions/runs/7/job/8"),)
+
+
+def a_plan(*titles: str, phase: str = "The bay at night", new: bool = False, asks: Optional[Dict[str, str]] = None, after: Optional[Dict[str, List[int]]] = None, later: Optional[List[str]] = None) -> str:
+    stories = [{"title": t, "done_when": f"{t.lower()} can be seen", "after": (after or {}).get(t, []), "asks": (asks or {}).get(t, "")} for t in titles]
+    return f"It is about the lights.\n\n```json\n{json.dumps({'phase': phase, 'before': ['The pier'], 'later': later or [], 'new_plan': new, 'stories': stories})}\n```\n"
+
+
+NOTHING = '```json\n{"phase": "", "stories": [], "nothing": "All of it is there"}\n```'
+
+
+def title_in(prompt: str) -> str:
+    return re.findall(r"nothing beyond it: \*\*(.+?)\*\*", prompt)[-1]
+
+
+class FakeGitHub:
+    """GitHub as far as the stories need it, in front of the bare `origin` of the test."""
+
+    def __init__(self, origin: pathlib.Path) -> None:
+        self.origin = origin
+        self.account = "ada"
+        self.pulls: Dict[int, Dict[str, object]] = {}
+        self.checks: Callable[[int, str], object] = lambda _n, _sha: PASSED
+        self.refuses = ""
+        self.dropped: List[str] = []
+
+    def connect(self) -> "FakeGitHub":
+        return self
+
+    def open(self, *, branch: str, base: str, title: str, body: str) -> Pull:
+        number = next((n for n, p in self.pulls.items() if p["branch"] == branch), len(self.pulls) + 1)
+        self.pulls.setdefault(number, {"branch": branch, "base": base, "title": title, "body": body, "state": "OPEN", "merged": ""})
+        return Pull(number, f"https://github.com/a/b/pull/{number}")
+
+    def look(self, number: int) -> Pull:
+        pull = self.pulls[number]
+        head = git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}", check=False)
+        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head))  # type: ignore[arg-type]
+
+    def log_of(self, check: Check) -> str:
+        return "AssertionError: the lamp is off" if check.url else ""
+
+    def merge(self, number: int, sha: str) -> None:
+        if self.refuses:
+            raise ForgeError(self.refuses)
+        pull = self.pulls[number]
+        ref = f"refs/heads/{pull['base']}"
+        made = subprocess.run(
+            ["git", "-C", str(self.origin), "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit-tree", f"{sha}^{{tree}}", "-p", ref, "-m", str(pull["title"])],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        git(self.origin, "update-ref", ref, made)
+        pull.update(state="MERGED", merged=made)
+
+    def drop_branch(self, branch: str) -> None:
+        self.dropped.append(branch)
+        git(self.origin, "update-ref", "-d", f"refs/heads/{branch}")
+
+
+class StoryCase(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        state = mock.patch.dict("os.environ", {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.answers: Dict[str, List[str]] = {}  # by title: what the turns that build it say, instead of being done
+        self.verdicts: List[str] = []
+        self.h = Harness(self.root, self.turn)
+        self.book = StoryBook(self.h.repo)
+        self.github = FakeGitHub(self.h.origin)
+        for name, value in (("GitHub", lambda _place, _root: self.github), ("place_of", lambda _url: Place("github.com", "a/b")), ("MAX_CI_FIXES", 1), ("CI_LOOK_SECONDS", 0.01), ("NO_CI_SECONDS", 0.05), ("CI_STARTS_SECONDS", 0.05), ("MERGE_LOOK_SECONDS", 0.05)):
+            patched = mock.patch.object(story_loop, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        tick = mock.patch("overseer.orchestrator.WAIT_TICK_SECONDS", 0.02)
+        tick.start()
+        self.addCleanup(tick.stop)
+
+    def turn(self, h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+        if role == "plan":
+            return reply(provider, role, out, self.plans.pop(0) if self.plans else NOTHING)
+        if role in REVIEW_ROLES:
+            return reply_rejected(provider, role, out) if self.verdicts and self.verdicts.pop(0) == "REJECTED" else reply_approved(provider, role, out)
+        if "Current instruction" in prompt and "nothing beyond it" not in prompt:  # a fix
+            (h.repo / "fix.txt").write_text(f"{len(h.calls)}\n", encoding="utf-8")
+            return reply(provider, role, out, "Suggested commit: fix: it\n")
+        title = title_in(prompt)
+        said = self.answers.get(title) or []
+        if said and said[0].startswith("only:"):
+            return reply(provider, role, out, said.pop(0)[5:])
+        name = title.lower().replace(" ", "-") + ".txt"
+        (h.repo / name).write_text(f"{len(h.calls)}\n", encoding="utf-8")
+        return reply(provider, role, out, f"Suggested commit: feat: {title.lower()}\n{said.pop(0) if said else 'OVERSEER_NEXT: DONE'}\n")
+
+    def go(self, *, always: bool = False) -> None:
+        self.h.ov.run_autonomous_loop(always=always, stories=True, draw_header=False)
+
+    def in_background(self) -> threading.Thread:
+        thread = threading.Thread(target=self.go, kwargs={"always": True}, daemon=True)
+        thread.start()
+
+        def end() -> None:
+            self.h.ov.handle_live_line("/stop")
+            thread.join(30)
+            self.assertFalse(thread.is_alive())
+
+        self.addCleanup(end)
+        return thread
+
+    def status(self) -> Dict[str, str]:
+        return {s["title"]: s["status"] for s in self.book.read()["stories"]}
+
+    def built(self) -> List[str]:
+        return [title_in(text) for _p, role, text in self.h.prompts if role.startswith("implement") and "nothing beyond it" in text]
+
+
+class TestStoryRun(StoryCase):
+    def test_one_story_is_built_after_the_plan_was_approved(self) -> None:
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "proposed", "Ring the bell": "proposed"})
+        self.assertEqual([role for _p, role in self.h.calls], ["plan"])
+        self.go()  # it does not plan again, nor begin without the user
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("2 stories wait for your approval", self.h.notices())
+
+        self.book.approve()
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "done", "Ring the bell": "todo"})
+        self.assertEqual(self.built(), ["Light the pier"])
+        self.assertIn("light-the-pier.txt", self.h.origin_files())
+        story = self.book.read()["stories"][0]
+        self.assertEqual((story["built_by"], story["reviewed_by"], story["sha"]), (["codex"], ["antigravity"], self.h.head()))
+
+    def test_nonstop_builds_all_of_them_and_plans_the_next_phase(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell", later=["The winter fair"]), a_plan("Build a stage", phase="The winter fair")]
+        self.go(always=True)
+        self.assertEqual(self.built(), ["Light the pier", "Ring the bell", "Build a stage"])
+        self.assertEqual(set(self.status().values()), {"done"})
+        self.assertEqual([(p["title"], p["state"]) for p in self.book.read()["phases"]], [("The pier", "done"), ("The bay at night", "done"), ("The winter fair", "now")])
+        self.assertIn("Nothing is left to plan: All of it is there", self.h.notices())
+        planned = [text for _p, role, text in self.h.prompts if role == "plan"]
+        self.assertIn("- The bay at night (planned already", planned[1])
+        self.assertIn("- Ring the bell", planned[1])
+        self.assertNotIn("This run is nonstop", self.h.prompts[1][2])  # the rule of a loop without stories would have it take other work
+
+    def test_a_new_plan_waits_for_the_user_and_the_run_goes_on_with_the_approval(self) -> None:
+        self.plans = [a_plan("Sell postcards", phase="A shop", new=True)]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Sell postcards": "proposed"} and self.phase() == "waiting"), self.h.notices())
+        self.book.approve()
+        self.assertTrue(wait_for(lambda: self.status() == {"Sell postcards": "done"}), self.h.notices())
+
+    def phase(self) -> object:
+        return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("phase")
+
+    def test_an_answer_that_comes_while_an_agent_plans_is_not_missed(self) -> None:
+        self.plans = [a_plan("Light the pier", asks={"Light the pier": "White or amber?"})]
+        turn = self.turn
+
+        def replies(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "plan" and not self.plans and self.status()["Light the pier"] == "waiting":
+                self.book.reply(1, "Amber")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(replies)
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "done"}), self.h.notices())
+
+    def test_nothing_is_planned_again_until_more_is_done(self) -> None:
+        self.plans = [a_plan("Light the pier", asks={"Light the pier": "White or amber?"})]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.phase() == "waiting"), self.h.notices())
+        self.book.edit(1, title="Light the pier", done_when="it is lit")
+        before = self.h.notices().count("and nothing else can go on")
+        self.assertTrue(wait_for(lambda: self.h.notices().count("and nothing else can go on") > before), self.h.notices())
+        self.assertEqual([role for _p, role in self.h.calls], ["plan", "plan"])
+
+    def test_a_plan_is_changed_as_the_user_asks(self) -> None:
+        self.plans.append(a_plan("Light the pier", "Ring the bell", "Paint the boats"))
+        self.go()
+        self.book.ask_changes("Paint the boats too")
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "proposed", "Ring the bell": "proposed", "Paint the boats": "proposed"})
+        asked = self.h.prompts[-1][2]
+        self.assertIn("Paint the boats too", asked)
+        self.assertIn('"title": "Ring the bell"', asked)
+        self.assertEqual([p["title"] for p in self.book.read()["phases"]], ["The pier", "The bay at night"])
+        self.assertEqual(self.book.read()["changes"], "")
+
+    def test_a_plan_that_cannot_be_read_is_asked_for_once_more(self) -> None:
+        self.plans = ["No JSON here", a_plan("Light the pier")]
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "proposed"})
+        self.assertIn("Your last answer could not be used: it has no JSON block", self.h.prompts[1][2])
+        self.plans = ["No", "Still no"]
+        self.book.remove(1)
+        self.go()
+        self.assertTrue(self.h.ov.loop_failed)
+        self.assertIn("The plan could not be used", self.h.notices())
+
+    def test_a_story_of_the_user_goes_first_and_the_agent_says_when_it_is_done(self) -> None:
+        self.go()
+        self.book.approve()
+        self.book.add("Feed the gulls\nOnly in the morning")
+        self.answers["Feed the gulls"] = ["OVERSEER_DONE_WHEN: they eat at eight\nOVERSEER_IDEA: Let the gulls sleep at night\nOVERSEER_NEXT: DONE"]
+        self.go()
+        self.assertEqual(self.built(), ["Feed the gulls"])
+        prompt = self.h.prompts[1][2]
+        self.assertIn("Only in the morning", prompt)
+        self.assertIn("OVERSEER_DONE_WHEN", prompt)
+        self.assertIn("It is done when they eat at eight", self.h.review_prompts()[0])
+        story = next(s for s in self.book.read()["stories"] if s["title"] == "Feed the gulls")
+        self.assertEqual((story["status"], story["done_when"]), ("done", "they eat at eight"))
+        self.assertEqual([(s["title"], s["by"]) for s in self.book.read()["stories"] if s["status"] == "idea"], [("Let the gulls sleep at night", "codex")])
+
+    def test_a_story_that_asks_is_set_aside_until_the_answer(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.answers["Light the pier"] = ["only:OVERSEER_NEXT: PAUSE_FOR_USER: White or amber?"]
+        store = DecisionStore(self.h.repo)
+        ask = self.turn
+
+        def turn(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "implement" and title_in(prompt) == "Light the pier" and self.answers["Light the pier"]:
+                store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                store.items_path.write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}]}]), encoding="utf-8")
+            return ask(h, provider, role, prompt, out)
+
+        self.h.new_overseer(turn)
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"} and self.phase() == "waiting"), self.h.notices())
+        story = self.book.read()["stories"][0]
+        self.assertEqual((story["why"], story["decisions"]), ("White or amber?", ["beam"]))
+        store.answer("beam", "white", "")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+
+    def test_unfinished_work_on_the_branch_itself_is_not_left_for_another_story(self) -> None:
+        self.go()
+        self.book.approve()
+        self.verdicts = ["REJECTED"] * 3
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "doing", "Ring the bell": "todo"})
+        self.assertTrue(self.h.ov.loop_failed)
+        self.go()  # it goes on with it
+        self.assertEqual(self.status(), {"Light the pier": "done", "Ring the bell": "todo"})
+
+    def test_stories_need_commits(self) -> None:
+        self.h.new_overseer(self.turn, auto_commit=False)
+        self.go()
+        self.assertIn("No story was begun: each one is built in commits", self.h.notices())
+        self.assertEqual(self.h.calls, [])
+
+    def test_nobody_has_quota_for_the_plan(self) -> None:
+        write_codex_quota(self.h.home, 99.0, 10.0)
+        self.h.agy = (99.0, 10.0)
+        self.go()
+        self.assertTrue(self.h.ov.loop_failed)
+        self.assertEqual((self.h.calls, self.status()), ([], {}))
+
+
+class TestPullRequests(StoryCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.book.choose(deliver="pr", merge="overseer")
+
+    def branches(self) -> List[str]:
+        return git(self.h.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+
+    def test_overseer_merges_each_one_when_ci_passes(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        (self.h.repo / "notes-of-the-user.txt").write_text("mine\n", encoding="utf-8")
+        self.go(always=True)
+        self.assertEqual(self.status(), {"Light the pier": "done", "Ring the bell": "done"}, self.h.notices())
+        self.assertEqual([(p["branch"], p["state"]) for p in self.github.pulls.values()], [("overseer/light-the-pier", "MERGED"), ("overseer/ring-the-bell", "MERGED")])
+        self.assertIn("Built by Codex, reviewed by Antigravity", str(self.github.pulls[1]["body"]))
+        self.assertIn("Done when light the pier can be seen", str(self.github.pulls[1]["body"]))
+        self.assertEqual((self.branches(), self.h.origin_ref()), (["main"], self.h.head()))
+        self.assertEqual(git(self.h.repo, "log", "--format=%s", "-2").splitlines(), ["Ring the bell", "Light the pier"])
+        self.assertEqual((self.h.repo / "notes-of-the-user.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertNotIn("notes-of-the-user.txt", self.h.origin_files())
+        self.assertEqual(self.github.dropped, ["overseer/light-the-pier", "overseer/ring-the-bell"])
+        self.assertTrue(self.h.ov.config.auto_push)
+
+    def test_a_failed_check_goes_back_to_an_agent(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        seen: List[str] = []
+
+        def checks(_n: int, sha: str) -> object:
+            seen.append(sha)
+            return FAILED if sha == seen[0] else PASSED
+
+        self.github.checks = checks
+        self.go(always=True)
+        self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
+        self.assertIn("AssertionError: the lamp is off", self.h.prompts[3][2])
+        self.assertEqual(len(self.github.pulls), 1)
+
+    def test_a_check_that_keeps_failing_sets_the_story_aside_on_its_branch(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.github.checks = lambda n, _sha: FAILED if n == 1 else PASSED
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"}), self.h.notices())
+        story = self.book.read()["stories"][0]
+        self.assertIn("CI still fails after 1 fix", story["why"])
+        self.assertNotIn("light-the-pier.txt", self.h.origin_files())
+        self.assertIn("overseer/light-the-pier", self.branches())
+
+        self.github.checks = lambda _n, _sha: PASSED
+        self.book.reply(story["id"], "The runner had no lamp. It has one now")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        self.assertIn("The runner had no lamp", self.h.prompts[-3][2] + self.h.prompts[-2][2] + self.h.prompts[-1][2])
+
+    def test_work_that_was_sent_back_waits_on_its_branch_and_is_finished_later(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.answers["Light the pier"] = ["OVERSEER_NEXT: PAUSE_FOR_USER: White or amber?"]  # with a file it changed
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"}), self.h.notices())
+        self.assertNotIn("light-the-pier.txt", self.h.origin_files())
+        self.assertIn("light-the-pier.txt", git(self.h.repo, "ls-tree", "--name-only", "overseer/light-the-pier").splitlines())
+        self.assertFalse((self.h.repo / "light-the-pier.txt").exists())
+        self.book.reply(1, "Amber")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        self.assertIn("light-the-pier.txt", self.h.origin_files())
+
+    def test_the_user_merges(self) -> None:
+        self.book.choose(merge="you")
+        self.plans = [a_plan("Light the pier", "Ring the bell", "Paint the lamp", after={"Paint the lamp": [1]})]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "ready", "Ring the bell": "ready", "Paint the lamp": "todo"} and self.waits()), self.h.notices())
+        self.assertNotIn("light-the-pier.txt", git(self.h.origin, "ls-tree", "--name-only", "overseer/ring-the-bell").splitlines())  # not one on top of the other
+        self.assertEqual(self.h.head(), self.h.origin_ref())
+        self.github.merge(1, git(self.h.origin, "rev-parse", "overseer/light-the-pier"))
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "done", "Ring the bell": "ready", "Paint the lamp": "ready"}), self.h.notices())
+        self.github.pulls[2]["state"] = "CLOSED"
+        self.assertTrue(wait_for(lambda: self.status()["Ring the bell"] == "dropped"), self.h.notices())
+
+    def waits(self) -> bool:
+        return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("cause") == "merge"
+
+    def test_github_may_refuse_the_merge(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.github.refuses = "Pull request 1 was not merged: the base branch policy prohibits the merge"
+        self.go()
+        self.book.approve()
+        self.go()
+        story = self.book.read()["stories"][0]
+        self.assertEqual((story["status"], story["why"]), ("ready", self.github.refuses))
+        self.assertEqual(self.h.ov.current_branch(), "main")
+
+    def test_without_the_cli_of_github_the_user_opens_them(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        with mock.patch.object(self.github, "connect", side_effect=ForgeError("the GitHub CLI is not installed")):
+            self.go()
+            self.assertIn("No story was begun: Overseer cannot merge there, because the GitHub CLI is not installed", self.h.notices())
+            self.assertEqual(self.h.calls, [])
+            self.book.choose(merge="you")
+            self.go()
+            self.book.approve()
+            self.go()
+            story = self.book.read()["stories"][0]
+            self.assertEqual((story["status"], story["pr"]), ("ready", {"number": 0, "url": ""}))
+            self.assertTrue(self.h.origin_ref("overseer/light-the-pier"))
+            git(self.h.origin, "update-ref", "refs/heads/main", "refs/heads/overseer/light-the-pier")
+            self.go()
+            self.assertEqual(self.status()["Light the pier"], "done", self.h.notices())
+
+    def test_ci_that_does_not_start_merges_nothing(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.github.checks = lambda _n, _sha: ()
+        folder = self.h.repo / ".github" / "workflows"
+        folder.mkdir(parents=True)
+        (folder / "ci.yml").write_text("on: [pull_request]\n", encoding="utf-8")
+        git(self.h.repo, "add", ".github")
+        git(self.h.repo, "commit", "-qm", "ci")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        self.go()
+        self.book.approve()
+        self.go()
+        self.assertIn("CI did not start on pull request 1", self.book.read()["stories"][0]["why"])
+
+    def test_without_ci_the_checks_here_count(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.github.checks = lambda _n, _sha: ()
+        self.go()
+        self.book.approve()
+        self.go()
+        self.assertEqual(self.status()["Light the pier"], "done", self.h.notices())
+
+    def test_commits_that_were_not_pushed_do_not_go_into_a_pull_request(self) -> None:
+        self.go()
+        self.book.approve()
+        (self.h.repo / "mine.txt").write_text("x\n", encoding="utf-8")
+        git(self.h.repo, "add", "mine.txt")
+        git(self.h.repo, "commit", "-qm", "mine")
+        self.go()
+        self.assertIn("main has 1 commit that is not on origin", self.h.notices())
+        self.assertEqual(self.github.pulls, {})
+        self.assertEqual(self.h.ov.current_branch(), "main")
+
+    def test_a_run_that_ended_while_ci_ran_goes_on_from_there(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.github.checks = lambda _n, _sha: (Check("tests", "running"),)
+        self.go()
+        self.book.approve()
+        thread = threading.Thread(target=self.go, daemon=True)
+        thread.start()
+        self.assertTrue(wait_for(lambda: self.book.read()["stories"][0]["stage"] == "ci" and (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("phase") == "ci"), self.h.notices())
+        self.h.ov.handle_live_line("/stop")
+        thread.join(15)
+        turns = len(self.h.calls)
+        self.assertEqual(self.status()["Light the pier"], "doing")
+        self.github.checks = lambda _n, _sha: PASSED
+        self.go()
+        self.assertEqual((self.status()["Light the pier"], len(self.h.calls)), ("done", turns), self.h.notices())
+
+
+if __name__ == "__main__":
+    unittest.main()

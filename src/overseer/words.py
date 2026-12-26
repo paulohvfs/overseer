@@ -92,6 +92,7 @@ def doing(provider: str, role: str, *, gate: str = "", authors: Collection[str] 
         "visual": "is checking how it looks",
         "explore": "is looking around, and changes nothing",
         "investigate": "is tracking down a problem",
+        "plan": "is planning the next stories",
     }.get(role, "is building")
 
 

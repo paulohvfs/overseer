@@ -147,6 +147,16 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         agy_model="gemini-4-hydrogen-medium",
         write_access=False,
     ),
+    "plan": SpecialistProfile(
+        role="plan",
+        label="Planner (stories of a phase)",
+        claude_model="opus",
+        claude_effort="high",
+        codex_effort="high",
+        codex_sandbox="read-only",
+        agy_model="gemini-4-neon-high",
+        write_access=False,
+    ),
     "investigate": SpecialistProfile(
         role="investigate",
         label="Investigator (deep debug / architecture)",

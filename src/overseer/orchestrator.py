@@ -73,6 +73,8 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
+from .stories import REVIEWER_RULE
+from .story_loop import StoryLoop, StoryTurns
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
 from .words import why as why_words
 
@@ -362,6 +364,10 @@ class Overseer:
         self._stop_requested = False
         self._always: Optional[bool] = None  # whether the loop goes on after a round; None outside a loop
         self._waits_for = ""  # what the last round of a loop that goes on stopped for
+        self._story: Optional[StoryTurns] = None  # the one that is being built, in a run that goes story by story
+        self._trouble = ""  # the last thing that went wrong, as the user was told
+        self._push_said = ""  # by the server, on the last push
+        self._story_loop: Optional[StoryLoop] = None
         self._waiting = False  # between two rounds
         self._try_now = False
         self._asked_to_try = False
@@ -1664,6 +1670,7 @@ class Overseer:
             before = self._tree_snapshot() if self.config.auto_commit else None
             with self._spinner("", f"To {remote}/{branch}", stage="Push"):
                 rc, _, err = self._git("push", *self._push_options(), remote, f"{sha}:{ref}", timeout=GIT_PUSH_TIMEOUT_SECONDS)
+            self._push_said = err
             self._note_side_effects(before)
             if rc == 0:
                 self._own_branches.add(ref)
@@ -1900,6 +1907,8 @@ class Overseer:
     def _emit(self, msg: str) -> None:
         if isinstance(msg, Notice):
             self.live.note(msg.text, msg.kind, msg.about)
+            if msg.kind in ("warn", "error") and msg.about in ("", "back"):
+                self._trouble = re.sub(r",? (?:so|and) the run (?:stops|ends)(?: here)?$", "", plain_line(msg.text))
             if is_tty(self.out):  # a file keeps each on one line
                 msg = msg.within(self._cols())
         sp = self._active_spinner
@@ -2081,7 +2090,8 @@ class Overseer:
     def _stages(self) -> List[str]:
         """What a step of the loop goes through. A turn on its own has none."""
         checks = self.config.run_verify and bool(self.config.verify_command.strip())
-        wanted = (("Write", True), ("Check", checks), ("Review", self.reviews_are_on()), ("Push", self.config.auto_push))
+        by_pull = bool(self._story_loop and self._story_loop.by_pull)
+        wanted = (("Write", True), ("Check", checks), ("Review", self.reviews_are_on()), ("Push", self.config.auto_push), ("CI", by_pull), ("Merge", by_pull))
         return [name for name, on in wanted if on] if self._always is not None else []
 
     @contextlib.contextmanager
@@ -2546,13 +2556,14 @@ class Overseer:
                         switch_reason=switch_reason,
                         recovery_patch_path=last_patch,
                         autonomous_step=autonomous_step,
-                        fix_turn=gate_turn == "fix",
+                        in_loop=gate_turn in ("fix", "plan"),
                         read_only=not profile.write_access,
                         auto_commit=self.config.auto_commit,
                         auto_push=self.config.auto_push,
                         decisions_file=os.path.relpath(self.decisions.items_path, self.repo_root.resolve()),
-                        nonstop=bool(self._always),
+                        nonstop=bool(self._always) and self._story is None,
                         waits_for=self._waits_for if autonomous_step == 1 else "",
+                        story_rules=self._story.rules() if self._story and autonomous_step is not None else (),
                     )
                 self.session.ensure_turns_dir()
                 prompt_path = self.session.turns_dir / f"turn-{turn_num}-{prov}-prompt.md"
@@ -2605,7 +2616,7 @@ class Overseer:
                             out_path.with_suffix(".turn.json"),
                             {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "at": time.time()},
                         )
-                    with self._spinner(prov, "Thinking", stage="Review" if gate_turn == "review" else "Write") as sp:
+                    with self._spinner(prov, "Thinking", stage="Review" if gate_turn == "review" else "" if gate_turn == "plan" else "Write") as sp:
                         adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
                         adapters[prov].used = functools.partial(self._note_usage, account_of(prov, self.config, pf.provider_env.get(prov, {}), self.home_dir))  # type: ignore[method-assign]
                         with LogActivityWatcher(log_path, prov, sp, color=color):
@@ -2719,6 +2730,8 @@ class Overseer:
                         head_sha=self.head_sha(),
                         provider_session_id=result.session_id,
                     )
+                if self._story:
+                    self._story.heard(response_text, prov, review=job == "reviewed")
                 blocked = result.status in ("BLOCKED", "NEEDS_CONTEXT")
                 if signal == "PAUSE_FOR_USER" or blocked:
                     question = detail if signal == "PAUSE_FOR_USER" else ""
@@ -3005,12 +3018,14 @@ class Overseer:
         draw_header: bool = True,
         auto_cross_review: Optional[bool] = None,
         always: bool = False,
+        stories: bool = False,
     ) -> List[TurnOutcome]:
         """Runs steps until the goal is done or something needs the user. The repository stays locked for
         the whole run: commits, verify and push happen between turns, and another Overseer that got in
-        there would work in the same tree. With `always` it then waits, and begins again (see `_run_rounds`)."""
+        there would work in the same tree. With `always` it then waits, and begins again (see `_run_rounds`).
+        With `stories` the goal is one story after the other (see `StoryLoop`)."""
         self.loop_failed = False
-        kept = "" if goal.strip() else load_goal(self.repo_root)
+        kept = "" if goal.strip() or stories else load_goal(self.repo_root)
         goal = goal.strip() or kept or DEFAULT_GOAL
         try:
             with self.store.acquire_lock(), self._with_panel(), stay_awake():
@@ -3020,16 +3035,21 @@ class Overseer:
                 guide = find_guide(self.config)
                 if guide.path and not guide.configured:
                     self._emit(format_notice(f"Following {plain_line(guide.path)}", kind="info", about="read", color=supports_color(self.out)))
-                self.live.tell(loop=True, goal=goal[:2000], max_steps=max_steps, always=always)
+                self.live.tell(loop=True, goal="" if stories else goal[:2000], max_steps=max_steps, always=always, stories=stories)
+                self._story_loop = StoryLoop(self) if stories else None
                 self._did, self._last_of, self._steps, began, start = {}, {}, 0, self._now(), self.head_sha()
                 try:
-                    outcomes = self._run_rounds(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
+                    if self._story_loop:
+                        outcomes = self._story_loop.run(draw_header=draw_header, auto_cross_review=auto_cross_review)
+                    else:
+                        outcomes = self._run_rounds(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
                     self._tell_end(outcomes, began, start, color=supports_color(self.out))
                     return outcomes
                 finally:
                     self._user_paths = None
                     self._always = None
                     self._waits_for = ""
+                    self._story_loop = None
         except LockHeldError as exc:
             self.loop_failed = True
             self._emit(format_notice(str(exc), kind="warn", color=supports_color(self.out)))
@@ -3061,18 +3081,21 @@ class Overseer:
         self._emit("\n".join(["", rule, "", *rows, *waiting_row(self._open_decisions(), cols=cols, color=color), ""]))
 
     def _run_rounds(
-        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool]
+        self, goal: str, *, max_steps: Optional[int], draw_header: bool, auto_cross_review: Optional[bool], fresh: bool = True
     ) -> List[TurnOutcome]:
         """One round of steps, or with `always` one after the other. Then the loop ends when a round finds nothing left
         to do, or when the user stops or pauses it. Without quota it waits. Any other end of a round gets one more try
-        at once, and after that one from time to time, because each may cost a turn. Returns the turns of the last round."""
+        at once, and after that one from time to time, because each may cost a turn. Returns the turns of the last round.
+        A story ends it too, when it is built or needs the user. It is not `fresh` when the run has done something before."""
         color = supports_color(self.out)
         fruitless = 0
         for number in itertools.count(1):
             before, answers = self.head_sha(), len(self.decisions.open_and_answered()[1])
             self.loop_failed = False
-            outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review, first=number == 1)
+            outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review, first=fresh and number == 1)
             self._user_paths = None
+            if self._story and self._story.ends(outcomes):
+                break
             if not self._goes_on():
                 break
             last = outcomes[-1] if outcomes else None
@@ -3087,13 +3110,7 @@ class Overseer:
             on_time = True
             if not self._somebody_can_build():
                 fruitless = 0
-                told, since = "", time.monotonic()
-                while on_time and not self._somebody_can_build():
-                    locked = sorted(self.store.failed_logins(self._now()))
-                    why = f"{listed([name_of(n) for n in locked])} need{'s' if len(locked) == 1 else ''} a new login, and nobody else can work now" if locked else "Everyone is out of quota"
-                    news = f"{why}. {self._first_back() or f'Overseer looks again every {span(QUOTA_LOOK_SECONDS)}'}"
-                    on_time = self._wait_for_next_round(QUOTA_LOOK_SECONDS, why, "login" if locked else "quota", news if news != told else "", since)
-                    told = "" if self._asked_to_try else news  # it looks from time to time, and says it again only when asked
+                on_time = self._wait_for_quota()
             elif fruitless >= 2:
                 on_time = self._wait_for_next_round(FRUITLESS_REST_SECONDS, "Two rounds in a row brought no commit", "fruitless")
             if not on_time or not self._goes_on():
@@ -3104,6 +3121,17 @@ class Overseer:
             self.live.tell(phase="between", step=None, max_steps=None)
             max_steps, draw_header = None, False
         return outcomes
+
+    def _wait_for_quota(self) -> bool:
+        """Until somebody can build again. False when the run ends instead."""
+        told, since, on_time = "", time.monotonic(), True
+        while on_time and not self._somebody_can_build():
+            locked = sorted(self.store.failed_logins(self._now()))
+            why = f"{listed([name_of(n) for n in locked])} need{'s' if len(locked) == 1 else ''} a new login, and nobody else can work now" if locked else "Everyone is out of quota"
+            news = f"{why}. {self._first_back() or f'Overseer looks again every {span(QUOTA_LOOK_SECONDS)}'}"
+            on_time = self._wait_for_next_round(QUOTA_LOOK_SECONDS, why, "login" if locked else "quota", news if news != told else "", since)
+            told = "" if self._asked_to_try else news  # it looks from time to time, and says it again only when asked
+        return on_time
 
     def _goes_on(self) -> bool:
         with self._live_lock:
@@ -3131,10 +3159,26 @@ class Overseer:
         first = min(back, key=lambda name: back[name])
         return f"{name_of(first)} is back {when(back[first], now)}"
 
-    def _wait_for_next_round(self, seconds: float, why: str, cause: str, news: Optional[str] = None, since: Optional[float] = None) -> bool:
+    @contextlib.contextmanager
+    def _listening(self) -> Iterator[LiveTerminalInput]:
+        """What is typed meanwhile is about what runs."""
+        with LiveTerminalInput(self._typed_live, on_buffer_change=self._redraw_spinner) as live:
+            self._live_input = live
+            try:
+                yield live
+            finally:
+                self._live_input = None
+                self._live_status = "Between turns"
+
+    def _wait_for_next_round(
+        self, seconds: float, why: str, cause: str, news: Optional[str] = None, since: Optional[float] = None, *,
+        helped: Optional[Callable[[], bool]] = None, goes_on: Optional[Callable[[], bool]] = None, phase: str = "waiting",
+    ) -> bool:
         """Waits, and returns False when the loop ends instead. The user may cut it short, and so do an answer to a
         pending decision and a new prompt where they can help: not when nobody can work. `news` is what is told of it,
-        and nothing when it is empty. `since` is when the wait began, if this one goes on with another."""
+        and nothing when it is empty. `since` is when the wait began, if this one goes on with another. `helped` says
+        when there is something to go on with, and `goes_on` whether the run does, when it is not as usual."""
+        goes_on = goes_on or self._goes_on
         color = supports_color(self.out)
         until, deadline = time.time() + seconds, time.monotonic() + seconds
         answers = len(self.decisions.open_and_answered()[1])
@@ -3143,24 +3187,26 @@ class Overseer:
         if news is None:
             news = f"{why}. Next try {when(until)}, in {span(seconds)}"
         if news:
-            self._emit(format_notice(news, kind="warn", about="wait", more="/resume tries now, /stop ends the run", color=color))
-        self.live.tell(phase="waiting", provider="", role="", detail=why, cause=cause, until=until)
+            self._emit(format_notice(news, kind="info" if phase == "ci" else "warn", about="wait", more="/stop ends the run" if phase == "ci" else "/resume tries now, /stop ends the run", color=color))
+        self.live.tell(phase=phase, provider="", role="", detail=why if phase == "waiting" else "", cause=cause, until=until)
+        stage = {"ci": "CI"}.get(phase, "")
         try:
-            with LiveTerminalInput(self._typed_live, on_buffer_change=self._redraw_spinner) as live:
-                self._live_input = live
-                with self._spinner("", "Waiting", waits_since=time.monotonic() if since is None else since):
+            with self._listening():
+                with self._spinner("", "Waiting", stage=stage, waits_since=time.monotonic() if since is None else since):
                     while True:
                         self._wake.clear()
-                        if not self._goes_on():
+                        if not goes_on():
                             self._emit(format_notice("The run ends here, as you asked", kind="warn", color=color))
                             return False
                         left = deadline - time.monotonic()
-                        helped = cause == "fruitless" and (self.queued_prompt_count() or len(self.decisions.open_and_answered()[1]) != answers)
-                        if left <= 0 or self._try_now or helped:
+                        if helped:
+                            ready = helped()
+                        else:
+                            ready = cause == "fruitless" and bool(self.queued_prompt_count() or len(self.decisions.open_and_answered()[1]) != answers)
+                        if left <= 0 or self._try_now or ready:
                             return True
                         self._wake.wait(min(left, WAIT_TICK_SECONDS))
         finally:
-            self._live_input = None
             with self._live_lock:
                 self._asked_to_try, self._waiting, self._try_now = self._try_now, False, False
 
@@ -3242,6 +3288,8 @@ class Overseer:
                             self._emit(format_notice("Stopped, as you asked" if self._stop_requested else "Paused, as you asked", kind="warn", color=color))
                             break
 
+                    if self._story:
+                        goal = self._story.goal()  # the user, or the turn before, may have said more about it
                     queued = self._take_queued_for_one()
                     asked = ["\n".join(queued), goal]
                     if queued:
@@ -3395,7 +3443,8 @@ class Overseer:
                                     break
                                 rev_out = self.ask(
                                     build_review_request(
-                                        task=step_goal,
+                                        task=step_goal.replace(goal, self._story.goal()) if self._story else step_goal,
+                                        extra_rule=REVIEWER_RULE if self._story else "",
                                         target=self._review_target(judged_sha),
                                         task_done=outcome.control_signal != "CONTINUE",
                                         plan_file=reviewed_plan,
@@ -3513,7 +3562,7 @@ class Overseer:
                         self._emit(format_notice(f"Paused: {outcome.pause_reason}", kind="warn", color=color))
                         break
                     if outcome.control_signal == "DONE":
-                        self._emit(format_notice("The agent says that the goal is reached", kind="ok", color=color))
+                        self._emit(format_notice("The agent says that the story is built" if self._story else "The agent says that the goal is reached", kind="ok", color=color))
                         break
                     if outcome.control_signal != "CONTINUE":
                         self._emit(format_notice("The agent did not say what comes next, so the run ends here", kind="warn", color=color))
