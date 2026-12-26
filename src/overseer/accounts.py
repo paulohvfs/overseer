@@ -153,9 +153,19 @@ def _usage_path(account: str) -> Optional[pathlib.Path]:
 
 
 def told_usage(account: str) -> Dict[str, Any]:
-    """What `keep_usage` kept last for this account, in the form of Claude's usage.json."""
+    """What was kept last for this account: that of Claude in the form of its usage.json, by `keep_usage`."""
     data = read_json(_usage_path(account))
     return data if isinstance(data, dict) else {}
+
+
+def keep_told(account: str, **told: Any) -> None:
+    """Adds this to what is kept for the account."""
+    path = _usage_path(account)
+    if path:
+        with contextlib.suppress(OSError):  # no reason to stop the agent
+            private_dir(path.parent.parent)
+            private_dir(path.parent)
+            atomic_write_json(path, {**told_usage(account), **told})
 
 
 def keep_usage(account: str, windows: Mapping[str, Any], *, now: Optional[float] = None) -> None:
@@ -166,10 +176,6 @@ def keep_usage(account: str, windows: Mapping[str, Any], *, now: Optional[float]
         used, resets_at = (finite_number(window.get(key)) for key in ("utilization", "resetsAt")) if isinstance(window, dict) else (None, None)
         if used is not None and resets_at is not None:
             told[name] = {"used_percentage": used * 100, "resets_at": resets_at}
-    path = _usage_path(account)
-    if told and path:
-        with contextlib.suppress(OSError):  # no reason to stop the agent
-            private_dir(path.parent.parent)
-            private_dir(path.parent)
-            atomic_write_json(path, {**told_usage(account), **told, "updated_at": time.time() if now is None else now})
+    if told:
+        keep_told(account, **told, updated_at=time.time() if now is None else now)
         note(account, {name: (told[key]["used_percentage"], told[key]["resets_at"]) for name, key in (("five_hour", "five_hour"), ("weekly", "seven_day")) if key in told}, now=now)

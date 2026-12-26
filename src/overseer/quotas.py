@@ -11,14 +11,16 @@ import glob
 import json
 import os
 import pathlib
+import queue
 import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Set, Tuple
+from typing import Any, Callable, Dict, NamedTuple, Optional, Set, Tuple
 
-from .accounts import told_usage
+from .accounts import keep_told, keep_usage, told_usage
 from .config import OverseerConfig
+from .live import user_state_dir
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
 from .providers import signals_held, start_process, stop_process_tree
 from .state import finite_number, make_state_dir
@@ -28,7 +30,8 @@ DEFAULT_WEEKLY_LIMIT_PCT = 90.0
 CLAUDE_STALE_SECONDS = 900.0
 AGY_CACHE_TTL_SECONDS = 60.0
 AGY_LAST_READING_SECONDS = 600.0  # how long the last one serves while the next is on its way, or fails
-AGY_TIMEOUT_SECONDS = 20
+ASK_TIMEOUT_SECONDS = 20
+ASK_AGAIN_SECONDS = 300.0  # between two questions to Claude or Codex about a quota that is out
 FIVE_HOUR_MINUTES = 300
 WEEKLY_MINUTES = 10080
 DAY_MINUTES = 1440
@@ -245,8 +248,8 @@ def _mtime(path: str) -> float:
         return 0.0  # rotated away since the glob, or a dangling link
 
 
-def _latest_codex_rate_limits(codex_home: pathlib.Path) -> Optional[Dict[str, Any]]:
-    """The newest `rate_limits` record that reports at least one window.
+def _latest_codex_rate_limits(codex_home: pathlib.Path) -> Tuple[Optional[Dict[str, Any]], float]:
+    """The newest `rate_limits` record that reports at least one window, and when it was written.
 
     Only the newest one counts: an older record can belong to another plan or to an earlier
     window, so it never stands in for a newer record this reader cannot interpret.
@@ -262,12 +265,13 @@ def _latest_codex_rate_limits(codex_home: pathlib.Path) -> Optional[Dict[str, An
             if '"rate_limits"' not in line:
                 continue
             try:
-                rate = json.loads(line)["payload"]["rate_limits"]
+                event = json.loads(line)
+                rate = event["payload"]["rate_limits"]
             except Exception:
                 continue
             if isinstance(rate, dict) and (rate.get("primary") or rate.get("secondary")):
-                return rate
-    return None
+                return rate, _parse_iso_epoch(str(event.get("timestamp") or ""), _mtime(path))
+    return None, 0.0
 
 
 def _codex_windows(rate: Dict[str, Any], now: float) -> Tuple[Optional[WindowQuota], Optional[WindowQuota]]:
@@ -302,8 +306,12 @@ def read_codex_quota(
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
 ) -> ProviderQuota:
+    """From what Codex wrote in its last turn, in any repository, or from what it answered since: see `_ask_limits`."""
     ts = time.time() if now is None else now
-    rate = _latest_codex_rate_limits(codex_home)
+    rate, written_at = _latest_codex_rate_limits(codex_home)
+    told = told_usage(str(codex_home))
+    if isinstance(told.get("limits"), dict) and (finite_number(told.get("updated_at")) or 0.0) > written_at:
+        rate = told["limits"]
     five_hour, weekly = _codex_windows(rate, ts) if rate else (None, None)
     return _classify(
         "codex",
@@ -321,21 +329,21 @@ def read_codex_quota(
 
 AgyRunner = Callable[[Dict[str, str]], Tuple[int, str]]
 
-_agy_lock = threading.Lock()  # for the three below, and for writing the cache
-_agy_running: Set["subprocess.Popen[Any]"] = set()
-_agy_refreshes: Dict[pathlib.Path, threading.Thread] = {}
+_asking_lock = threading.Lock()  # for the three below, and for writing the cache
+_asking: Set["subprocess.Popen[Any]"] = set()
+_refreshes: Dict[pathlib.Path, threading.Thread] = {}
 _leaving = False
 
 
 @atexit.register
-def _end_agy_queries() -> None:
+def _end_queries() -> None:
     """In sessions of their own, they would outlive Overseer. What a query that is cut short answers is no reading."""
     global _leaving
     # One more Ctrl+C has nothing left to end but this, and would leave them running.
     with contextlib.suppress(KeyboardInterrupt), signals_held():
-        with _agy_lock:
+        with _asking_lock:
             _leaving = True
-            running = list(_agy_running)
+            running = list(_asking)
         for proc in running:
             stop_process_tree(proc)
 
@@ -348,7 +356,7 @@ def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:
     """What agy answers to a command that only reads."""
     # A file, not a pipe: a process that agy leaves in the background would keep a pipe open.
     with tempfile.TemporaryFile() as out:
-        with _agy_lock:
+        with _asking_lock:
             if _leaving:
                 raise OSError("Overseer is closing")
             # In a session of its own: a Ctrl+C meant for the turn, or for the line being typed, does not end it.
@@ -362,16 +370,139 @@ def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:
                 # word would be looked up in the working directory and a file of the repository would run.
                 cwd=os.path.abspath(os.sep),
             )
-            _agy_running.add(proc)
+            _asking.add(proc)
         try:
-            proc.wait(AGY_TIMEOUT_SECONDS)
+            proc.wait(ASK_TIMEOUT_SECONDS)
         except BaseException:
             stop_process_tree(proc)
             raise
         finally:
-            _agy_running.discard(proc)
+            _asking.discard(proc)
         out.seek(0)
         return proc.returncode, out.read().decode("utf-8", "replace")
+
+
+class _Question(NamedTuple):
+    """How a CLI is asked for the limits of its account, which costs no quota."""
+
+    words: Tuple[str, ...]
+    lines: Tuple[Dict[str, Any], ...]
+    account: str  # the variable that says which account it is
+    answer: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]  # None for a line that is not the answer
+    keep: Callable[[str, Dict[str, Any], float], None]
+
+
+def _part(data: Any, *names: str) -> Dict[str, Any]:
+    for name in names:
+        data = data.get(name) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _keep_codex_limits(account: str, limits: Dict[str, Any], now: float) -> None:
+    """In the form of the records that `_latest_codex_rate_limits` reads."""
+    names = {"used_percent": "usedPercent", "window_minutes": "windowDurationMins", "resets_at": "resetsAt"}
+    windows = {position: {ours: _part(limits, position).get(theirs) for ours, theirs in names.items()} for position in ("primary", "secondary") if _part(limits, position)}
+    if any(_codex_windows(windows, now)):
+        keep_told(account, limits=windows, updated_at=now)
+
+
+def _keep_claude_limits(account: str, limits: Dict[str, Any], now: float) -> None:
+    """A window that nobody used yet has no end."""
+    windows = {}
+    for name, minutes in (("five_hour", FIVE_HOUR_MINUTES), ("seven_day", WEEKLY_MINUTES)):
+        used = finite_number(_part(limits, name).get("utilization"))
+        if used is not None:
+            windows[name] = {"utilization": used / 100.0, "resetsAt": _parse_iso_epoch(str(_part(limits, name).get("resets_at") or ""), now + minutes * 60.0)}
+    keep_usage(account, windows, now=now)
+
+
+_QUESTIONS = {
+    "codex": _Question(
+        ("app-server",),
+        ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "overseer", "version": "1"}}}, {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}),
+        "CODEX_HOME",
+        lambda said: _part(said, "result", "rateLimits") if said.get("id") == 2 else None,
+        _keep_codex_limits,
+    ),
+    "claude": _Question(
+        # Nothing of the user's setup runs for this: no hook, no MCP server.
+        ("-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--settings", '{"disableAllHooks": true}'),
+        tuple({"type": "control_request", "request_id": name, "request": {"subtype": name}} for name in ("initialize", "get_usage")),
+        "CLAUDE_CONFIG_DIR",
+        lambda said: _part(said, "response", "response", "rate_limits") if _part(said, "response").get("request_id") == "get_usage" else None,
+        _keep_claude_limits,
+    ),
+}
+
+
+def _converse(env: Dict[str, str], binary: str, question: _Question) -> Dict[str, Any]:
+    """The answer, or {} when none came. The stdin stays open until then: these CLIs leave when it ends, with the
+    answer still on its way."""
+    with _asking_lock:
+        if _leaving:
+            return {}
+        proc = start_process([binary, *question.words], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=os.path.abspath(os.sep))
+        _asking.add(proc)
+    lines: "queue.Queue[bytes]" = queue.Queue()
+
+    def listen() -> None:
+        with contextlib.suppress(OSError, ValueError), proc.stdout:
+            for line in proc.stdout:
+                lines.put(line)
+        lines.put(b"")
+
+    # In a thread, since a process that the CLI leaves behind could keep the pipe open without a word.
+    listener = threading.Thread(target=listen, name="overseer-limits", daemon=True)
+    try:
+        listener.start()
+        with contextlib.suppress(OSError):  # it ended already
+            proc.stdin.write("".join(json.dumps(line) + "\n" for line in question.lines).encode("utf-8"))
+            proc.stdin.flush()
+        deadline = time.monotonic() + ASK_TIMEOUT_SECONDS
+        while True:
+            line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            if not line:
+                return {}
+            try:
+                said = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            found = question.answer(said) if isinstance(said, dict) else None
+            if found is not None:
+                return found
+    except queue.Empty:
+        return {}
+    finally:
+        stop_process_tree(proc)
+        _asking.discard(proc)
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+
+
+def _ask_limits(provider: str, config: OverseerConfig, turn_env: Dict[str, str], account: str, *, now: float, wait: bool) -> None:
+    """Asks the CLI itself, when the last reading says that the quota is out. Claude and Codex tell their limits in each
+    turn, and an agent without quota gets none: when the provider gives the quota back before the time that it had told,
+    nobody would hear of it. Without `wait`, the answer is there for a later look."""
+    asked_at = finite_number(told_usage(account).get("asked_at"))
+    if user_state_dir() is None or (asked_at is not None and 0.0 <= now - asked_at < ASK_AGAIN_SECONDS):
+        return
+    question = _QUESTIONS[provider]
+    env = inspection_env(provider, config, turn_env)
+    if turn_env.get(question.account):
+        env[question.account] = turn_env[question.account]
+    binary = inspection_binary(provider, config, env)
+    if not binary or inside_repo(os.path.join(account, "file"), config.repo_root):
+        return
+    keep_told(account, asked_at=now)  # first, so that the loop and the panel do not both ask
+
+    def ask() -> None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):  # then what was known stays
+            question.keep(account, _converse(env, binary, question), now)
+
+    if wait:
+        ask()
+    else:
+        _in_background(pathlib.Path(account), ask)
 
 
 def parse_agy_usage_json(raw_json: str, now: float) -> Tuple[Optional[WindowQuota], Optional[WindowQuota]]:
@@ -432,9 +563,9 @@ def _query_agy_usage(
         except Exception as exc:
             entry["error"] = f"failed to parse agy usage: {exc}"
     if cache_path:
-        with _agy_lock, contextlib.suppress(OSError, ValueError):
+        with _asking_lock, contextlib.suppress(OSError, ValueError):
             # One that began later may have been faster: this one says less of the usage of now.
-            latest = _cached_agy_usage(cache_path, entry["home"], max(time.time(), now + AGY_TIMEOUT_SECONDS))
+            latest = _cached_agy_usage(cache_path, entry["home"], max(time.time(), now + ASK_TIMEOUT_SECONDS))
             if not _leaving and latest.get("fetched_at", now) <= now:
                 make_state_dir(cache_path.parent)
                 tmp = cache_path.with_suffix(".tmp")
@@ -443,19 +574,19 @@ def _query_agy_usage(
     return entry
 
 
-def _refresh_agy_usage(cache_path: pathlib.Path, query: Callable[[], object]) -> None:
-    """Runs the query, which writes the cache, in the background. One at a time."""
+def _in_background(kept_in: pathlib.Path, query: Callable[[], object]) -> None:
+    """Runs a query that writes down its answer. One at a time for each place where that is kept."""
 
     def run() -> None:
         with contextlib.suppress(Exception):  # nobody waits for it: who needs the state directory reports it
             query()
 
-    with _agy_lock:
-        running = _agy_refreshes.get(cache_path)
+    with _asking_lock:
+        running = _refreshes.get(kept_in)
         if running is None or not running.is_alive():
-            _agy_refreshes[cache_path] = threading.Thread(target=run, name="overseer-agy-usage", daemon=True)
+            _refreshes[kept_in] = threading.Thread(target=run, name="overseer-usage", daemon=True)
             with contextlib.suppress(RuntimeError):  # no more threads: the next turn tries again
-                _agy_refreshes[cache_path].start()
+                _refreshes[kept_in].start()
 
 
 def read_antigravity_quota(
@@ -506,7 +637,7 @@ def read_antigravity_quota(
     if age > AGY_CACHE_TTL_SECONDS:
         query = functools.partial(_query_agy_usage, run_env, binary, runner, cache_path, ts, entry)
         if cache_path and not wait and age <= AGY_LAST_READING_SECONDS:
-            _refresh_agy_usage(cache_path, query)
+            _in_background(cache_path, query)
         else:
             entry = query()
     failed = str(entry.get("error", ""))
@@ -531,7 +662,8 @@ def collect_all_quotas(
     agy_runner: Optional[AgyRunner] = None,
     wait: bool = True,
 ) -> Dict[str, ProviderQuota]:
-    """`wait` is for the answer of agy, which may take AGY_TIMEOUT_SECONDS: see `read_antigravity_quota`."""
+    """`wait` is for the answers of the CLIs, which may take ASK_TIMEOUT_SECONDS: see `read_antigravity_quota` and
+    `_ask_limits`."""
     ts = time.time() if now is None else now
     cd = cooldowns or {}
     pf = preflight_status or {}
@@ -549,9 +681,10 @@ def collect_all_quotas(
         unreadable = "its HOME is inside the repository, and a file there could choose what `agy usage` runs"
     elif not agy_binary and agy_runner is None:
         unreadable = "the usage is asked only of an agy in your PATH, not of one inside the repository or in the PATH of extra_env"
-    quotas = {
-        "claude": read_claude_quota(
-            config.claude_config_dir(home_dir=home_dir, env=envs.get("claude")),
+    claude_dir, codex_home = config.claude_config_dir(home_dir=home_dir, env=envs.get("claude")), config.codex_home_dir(home_dir=home_dir, env=envs.get("codex"))
+    told = {
+        "claude": lambda: read_claude_quota(
+            claude_dir,
             now=ts,
             cooldown_until=cd.get("claude"),
             preflight_ok=c_ok,
@@ -559,8 +692,8 @@ def collect_all_quotas(
             five_hour_limit_pct=config.five_hour_limit_pct,
             weekly_limit_pct=config.weekly_limit_pct,
         ),
-        "codex": read_codex_quota(
-            config.codex_home_dir(home_dir=home_dir, env=envs.get("codex")),
+        "codex": lambda: read_codex_quota(
+            codex_home,
             now=ts,
             cooldown_until=cd.get("codex"),
             preflight_ok=x_ok,
@@ -568,7 +701,14 @@ def collect_all_quotas(
             five_hour_limit_pct=config.five_hour_limit_pct,
             weekly_limit_pct=config.weekly_limit_pct,
         ),
-        "antigravity": read_antigravity_quota(
+    }
+    quotas = {name: read() for name, read in told.items()}
+    for name, account in (("claude", claude_dir), ("codex", codex_home)):
+        if quotas[name].status == "limit_reached" and envs.get(name):
+            _ask_limits(name, config, envs[name], str(account), now=ts, wait=wait)
+            quotas[name] = told[name]()
+    quotas.update(
+        antigravity=read_antigravity_quota(
             env=agy_env,
             cache_path=agy_cache,
             now=ts,
@@ -581,8 +721,8 @@ def collect_all_quotas(
             binary=agy_binary,
             unreadable=unreadable,
             wait=wait,
-        ),
-    }
+        )
+    )
     # Registered custom providers reach this point through the preflight report. Overseer has no
     # way to read their usage, so they are routable without telemetry.
     for name in (*envs, *pf):

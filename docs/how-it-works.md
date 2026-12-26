@@ -6,6 +6,8 @@ Overseer reads live usage from Claude Code, Codex, and Antigravity, computes a c
 
 A turn uses the last reading of Antigravity, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
 
+Claude Code and Codex tell their usage in each turn. While the last reading of one says that its quota is out, Overseer also asks its CLI, at most every 5 minutes, because a provider may give the quota back before the time that it had told. This sends no prompt and uses no quota.
+
 A provider without usage data is used last.
 
 ## When an agent hits its limit

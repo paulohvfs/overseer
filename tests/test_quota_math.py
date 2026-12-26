@@ -148,7 +148,7 @@ class TestAgyUsageCache(unittest.TestCase):
 
     def renewed(self) -> None:
         """Waits for the query in the background."""
-        quotas._agy_refreshes[self.cache].join(30)
+        quotas._refreshes[self.cache].join(30)
 
     def used(self, quota: ProviderQuota) -> object:
         return quota.five_hour and round(quota.five_hour.used_pct)
@@ -215,7 +215,7 @@ class TestAgyUsageCache(unittest.TestCase):
             clock[0] += 61
             h.ov._show_quotas(color=False)
             self.assertIn("42%", h.out.getvalue())
-            for refresh in quotas._agy_refreshes.values():
+            for refresh in quotas._refreshes.values():
                 refresh.join(30)
 
     @unittest.skipUnless(os.name == "posix", "process groups")

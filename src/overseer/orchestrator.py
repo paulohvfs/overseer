@@ -2941,7 +2941,8 @@ class Overseer:
             return bool(self._always) and not (self._stop_requested or self._pause_requested)
 
     def _somebody_can_build(self) -> bool:
-        return bool(self.current_route(self.quotas(), self._now())[0].provider)
+        # With nobody to work there is time to wait for what the CLIs say of their quota.
+        return bool(self.current_route(self.quotas(wait=True), self._now())[0].provider)
 
     def _wait_for_next_round(self, seconds: float, why: str, *, for_prompts: bool) -> bool:
         """Waits, and returns False when the loop ends instead. The user may cut it short, and so do an answer to a

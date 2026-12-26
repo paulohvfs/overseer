@@ -2,6 +2,14 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [0.14.1] - 2026-12-25
+
+An agent goes back to work when its provider renews the quota early.
+
+### Fixed
+
+- Codex and Claude stayed out of the turns until the reset that they had announced, also when the provider gave the quota back before. Overseer only knew what they told in their last turn, and without quota they got no other. Now it asks their CLIs, at most every 5 minutes while the quota is out, without using any of it.
+
 ## [0.14.0] - 2026-12-25
 
 The panel has two looks: a sober one, which is the new default, and the playful one from before.
