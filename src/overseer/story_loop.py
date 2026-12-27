@@ -87,6 +87,7 @@ MAX_CI_FIXES = 3
 MAX_IN_CI, IN_CI_AFTER_A_FIX = 4, 2  # pull requests at the same time: when one fails, CI has looked at those on top of it for nothing
 HANDS_LOOK_SECONDS = 1.0
 MAX_BUILT = 2  # stories that are built and cannot go to CI yet, before no other one is begun
+SAME_AGAIN_SECONDS = 10.0  # before a round of the run that changed nothing is made again
 SEND_AGAIN_SECONDS = 60.0
 COPIES_DIR = "copies"
 MERGE_TRIES = 3  # GitHub also refuses one when something else was merged at that moment
@@ -225,7 +226,8 @@ class StoryLoop:
         self._told_no_ci = False
         self._silent = False  # the user was told that GitHub does not answer
         self._other_ci = False  # a service that nothing in the repository tells of
-        self._held: Dict[int, object] = {}  # stories that are built, and what CI had when they could not go there
+        self._held: Dict[int, object] = {}  # stories that are built, and how it was when they could not go to CI
+        self._stood: object = None  # how everything was after the last round that only put a story off
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
         self._hands = Hands(overseer.repo_root, overseer._git_bytes)
         self._own = 0  # the story that the run builds itself
@@ -611,6 +613,7 @@ class StoryLoop:
             if result:
                 if result == "stopped":
                     return
+                self._no_faster_than_news(result)
                 if not o._goes_on() and not self._line.open and not self.book.one_is_built() and not self._hands.busy:
                     break
                 self._aside = self._aside if result in ("later", "asks") else self._aside + 1 if result == "aside" else 0
@@ -650,6 +653,15 @@ class StoryLoop:
         self._drop_landed()
         if self._home() and not self._asked_to_end():
             self._follow_base()
+
+    def _no_faster_than_news(self, result: str) -> None:
+        """A round that only put a story off, as the one before did, is not made again at once. That should not happen, and would
+        keep the computer busy for nothing if it did."""
+        stands = [[s[name] for name in ("id", "status", "stage", "built", "hand")] for s in self.book.read()["stories"]], [(watch.story, watch.sha, watch.number) for watch in self._line.all], sorted(self._hands.stories)
+        same, self._stood = result == "later" and stands == self._stood, stands if result == "later" else None
+        until, seen = time.monotonic() + SAME_AGAIN_SECONDS, self.book.stamp()
+        while same and time.monotonic() < until and self.book.stamp() == seen and not self._asked_to_end():
+            time.sleep(0.1)
 
     @staticmethod
     def _what_waits(ready: List[Story], waiting: List[Story]) -> str:
@@ -691,10 +703,15 @@ class StoryLoop:
         begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy]), None)
         if begun:
             return (begun["hand"], begun) if len(busy) < wanted else None
-        if wanted < 2 or len(busy) >= wanted or self._aside >= MAX_ASIDE or sum(s["status"] == "doing" and s["stage"] == "later" for s in book["stories"]) >= MAX_BUILT:
+        if wanted < 2 or len(busy) >= wanted or self._aside >= MAX_ASIDE:
             return None
         story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
-        return (self._hands.free(), story) if story else None
+        return (self._hands.free(), story) if story and not self._too_many_wait(story) else None
+
+    def _too_many_wait(self, story: Story) -> bool:
+        """Whether this one is not begun because of what is built already. One that was begun goes on: a built one may wait for it."""
+        begun = story["status"] == "doing" or story["branch"] or story["built"]
+        return not begun and sum(s["status"] == "doing" and s["stage"] == "later" for s in self.book.read()["stories"]) >= MAX_BUILT
 
     @contextlib.contextmanager
     def _hands_go_on(self, number: int) -> Iterator[None]:
@@ -1021,8 +1038,8 @@ class StoryLoop:
                     if story["stage"] != "later":
                         self._tell(f"“{story['title']}” is built. It goes next, once " + (f"“{first['title']}” is merged" if self._merges else f"CI is through with “{first['title']}”"), "ok", about="story")
                     self.book.update(story["id"], stage="later")
-                    if line and not self._holds_up(story):
-                        self._held[story["id"]] = self._as_ci_is(line)
+                    if not self._holds_up(story):
+                        self._held[story["id"]] = self._holds_back(story["id"], line)
                     return "later" if self._home() else "stopped"
                 self._drop_landed()
                 if story["upon"] and not self.book.goes_before(story["id"]):
@@ -1450,16 +1467,11 @@ class StoryLoop:
     def _next(self, *more: PullWatch) -> Optional[Story]:
         """`more` is what is about to go to CI."""
         line = self._line.and_also(*more)
-        now = self._as_ci_is(line)
-        held = [number for number, then in self._held.items() if then == now and self._read(number)["stage"] == "later"]
+        held = [number for number, then in self._held.items() if self._read(number)["stage"] == "later" and then == self._holds_back(number, line)]
         held += self._hands.stories
         held += [s["id"] for s in self.book.read()["stories"] if s["hand"] or (self._several() and self._for_a_hand(s))]
         story = self.book.next(here=self.o.current_branch() if self.by_pull else "", ahead=[*(watch.story for watch in line), *held], under=self._under_the_next(line))
-        if story and not story["built"] and not self._holds_up(story):
-            waits = sum(s["status"] == "doing" and s["stage"] == "later" for s in self.book.read()["stories"])
-            if waits >= MAX_BUILT:
-                return None
-        return story
+        return None if story and self._too_many_wait(story) and not self._holds_up(story) else story
 
     def _waits_after(self, line: List[PullWatch]) -> List[Story]:
         """What is built and goes to CI after those in the line, each on top of the one before it."""
@@ -1473,9 +1485,10 @@ class StoryLoop:
             found.append(story)
             last = story["id"], story["built"]
 
-    def _as_ci_is(self, line: List[PullWatch]) -> object:
-        """What has to change before a story that could not go to CI is tried again."""
-        return [(watch.story, watch.sha) for watch in line], self._room
+    def _holds_back(self, number: int, line: List[PullWatch]) -> object:
+        """What has to change before a story that could not go to CI is tried again: what CI has, or the story that goes before it."""
+        under = self.book.goes_before(number)
+        return [(watch.story, watch.sha) for watch in line], self._room, under and [under[name] for name in ("id", "status", "stage", "built", "hand")]
 
     def _on_top(self) -> bool:
         """Whether the next story is built on top of the one that CI has. Not when the user merges, or GitHub leaves it to them:

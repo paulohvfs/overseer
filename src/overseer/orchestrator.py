@@ -1814,7 +1814,7 @@ class Overseer:
             quota.account = account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir)
             account = quota.measured_as
             if windows and not quota.stale:
-                pace.note(account, windows, now=now)
+                pace.note(account, windows, now=now, read_at=quota.read_at)
             turn = self._unmeasured.get(name)
             if turn and quota.read_at is not None and quota.read_at >= turn.ended - costs.JUST_BEFORE_SECONDS and self._unmeasured.pop(name, None):
                 costs.learn(account, turn, windows)

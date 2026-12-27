@@ -361,8 +361,11 @@ class TestCommands(BoardCase):
         self.assertEqual(self.do("comment 1 Keep it\n\nsmall"), "  ✓ Your comment is on “A”  /stories start has an agent read it")
         self.assertEqual(self.do("comment 1 And quiet", running=True), "  ✓ Your comment is on “A”")
         self.book.update(1, status="done", ended=NOW)
+        self.book.update(1, status="waiting", why="Which bell?", options=["Bronze", "Iron"])
+        self.assertEqual(self.do("comment 1 A small one", running=True), "  ✓ Your comment is on “A”  It still waits for your answer: /stories reply 1 <answer>")
+        self.book.update(1, status="done", options=[])
         self.assertEqual(self.do("comment 1 It is great", shell=True), "  ✓ Your comment is on “A”  It is done, so this only stays there. overseer stories add <story> has something changed")
-        self.assertEqual([(one["text"], one["state"]) for one in self.book.read()["stories"][0]["comments"]], [("Keep it\n\nsmall", "waits"), ("And quiet", "waits"), ("It is great", "read")])
+        self.assertEqual([(one["text"], one["state"]) for one in self.book.read()["stories"][0]["comments"]], [("Keep it\n\nsmall", "waits"), ("And quiet", "waits"), ("A small one", "waits"), ("It is great", "read")])
 
     def test_what_is_wrong_is_said(self) -> None:
         for line, said in (

@@ -55,7 +55,7 @@ A Mac stays awake while the loop runs, with the screen off if you like; on Linux
 
 ## See what happens
 
-**Overview.** "Needs you" is always first: the questions, what waits for your approval or your merge, and a login that ran out. "Under way" has a row for each story, with who works on it, in which role, and how far it is. "Pause" ends the run after this step, and "Stop now" is in the run settings.
+**Overview.** "Needs you" is always first: the questions, what waits for your approval or your merge, what could not be finished, and a login that ran out. Each row says why, and has what you can do about it. After an answer the next question opens in the same window. "Under way" has a row for each story, with who works on it, in which role, and how far it is. "Pause" ends the run after this step, and "Stop now" is in the run settings.
 
 **Activity.** All that happened, the last thing first: the turns with their verdicts, the commits, what the run said, your messages, and the new images and sounds. It opens from what was merged today, on the overview.
 

@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import time
 import unittest
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 from unittest import mock
 
 from overseer import stories
@@ -254,6 +254,31 @@ class TestTheBook(BookCase):
                 self.assertTrue(nothing_new(now()))
                 news()
                 self.assertFalse(nothing_new(now()))
+
+    def test_a_comment_or_a_new_text_has_one_that_could_not_be_finished_tried_again(self) -> None:
+        [a] = self.plan(planned("A"))
+        beam = {"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}]}
+
+        def after(news: Callable[[], Any], **waits: Any) -> Tuple[str, str, str]:
+            self.book.update(a["id"], **{"status": "waiting", "why": "Its checks failed 3 times", "began": 5.0, "built": "abc", "decisions": [], "options": [], "questions": [], **waits})
+            news()
+            story = self.book.read()["stories"][0]
+            return story["status"], story["why"], story["built"]
+
+        def comments() -> None:
+            self.book.comment(a["id"], "The bell is in the harbor")
+
+        def writes(title: str = "A", about: str = "") -> Callable[[], None]:
+            return lambda: self.book.edit(a["id"], title=title, about=about, done_when="It rings")
+
+        writes()()
+        self.assertEqual(after(comments), ("todo", "", ""))
+        self.assertEqual(after(writes(about="With a rope")), ("todo", "", ""))
+        self.assertEqual(after(writes(about="With a rope")), ("waiting", "Its checks failed 3 times", "abc"))  # it says the same as before
+        for asked in ({"decisions": ["beam"]}, {"questions": [beam]}, {"options": ["White", "Amber"]}, {"began": 0.0}):
+            with self.subTest(asked=asked):
+                self.assertEqual(after(comments, why="Which beam?", **asked)[:2], ("waiting", "Which beam?"))
+                self.assertEqual(after(writes(title=f"A {asked}"), why="Which beam?", **asked)[:2], ("waiting", "Which beam?"))
 
     def test_the_order_in_which_they_are_built(self) -> None:
         a, b, c = self.plan(planned("A", "B", "C", after={"B": [0]}))

@@ -15,16 +15,19 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - An agent that builds a story reads what was said about that story, and what you typed lately. It read the last twelve turns, whatever they were about, which was half of its prompt.
 - In a repository without CI, a pull request waits 5 seconds to see that there is none, and not a minute. Only the first one of a run waits longer.
 - When the work changes what people see, the reviewer looks at its pictures before the code, all of a picture before its parts, and sends back what is covered, what cannot be told apart and what belongs to nothing. Stories about such a change also say what somebody who sees it for the first time has to understand.
-
 - When the program of an agent ends without an answer, another agent takes the turn over at once, and the one that failed goes last for 10 minutes. After 2 failures in a row the run ended, even when the others were well. [When something breaks](docs/stories.md#when-something-breaks)
 - When a hook of your repository does not let a commit through, an agent gets what it said and fixes it. The run ended there.
 - You choose which of your own Claude Code plugins go along into a project, and whether the services of your Claude account do, such as Gmail: on the page of Claude, under "Skills". Each session is shorter without them, so your limits last longer. [What Claude brings from your account](docs/configuration.md#what-claude-brings-from-your-account)
 - OpenCode works with GLM-5.3 until you choose another model, and not with GLM-5.4. Its plan Go gives about 13 times as much of it. A model that you chose stays.
+- What needs you is done where you see it. A story that could not be finished has "Try again" in its row of the overview, one that is yours to merge has its pull request there, and both say why they wait. The window of the story has the same.
+- When you answer a question and another one waits, it opens in the same window. A second tap on the answer before does not count for it.
 
 ### Fixed
 
+- The forecast of when an agent reaches its limit does not start over because of an older reading of its quota. Each copy of a project keeps its own for some minutes, and one that was behind looked as if quota had been given back.
 - A story that is done stays in the line when GitHub or the network does not answer, and is merged once it does. One failed answer could leave it to you to merge, and 5 minutes without one set it aside. The run tells you when that takes long.
 - When something else was merged at the same moment, Overseer tries the merge again. If that left a conflict, an agent resolves it. The pull request waited for you.
+- Two built stories do not stop a run when one of them waits for a story that has to go first. With more agents at the same time, nobody was given that one: the run went from one branch to the other about once a second, without end, and a question that is only on one of them came and went in the panel. A run that finds nothing new now also waits a moment before it looks again.
 - Three questions in a row do not make a nonstop run rest. Only stories that could not be finished do.
 - A plan that could not be made does not end a nonstop run. It tries again after a rest, or as soon as you change something in the plan.
 - When a run ends because of failures, it names the last one, and not only how many there were.
@@ -36,7 +39,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - A question that another story left for you is not taken for one of the story that is built now. That one could stop and wait for your answer to it.
 - On a phone, "Show less" is below the last story of a column. It was on top of it.
 - A story whose fix waits for quota does not go to "On hold" when the run ends meanwhile, such as with an update. It said that the story needs you, although there was nothing for you to do. The agent that is back first gets what the review or the checks found.
-- A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer, comment or change the story.
+- A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer.
 - A story that waited for the choice in another one asks you itself when that choice was not enough. It could begin again and stop for the same until the other one was merged.
 - The overview does not warn that the list of decisions is not valid while an agent is at work in it, such as when it resolves a conflict there.
 - When only stories that wait for you are left, the run says so once. It said it twice.
@@ -45,6 +48,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.
 - When you choose more agents at the same time, the next one begins at once. It waited until the story that was being built was done.
 - While the run has a story itself, such as one that goes back to an agent because of a conflict, an agent that ends its own story gets the next one. It had nothing to do until then.
+- A comment or a new text has a story that could not be finished tried again. The docs said so, but it stayed on hold.
 - When agents that build next to each other all wait, such as for quota, the overview says so, until when, and offers "Try now". It looked like a run that works. The time is that of the first agent that can build again, and a login, a new plan or a free reset ends the wait at once.
 - The page that says that the panel does not answer, and a few short notices, showed the quote marks around a command instead of the command as code.
 

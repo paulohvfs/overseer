@@ -90,6 +90,34 @@ class TestPace(PaceCase):
         self.assertEqual([used for _, used in json.loads(self.kept().read_text(encoding="utf-8"))["five_hour"]["seen"]], [10.0])
         self.expect(self.look(20.0), 10.0, None)
 
+    def test_a_reading_keeps_the_time_at_which_it_was_read(self) -> None:
+        pace.note("me", {"five_hour": (20.0, self.ENDS)}, now=NOW, read_at=NOW - HOUR)
+        self.assertEqual(json.loads(self.kept().read_text(encoding="utf-8"))["five_hour"]["seen"], [[NOW - HOUR, 20.0]])
+
+    def test_an_old_reading_changes_nothing_and_the_other_windows_go_on(self) -> None:
+        weekly_ends = NOW + 72 * HOUR
+        pace.note("me", {"five_hour": (50.0, self.ENDS), "weekly": (40.0, weekly_ends)}, now=NOW - 2 * HOUR)
+        pace.note("me", {"weekly": (45.0, weekly_ends)}, now=NOW - HOUR)
+        pace.note("me", {"five_hour": (55.0, self.ENDS), "weekly": (20.0, weekly_ends)}, now=NOW, read_at=NOW - 90 * 60)
+        kept = json.loads(self.kept().read_text(encoding="utf-8"))
+        self.assertEqual(kept["five_hour"]["seen"], [[NOW - 2 * HOUR, 50.0], [NOW - 90 * 60, 55.0]])
+        self.assertEqual(kept["weekly"]["seen"], [[NOW - 2 * HOUR, 40.0], [NOW - HOUR, 45.0]])
+
+    def test_quota_given_back_begins_again_with_the_time_at_which_it_was_read(self) -> None:
+        pace.note("me", {"five_hour": (50.0, self.ENDS)}, now=NOW - 2 * HOUR)
+        pace.note("me", {"five_hour": (10.0, self.ENDS)}, now=NOW, read_at=NOW - HOUR)
+        self.assertEqual(json.loads(self.kept().read_text(encoding="utf-8"))["five_hour"]["seen"], [[NOW - HOUR, 10.0]])
+
+    def test_an_old_reading_does_not_replace_a_window_that_began_since(self) -> None:
+        pace.note("me", {"five_hour": (5.0, self.ENDS + 5 * HOUR)}, now=NOW - 60)  # after a free reset
+        pace.note("me", {"five_hour": (90.0, self.ENDS)}, now=NOW, read_at=NOW - HOUR)
+        self.assertEqual(json.loads(self.kept().read_text(encoding="utf-8"))["five_hour"], {"resets_at": self.ENDS + 5 * HOUR, "seen": [[NOW - 60, 5.0]]})
+
+    def test_what_was_kept_while_the_clock_was_ahead_is_not_waited_for(self) -> None:
+        pace.note("me", {"five_hour": (30.0, self.ENDS)}, now=NOW + 1800)
+        pace.note("me", {"five_hour": (31.0, self.ENDS)}, now=NOW, read_at=NOW)
+        self.assertEqual(json.loads(self.kept().read_text(encoding="utf-8"))["five_hour"]["seen"], [[NOW, 31.0]])
+
     def test_the_list_stays_short(self) -> None:
         self.used(*((2 - n / 1000, 40.0) for n in range(1000)))
         self.assertLess(len(json.loads(self.kept().read_text(encoding="utf-8"))["five_hour"]["seen"]), 10)
@@ -108,6 +136,15 @@ class TestPace(PaceCase):
 
 
 class TestReadings(PaceCase):
+    def test_the_orchestrator_keeps_when_the_quota_was_read(self) -> None:
+        h = Harness(self.root, implement_then_approve, claude_5h=12.0)
+        h.clock = NOW + 60  # what Claude keeps is of a minute ago
+        with mock.patch.object(pace, "note") as note:
+            h.ov.quotas()
+        calls = [call for call in note.call_args_list if call.args[1].get("five_hour") == (12.0, NOW + HOUR)]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((calls[0].kwargs["now"], calls[0].kwargs["read_at"]), (NOW + 60, NOW))
+
     def test_what_claude_says_in_a_turn_is_a_reading(self) -> None:
         accounts.keep_usage("me", {"five_hour": {"utilization": 0.07, "resetsAt": NOW + HOUR}, "seven_day": {"utilization": 0.5, "resetsAt": NOW + 9 * HOUR}}, now=NOW)
         kept = json.loads(self.kept().read_text(encoding="utf-8"))

@@ -604,8 +604,9 @@ function needsOf(o) {
   const ofStory = (s) => {
     const d = s.status === 'waiting' && askedIn(o, s);
     const asks = s.status === 'waiting' && /\?$/.test(s.why || '');
-    const [title, about] = d ? [d.title, `${s.title}${d.more ? `, and ${plural(d.more, 'more question')}` : ''}`] : asks ? [s.why, s.title] : [s.title, s.status === 'ready' ? 'It passed, and waits for you to merge it.' : sentence(s.why)];
-    return { key: `story-${s.id}`, title, about, verb: d || asks ? 'Answer' : 'See it', press: () => openStory(s.id) };
+    const [title, about] = d ? [d.title, `${s.title}${d.more ? `, and ${plural(d.more, 'more question')}` : ''}`] : asks ? [s.why, s.title] : [s.title, s.why ? sentence(s.why) : readyOf(s)];
+    const does = d || asks ? { verb: 'Answer', press: () => openStory(s.id) } : failed(o, s) ? { verb: 'Try again', press: () => reply(o, s.id, '') } : s.status === 'ready' && webOf(s) ? { verb: openPull(s), href: webOf(s), away: true } : { verb: 'See it', press: () => openStory(s.id) };
+    return { key: `story-${s.id}`, title, about, story: s.id, ...does };
   };
   return [
     ...o.agents.filter((a) => a.login).map((a) => ({ key: `login-${a.name}`, title: `${nameOf(a.name)} needs a login`, about: 'It gets no work until then.', verb: 'See how', href: link(o.id, a.name) })),
@@ -615,7 +616,11 @@ function needsOf(o) {
   ];
 }
 const inShort = (title, about) => h('div', { class: 'txt' }, h('b', {}, title), about ? h('p', { class: 'soft small' }, about) : '');
-const needRow = (n, first) => h('li', {}, inShort(inline(n.title), n.about && inline(n.about)), h(n.href ? 'a' : 'button', { class: `btn${first ? ' main' : ''}`, href: n.href, 'data-k': n.key, 'aria-label': `${n.verb}: ${n.title}`, onclick: n.press }, n.verb));
+const needRow = (n, first) => {
+  const name = n.story ? h('button', { class: 'name', title: 'Read it', 'data-k': `open-${n.key}`, onclick: () => openStory(n.story) }, inline(n.title)) : h('b', {}, inline(n.title));
+  const row = h('li', {}, h('div', { class: 'txt' }, name, n.about ? h('p', { class: 'soft small' }, inline(n.about)) : ''), h(n.href ? 'a' : 'button', { class: `btn${first ? ' main' : ''}`, href: n.href, ...(n.away && { target: '_blank', rel: 'noreferrer' }), 'data-k': n.key, 'aria-label': `${n.verb}: ${n.title}`, onclick: n.press }, n.verb));
+  return n.story ? opens(row, () => openStory(n.story)) : row;
+};
 function drawNeeds(o) {
   const all = needsOf(o), heard = o.decisions.filter((d) => d.answer), key = `${o.id}/heard`;
   parts.asks.hidden = !all.length && !heard.length;
@@ -654,7 +659,7 @@ function wayOf(o, s, byPull) {
   const [sign, about] = turn ? [face(turn.provider, { role: turn.role, state: 'working' }), [`${nameOf(turn.provider)}, `, timer(turn.since)]]
     : back ? [signFor('i-again', 'warns'), says] : check === 'failed' ? [signFor('i-warn', 'warns'), says] : checks ? [signFor('i-test'), [`On ${checks.on || o.stories.here}, `, timer(checks.since || since)]]
       : [signFor({ verify: 'i-test', ci: 'i-ci', merge: 'i-merge' }[step] || 'i-clock', waits ? 'waits' : ''), says];
-  return opens(o, s, h('li', { class: 'way' }, sign, h('div', { class: 'txt' }, nameOfStory(o, s), h('p', { class: 'soft small' }, about)), alongOf(o, byPull, { at: step, waits, check })));
+  return opens(h('li', { class: 'way' }, sign, h('div', { class: 'txt' }, nameOfStory(o, s), h('p', { class: 'soft small' }, about)), alongOf(o, byPull, { at: step, waits, check })), () => readStory(o, s));
 }
 // A turn that is for no story: the planning, or a step of a run that has none
 function turnRow(o, w) {
@@ -1123,7 +1128,7 @@ const merges = (o) => (o.stories.deliver === 'pr' ? 'merged' : 'finished');
 const inTurn = (rows, key) => rows.filter((s) => s.column === key).sort((a, b) => (key === 'done' ? b.ended - a.ended : Number(b.next) - Number(a.next) || Number(Boolean(b.branch)) - Number(Boolean(a.branch))));
 // On the page of an epic, under each other and in the order in which they matter to the user
 function columnsOf(o, rows) {
-  const list = (stories) => h('ul', {}, stories.map((s) => opens(o, s, storyCard(o, s, false))));
+  const list = (stories) => h('ul', {}, stories.map((s) => opens(storyCard(o, s, false), () => readStory(o, s))));
   return ['hold', 'working', 'todo', 'planned', 'backlog', 'done'].map((key) => {
     const mine = inTurn(rows, key);
     if (!mine.length) return '';
@@ -1191,13 +1196,13 @@ const OWN = 'A story of its own';
 const take = (o, s, into) => change(o, 'take', { id: s.id, into }, (made) => (made.id !== s.id ? `It is a task of “${titleOf(o, made.id)}” now` : into ? `“${titleOf(o, into)}” has begun already, so this is a story of its own` : 'Added to the end of the list'));
 const titleOf = (o, id) => [...o.stories.stories, ...o.stories.past].find((s) => s.id === id)?.title || `#${id}`;
 const ideasOf = (o, epic) => o.stories.ideas.filter((s) => !epic || String(s.epic) === String(epic));
-const ideaCard = (o, s, tagged) => opens(o, s, h('li', { class: 'item' }, h('p', { class: 'small soft' }, `Idea${s.by ? ` from ${nameOf(s.by)}` : ''}`), nameOfStory(o, s), tagged && epicOf(o, s.epic) ? tagOf(o, epicOf(o, s.epic)) : '', h('p', {}, sentence(s.why)), s.part_of ? h('p', { class: 'who' }, `It belongs to #${s.part_of.id} “${s.part_of.title}”.`) : '',
-  h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add${s.part_of ? ` to ${s.part_of.title}` : ''}: ${s.title}`, onclick: () => take(o, s, s.part_of?.id || 0) }, icon('i-plus'), s.part_of ? `Add to #${s.part_of.id}` : 'Add'), s.part_of ? h('button', { class: 'btn', 'data-k': `own-${s.id}`, 'aria-label': `${OWN}: ${s.title}`, onclick: () => take(o, s, 0) }, 'Own story') : '', h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss'))));
+const ideaCard = (o, s, tagged) => opens(h('li', { class: 'item' }, h('p', { class: 'small soft' }, `Idea${s.by ? ` from ${nameOf(s.by)}` : ''}`), nameOfStory(o, s), tagged && epicOf(o, s.epic) ? tagOf(o, epicOf(o, s.epic)) : '', h('p', {}, sentence(s.why)), s.part_of ? h('p', { class: 'who' }, `It belongs to #${s.part_of.id} “${s.part_of.title}”.`) : '',
+  h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `take-${s.id}`, 'aria-label': `Add${s.part_of ? ` to ${s.part_of.title}` : ''}: ${s.title}`, onclick: () => take(o, s, s.part_of?.id || 0) }, icon('i-plus'), s.part_of ? `Add to #${s.part_of.id}` : 'Add'), s.part_of ? h('button', { class: 'btn', 'data-k': `own-${s.id}`, 'aria-label': `${OWN}: ${s.title}`, onclick: () => take(o, s, 0) }, 'Own story') : '', h('button', { class: 'btn bare', 'data-k': `drop-${s.id}`, 'aria-label': `Dismiss: ${s.title}`, onclick: () => change(o, 'remove', { id: s.id }) }, 'Dismiss'))), () => readStory(o, s));
 const NOTHING = { backlog: 'No epics or ideas are left.', planned: 'No story waits for another one.', todo: 'Nothing is left to begin with.', working: 'Nobody builds anything now.', hold: 'Nothing waits for you.', done: 'Nothing yet.' };
 function board(o, rows, only, folded) {
   const t = o.stories;
   return LANES.map(([key, title, about]) => {
-    const cards = key === 'backlog' ? [...ideasOf(o, only).map((s) => ideaCard(o, s, true)), ...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e))] : inTurn(rows, key).map((s) => opens(o, s, storyCard(o, s, true)));
+    const cards = key === 'backlog' ? [...ideasOf(o, only).map((s) => ideaCard(o, s, true)), ...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e))] : inTurn(rows, key).map((s) => opens(storyCard(o, s, true), () => readStory(o, s)));
     const n = String(cards.length);
     if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, cards.length, true) }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
     const all = `${o.id}/lane/${key}`;
@@ -1433,11 +1438,17 @@ function writeEpic(o, e) {
 }
 const nameOfStory = (o, s) => h('button', { class: 'name', title: 'Read it', 'data-k': `story-${s.id}`, onclick: () => readStory(o, s) }, inline(s.title));
 // The whole row opens the story, around what else can be pressed in it
-function opens(o, s, row) {
+function opens(row, open) {
   row.classList.add('opens');
-  row.addEventListener('click', (event) => { if (!event.target.closest('a, button')) readStory(o, s); });
+  row.addEventListener('click', (event) => { if (!event.target.closest('a, button')) open(); });
   return row;
 }
+// One that passed and that only the user can merge
+const webOf = (s) => /^https?:/.test(s.pr?.url || '') && s.pr.url;
+const openPull = (s) => (s.pr.number ? 'Open pull request' : 'Open a pull request');
+const readyOf = (s) => `${s.why ? `${sentence(s.why)} ` : ''}${s.pr?.number ? 'It passed, and waits for you to merge it.' : `It passed, and is on the branch ${s.branch}.`}`;
+const mergeActs = (o, s) => h('div', { class: 'acts' }, webOf(s) ? h('a', { class: 'btn', href: webOf(s), target: '_blank', rel: 'noreferrer', 'data-k': `pull-${s.id}` }, openPull(s)) : '',
+  s.pr?.number ? '' : h('button', { class: 'btn', 'data-k': `merged-${s.id}`, onclick: async () => { if (await change(o, 'merged', { id: s.id }, 'Done') && sheet.open) sheet.close(); } }, 'It’s merged'));
 const doneWhen = (s) => s.done_when.split('\n').filter(Boolean);
 // What stands at the foot of a card: its number, its pull request, and who works or worked on it
 function footOf(o, s, agents, ...more) {
@@ -1472,13 +1483,10 @@ function storyCard(o, s, tagged) {
   const card = (...rest) => make(builders(s), '', ...rest);
   if (s.status === 'waiting') {
     const d = heldBy(o, s);
-    return card(h('p', {}, inline(d.title)), h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `answer-${s.id}`, onclick: () => readStory(o, s) }, 'Answer')));
+    const again = failed(o, s);
+    return card(h('p', {}, inline(d.title)), h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `answer-${s.id}`, onclick: () => (again ? reply(o, s.id, '') : readStory(o, s)) }, again ? 'Try again' : 'Answer')));
   }
-  if (s.status === 'ready') {
-    const url = /^https?:/.test(s.pr?.url || '') && s.pr.url;
-    return card(h('p', {}, `${s.why ? `${sentence(s.why)} ` : ''}${s.pr?.number ? 'It passed, and waits for you to merge it.' : `It passed, and is on the branch ${s.branch}.`}`),
-      h('div', { class: 'acts' }, url ? h('a', { class: 'btn', href: url, target: '_blank', rel: 'noreferrer', 'data-k': `pull-${s.id}` }, s.pr.number ? `Open pull request ${s.pr.number}` : 'Open a pull request') : '', s.pr?.number ? '' : h('button', { class: 'btn', 'data-k': `merged-${s.id}`, onclick: () => change(o, 'merged', { id: s.id }, 'Done') }, 'It’s merged')));
-  }
+  if (s.status === 'ready') return card(h('p', {}, readyOf(s)), mergeActs(o, s));
   if (s.with) return card(h('p', {}, `Goes with “${s.with.title}”`));
   if (s.status === 'todo') return card(s.next || s.branch ? h('p', { class: 'flags' }, s.next ? chip('next', 'Next') : '', s.branch ? chip('working', 'Started') : '') : '', s.branch ? h('p', {}, goesOn(s)) : '', s.after.length ? h('p', {}, `After ${listed(s.after.map((title) => `“${title}”`))}`) : '');
   if (s.status === 'done') return make(builders(s), [h('span', { class: 'num' }, `${s.pr?.number ? 'Merged ' : ''}${clock(s.ended)}`), s.pr?.number || !s.sha ? '' : h('code', {}, s.sha.slice(0, 7))]);
@@ -1510,8 +1518,8 @@ function toApprove(o) {
   show();
   return [h('header', {}, h('h2', {}, `${plural(t.proposed.length, 'story', 'stories')} to approve`), h('span', { class: 'soft small' }, t.is_new ? `Proposed by ${nameOf(t.planned_by)}${t.source ? ': the guide has nothing left' : ''}` : `Planned by ${nameOf(t.planned_by)}${t.source ? ` from ${t.source}` : ''}`)),
     epic ? tagOf(o, epic) : '', epic && t.is_new && (epic.goal || epic.about) ? h('div', { class: 'prose' }, epic.goal ? h('p', {}, inline(epic.goal)) : '', prose(epic.about)) : '',
-    h('ol', {}, t.proposed.map((s, i) => opens(o, s, h('li', {}, h('span', { class: 'n' }, String(i + 1)), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', title: 'Change it', 'aria-label': `Change ${s.title}`, 'data-k': `edit-${s.id}`, onclick: () => writeStory(o, s) }, icon('i-edit')), h('button', { class: 'btn', title: 'Remove it', 'aria-label': `Remove ${s.title}`, 'data-k': `remove-${s.id}`, onclick: () => change(o, 'remove', { id: s.id }) }, icon('i-remove'))),
-      doneWhen(s).length > 1 ? h('p', {}, `${plural(doneWhen(s).length, 'thing')} to be true when it is done`) : h('p', {}, `Done when: ${sentence(s.done_when)}`), s.after.length ? h('p', {}, `After ${s.after.length === 1 ? 'story' : 'stories'} ${listed(s.after.map(String))}`) : '', s.asks ? h('p', { class: 'tag' }, icon('i-warn'), ` Needs you: ${s.asks}`) : '')))),
+    h('ol', {}, t.proposed.map((s, i) => opens(h('li', {}, h('span', { class: 'n' }, String(i + 1)), nameOfStory(o, s), h('span', { class: 'end' }, h('button', { class: 'btn', title: 'Change it', 'aria-label': `Change ${s.title}`, 'data-k': `edit-${s.id}`, onclick: () => writeStory(o, s) }, icon('i-edit')), h('button', { class: 'btn', title: 'Remove it', 'aria-label': `Remove ${s.title}`, 'data-k': `remove-${s.id}`, onclick: () => change(o, 'remove', { id: s.id }) }, icon('i-remove'))),
+      doneWhen(s).length > 1 ? h('p', {}, `${plural(doneWhen(s).length, 'thing')} to be true when it is done`) : h('p', {}, `Done when: ${sentence(s.done_when)}`), s.after.length ? h('p', {}, `After ${s.after.length === 1 ? 'story' : 'stories'} ${listed(s.after.map(String))}`) : '', s.asks ? h('p', { class: 'tag' }, icon('i-warn'), ` Needs you: ${s.asks}`) : ''), () => readStory(o, s)))),
     t.changes ? h('p', { class: 'note calm' }, `Your changes go to the planner${o.running ? '' : ' when a run starts'}: ${t.changes}`) : '', h('div', { class: 'say plain' }, text, h('div', { class: 'acts' }, t.changes ? '' : approve, send))];
 }
 // All of a story: what it is about, when it is done, and what came of it
@@ -1533,6 +1541,7 @@ function readStory(o, s) {
   openSheet([h('span', { class: 'soft num' }, `#${s.id} `), inline(s.title)], h('div', { class: 'read' }, known(facts.slice(0, 2)), h('div', { class: 'says' },
     status === 'idea' && s.why ? h('p', {}, sentence(s.why)) : '',
     d ? h('div', { class: 'note asks' }, h('h3', {}, icon('i-hold'), h('span', {}, inline(d.title))), question(o, d, true)) : '',
+    status === 'ready' ? h('div', { class: 'note asks' }, h('p', {}, readyOf(s)), mergeActs(o, s)) : '',
     proposed && s.asks ? h('div', { class: 'note' }, h('p', {}, s.asks), s.options.length ? h('ul', {}, s.options.map((option) => h('li', option.id === s.recommended ? { class: 'best', title: 'Recommended' } : {}, option.text))) : '') : '',
     s.about ? h('div', { class: 'prose' }, prose(s.about)) : h('p', { class: 'soft' }, 'It has no description.'),
     s.tasks?.length ? [h('h3', {}, 'Tasks'), h('ul', { class: 'checks tasks' }, s.tasks.map(task))] : '',
@@ -1574,6 +1583,7 @@ function whoReads(o, s) {
   const agent = listensTo(o, s);
   if (s.status === 'done') return 'It is done, so a comment only stays here. To have something changed, add a story.';
   if (s.status === 'ready') return 'It is ready to merge. An agent goes back to it when you comment.';
+  if (s.status === 'waiting') return failed(o, s) ? 'An agent tries it again when you comment.' : 'It waits for your answer. An agent reads this with it.';
   if (agent) return `${nameOf(agent)} reads it as soon as its command ends.`;
   if (o.running && workOn(o, s).story === s.id) return 'An agent reads it in the next step, before the story is delivered.';
   const at = inCi(o, s);
@@ -1667,6 +1677,8 @@ function withoutSettled(o, asked) {
   }
   return o;
 }
+// Whether it is there only because something went wrong, with nothing to answer
+const failed = (o, s) => s.status === 'waiting' && Boolean(heldBy(o, s).retry) && !/\?$/.test(s.why || '');
 // What a story on hold asks, whatever it comes from: a decision, a question of its plan, or something that did not work
 function heldBy(o, s) {
   const d = askedIn(o, s);
@@ -2310,6 +2322,11 @@ async function showAsset(o, a) {
   if (!a.type.startsWith('image/')) { const url = await picture(o, a); openSheet(a.name, h('div', { class: 'stack' }, facts, h('audio', { controls: true, src: url }))); return; }
   openSheet(a.name, h('div', { class: 'stack' }, facts, h('div', { class: 'compare' }, a.before ? h('figure', {}, h('figcaption', {}, 'Before'), filled(o, a, true)) : '', h('figure', {}, a.before ? h('figcaption', {}, 'After') : '', filled(o, a, false)))));
 }
+// The question after the one that was answered, as they stand in the overview. After the last one, the first of those that were passed over.
+function asksNext(o, after) {
+  const all = needsOf(o).filter((n) => n.verb === 'Answer');
+  return all.find((n) => after.includes(n.key)) || all[0];
+}
 // A decision, or the question of a story, with what it is about in view. `whole` is in a window of its own, with every picture.
 function question(o, d, whole) {
   const key = `ask/${o.id}/${d.id}`;
@@ -2325,15 +2342,19 @@ function question(o, d, whole) {
     const said = [note.value.trim(), pieces.length ? `Chosen: ${pieces.join('; ')}.` : ''].filter(Boolean).join('\n');
     const all = [own, ...picks].filter((button) => button && !button.disabled);
     for (const button of all) button.disabled = true; // one press is one answer
+    const mine = d.story ? `story-${d.story}` : `ask-${d.id}`, before = needsOf(o).map((n) => n.key);
     const saved = await (d.story ? reply(o, d.story, said, option, d) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }).then((r) => settle(o, d, said || option, r)), (r) => r.warning || 'Saved. The next turn will see it.'));
     if (!saved) { for (const button of all) button.disabled = false; return; }
     drafts.delete(key);
     drafts.delete(`${key}/pieces`);
     hush();
-    if (sheet.open) sheet.close();
-    const now = d.more && data.overview;
-    const same = now && now.id === o.id && now.stories.stories.find((s) => s.id === d.story);
-    if (same && same.status === 'waiting') readStory(now, same); // on to its next question
+    const now = data.overview?.id === o.id && data.overview;
+    const next = now && sheet.open && ((d.more && needsOf(now).find((n) => n.key === mine)) || asksNext(now, before.slice(before.indexOf(mine))));
+    if (!next) { sheet.close(); return; }
+    next.press();
+    const body = sheet.lastElementChild;
+    body.inert = true; // a second tap was meant for the question before
+    setTimeout(() => { body.inert = false; }, 700);
   };
   const pictures = h('div', { class: 'media' });
   const picks = d.options.map((option) => h('button', { class: d.recommended === option.id ? 'pick best' : 'pick', title: d.recommended === option.id && 'Recommended', 'data-k': `${key}-${option.id}`, onclick: () => send(option.id) }, !option.text ? h('b', {}, option.id) : /^[\p{L}\d]{1,2}$/u.test(option.id) ? h('b', {}, `${option.id}. `) : '', option.text));

@@ -518,8 +518,13 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
             return well(f"“{story['title']}” goes on{' with your answer' if said else ''}", "" if running else f"{begins} does it")
         if word == "comment":
             story = book.comment(number, said)
-            done = story["status"] == "done"
-            return well(f"Your comment is on “{story['title']}”", f"It is done, so this only stays there. {command} add <story> has something changed" if done else "" if running else f"{begins} has an agent read it")
+            if story["status"] == "done":
+                then = f"It is done, so this only stays there. {command} add <story> has something changed"
+            elif story["status"] == "waiting":
+                then = f"It still waits for your answer: {command} reply {number} <answer>"
+            else:
+                then = "" if running else f"{begins} has an agent read it"
+            return well(f"Your comment is on “{story['title']}”", then)
         title = next((s["title"] for s in book.read()["stories"] if s["id"] == number), "")
         if word == "remove":
             book.remove(number)

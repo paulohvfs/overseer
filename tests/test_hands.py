@@ -7,11 +7,12 @@ import os
 import pathlib
 import sys
 import threading
+import time
 
 from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
-from overseer import hand_loop, hands, history, live, panel
+from overseer import hand_loop, hands, history, live, panel, story_loop
 from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
 from overseer.state import _pid_alive
@@ -388,6 +389,48 @@ class TestHands(HandCase):
         self.all_done(PIER, BELL)
         self.assertEqual({title: len(set(found)) for title, found in places.items()}, {PIER: 1, BELL: 1})  # in the same worktree
         self.assertTrue({f"half-{len(PIER)}.txt", f"half-{len(BELL)}.txt"}.issubset(self.h.origin_files()))
+
+    def test_two_built_ones_do_not_shut_out_the_one_that_has_to_go_first(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        over = self.h.root / "the-checks-are-over"
+        self.checks(f"until [ -e {over} ]; do sleep 0.05; done")
+        first = threading.Thread(target=self.go, kwargs={"always": True}, daemon=True)
+        first.start()
+        self.assertTrue(wait_for(lambda: len(self.h.review_prompts()) == 3 and all(s["built"] for s in self.book.read()["stories"]), 30), self.h.notices())
+        self.h.ov.handle_live_line("/stop")
+        first.join(20)
+        self.assertFalse(first.is_alive())
+        pier, bell, lamp = self.book.read()["stories"]
+        self.assertEqual((bell["upon"]["story"], lamp["upon"], lamp["stage"]), (pier["id"], None, "later"))
+        # So a run leaves them that ends while an agent looks at why the checks of the first did not pass
+        self.book.update(pier["id"], built="", stage="")
+        self.book.update(bell["id"], stage="later")
+        over.touch()
+        switched, git_of = [], self.h.ov._git
+        with mock.patch.object(self.h.ov, "_git", lambda *args, **more: (switched.append(args) if args[0] == "switch" else None, git_of(*args, **more))[1]):
+            self.in_background()
+            self.assertTrue(wait_for(lambda: set(self.status().values()) == {"done"}, 30), f"{len(switched)} times on another branch\n{self.h.notices()}")
+        self.assertLess(len(switched), 30)
+        self.assertEqual(self.built().count(PIER), 2)
+
+    def test_a_round_that_changed_nothing_is_not_made_again_at_once(self) -> None:
+        self.book.add("Ring the bell", "It can ring.")
+        loop = story_loop.StoryLoop(self.h.ov)
+
+        def takes(result: str) -> float:
+            begins = time.monotonic()
+            loop._no_faster_than_news(result)
+            return time.monotonic() - begins
+
+        with mock.patch.object(story_loop, "SAME_AGAIN_SECONDS", 1.0):
+            self.assertLess(takes("later"), 0.5)
+            self.assertGreaterEqual(takes("later"), 1.0)
+            self.book.update(1, status="doing")
+            self.assertLess(takes("later"), 0.5)
+            self.assertLess(takes("merged"), 0.5)
+            self.assertLess(takes("later"), 0.5)
+            threading.Timer(0.2, lambda: self.book.update(1, stage="later")).start()
+            self.assertLess(takes("later"), 0.9)  # news ends the wait
 
     def test_a_pause_lets_each_agent_end_its_turn(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

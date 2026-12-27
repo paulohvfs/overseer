@@ -185,6 +185,11 @@ def _news_of(story: Story) -> str:
     return hashlib.sha256(json.dumps([*(story[name] for name in ("title", "about", "done_when", "said", "tasks", "after")), said]).encode("ascii")).hexdigest()[:16]
 
 
+def asks_something(story: Story) -> bool:
+    """Whether a story that waits has a question, and is not only there because something went wrong."""
+    return bool(story["questions"] or story["decisions"] or story["options"] or not story["began"])
+
+
 def nothing_new(story: Story) -> bool:
     """Whether agents stopped twice for the same, with nothing new in between. One more would find what they did, so only the
     user sends it back, whatever else would."""
@@ -460,7 +465,10 @@ class StoryBook:
             if not title.strip():
                 raise StoryRefused("a story needs a title")
             _join(data, story, epic)
+            before = _news_of(story)
             story.update(title=one_line(title, MAX_TITLE), about=_long(about), done_when=criteria(done_when), **{"with": 0})
+            if story["status"] == "waiting" and not asks_something(story) and _news_of(story) != before:
+                story.update(status="todo", why="", built="")
 
     def move(self, number: int, epic: int) -> Tuple[Story, Optional[Epic]]:
         """Into another epic, or into none with 0."""
@@ -501,8 +509,9 @@ class StoryBook:
         return story
 
     def comment(self, number: int, text: str) -> Story:
-        """What the user says about a story. An agent has to read it, so one that is built already goes back to one. Of a
-        story that is done it is only kept."""
+        """What the user says about a story. An agent has to read it, so one that is built already goes back to one, and so
+        does one that could not be finished. One that asks something waits for the answer. Of a story that is done it is
+        only kept."""
         text = _as_comment(text)
         with self._change() as data:
             story = _find(data, number, TAKES_COMMENTS)
@@ -512,6 +521,8 @@ class StoryBook:
                 story.update(built="", **{"with": 0})
             if story["status"] == "ready":
                 story.update(status="todo", why="", stage="")
+            elif story["status"] == "waiting" and not asks_something(story):
+                story.update(status="todo", why="")
         return story
 
     def change_comment(self, number: int, comment: str, text: str, *, running: bool = True) -> Story:

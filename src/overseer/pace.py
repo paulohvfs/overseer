@@ -49,19 +49,21 @@ def _path(account: str) -> Optional[pathlib.Path]:
     return base / "usage" / f"{hashlib.sha256(account.encode('utf-8', 'surrogateescape')).hexdigest()[:16]}.pace.json" if base else None
 
 
-def _kept(data: Any, name: str, resets_at: float) -> List[Reading]:
-    """The readings of this same window, the oldest first."""
+def _kept(data: Any, name: str, resets_at: Optional[float] = None) -> List[Reading]:
+    """The readings of this same window, or of the last one that is known, the oldest first."""
     window = data.get(name) if isinstance(data, dict) else None
     ends = finite_number(window.get("resets_at")) if isinstance(window, dict) else None
-    if not isinstance(window, dict) or ends is None or abs(ends - resets_at) > SAME_WINDOW_SECONDS or not isinstance(window.get("seen"), list):
+    if not isinstance(window, dict) or ends is None or (resets_at is not None and abs(ends - resets_at) > SAME_WINDOW_SECONDS) or not isinstance(window.get("seen"), list):
         return []
     pairs = [(finite_number(item[0]), finite_number(item[1])) for item in window["seen"] if isinstance(item, list) and len(item) == 2]
     return sorted((at, used) for at, used in pairs if at is not None and used is not None)
 
 
-def note(account: str, windows: Mapping[str, Tuple[float, float]], *, now: Optional[float] = None) -> None:
-    """Keeps a reading of each window, given by name as the percentage used and when the window begins again."""
+def note(account: str, windows: Mapping[str, Tuple[float, float]], *, now: Optional[float] = None, read_at: Optional[float] = None) -> None:
+    """Keeps a reading of each window, given by name as the percentage used and when the window begins again. `read_at`
+    is when the numbers were read, when that is known."""
     path, at = _path(account), time.time() if now is None else now
+    read = at if read_at is None else read_at
     if path is None:
         return
     data = read_json(path)
@@ -71,14 +73,16 @@ def note(account: str, windows: Mapping[str, Tuple[float, float]], *, now: Optio
         used = round(used, 2)
         if resets_at <= at:  # nothing is known of the window that began since
             continue
+        if any(read < t <= at for t, _ in _kept(told, name)):  # more is known since, maybe of a window that began earlier than told
+            continue
         seen = [r for r in _kept(told, name, resets_at) if r[0] <= at]
-        if seen and seen[-1][1] == used and at - seen[-1][0] < STILL_SECONDS:
+        if seen and seen[-1][1] == used and read - seen[-1][0] < STILL_SECONDS:
             continue
         if seen and used < seen[-1][1]:
             if seen[-1][1] - used < GIVEN_BACK_PCT:  # rounded in another way
                 continue
             seen = []  # use only grows in a window, so the provider gave it back
-        told[name] = {"resets_at": resets_at, "seen": [[round(t), u] for t, u in [*seen, (at, used)][-MAX_READINGS:]]}
+        told[name] = {"resets_at": resets_at, "seen": [[round(t), u] for t, u in [*seen, (read, used)][-MAX_READINGS:]]}
         changed = True
     if changed:
         with contextlib.suppress(OSError):  # a forecast is no reason to stop anything
