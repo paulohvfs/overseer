@@ -682,7 +682,7 @@ function underWayRows(o) {
   const pause = pauseOf(o), next = live.always && o.stories.stories.find((s) => s.next && !stories.includes(s));
   const idle = !pause && !turnsOf(o).length;
   const after = idle && (live.phase === 'verify' || live.phase === 'ci') ? (live.place === 'first' ? 'The agents go on once these checks pass. It is their first time in a copy.' : inCopy(o) || live.phase === 'ci' ? 'No other story can be built until then.' : 'The agents go on once the checks have passed.') : next ? ['Next: ', inline(next.title)] : idle && !rows.length ? 'Choosing who goes next.' : '';
-  return [h('h2', {}, 'Under way'), rows.length ? h('ul', {}, rows) : '', pause ? h('div', { class: 'pause' }, inShort(pause[0], pause[1])) : '', after ? h('p', { class: `soft small${rows.length ? ' next' : ''}` }, after) : ''];
+  return [h('h2', {}, 'Under way'), rows.length ? h('ul', {}, rows) : '', pause ? h('div', { class: 'pause' }, inShort(pause[0], pause[1])) : '', after ? h('p', { class: `soft small${rows.length ? ' follows' : ''}` }, after) : ''];
 }
 const isToday = (at) => new Date(at * 1000).toDateString() === new Date().toDateString();
 // What came of it, the last things only. All of it is on a page of its own

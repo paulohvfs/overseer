@@ -147,6 +147,11 @@ class RoomTests(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(re.findall(sign, where), [])
 
+    def test_a_mark_of_the_small_bar_has_the_size_of_the_others(self) -> None:
+        # A rule for any element with the name of a mark would change the mark too
+        self.assertIn("? 'next' : 'at'", self.script)
+        self.assertEqual([(selector, key) for selector, key, _ in rules("panel.css") for one in selector.split(",") if one.strip() in (".past", ".at", ".bad", ".next") and key != "color"], [])
+
     def test_what_went_out_went_out_whole(self) -> None:
         named = re.findall(r"^(?:async )?function (\w+)|^(?:const|let) (\w+) =", self.script, re.M)
         self.assertEqual([name for pair in named for name in pair if name and len(re.findall(rf"(?<![\w.$]){name}\b", self.script)) < 2], [])
