@@ -83,7 +83,7 @@ def _tail(q: ProviderQuota, name: str, window: WindowQuota, length: float, limit
         return style(f"renewed {clock(window.resets_at, now)}", FG_GRAY, enabled=color)
     if window.used_pct >= limit:
         return style(f"back {when(window.resets_at, now, brief=True)}", FG_YELLOW, enabled=color)
-    found = pace(q.account, name, window.used_pct, window.resets_at, length, limit, now=now)
+    found = pace(q.measured_as, name, window.used_pct, window.resets_at, length, limit, now=now)
     if found and found.limit_at:
         return style(f"{limit:.0f}% {when(round(found.limit_at / 300) * 300, now, brief=True, about=True)}", FG_YELLOW, enabled=color)
     return style(f"resets {clock(window.resets_at, now, brief=True)}", FG_GRAY, enabled=color)

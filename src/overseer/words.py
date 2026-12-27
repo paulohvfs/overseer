@@ -16,6 +16,7 @@ _WHY: Tuple[Tuple[str, str], ...] = (
     (r"vision-capable", "it can look at pictures"),
     (r"5h\+weekly balanced.*build=", "it has quota left for the most builds"),
     (r"5h\+weekly balanced", "it has the most quota left"),
+    (r"5h\+weekly shared", "each gets a part of the work, and it is its turn"),
     (r"no quota telemetry", "it is free, though its quota is not known"),
 )
 

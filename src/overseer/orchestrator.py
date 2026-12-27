@@ -1788,13 +1788,14 @@ class Overseer:
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
         for name, quota in quotas.items():
             windows = quota.windows()
-            account = quota.account = account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir)
+            quota.account = account_of(name, self.config, report.provider_env.get(name, {}), self.home_dir)
+            account = quota.measured_as
             if windows and not quota.stale:
                 pace.note(account, windows, now=now)
             turn = self._unmeasured.get(name)
             if turn and quota.read_at is not None and quota.read_at >= turn.ended - costs.JUST_BEFORE_SECONDS and self._unmeasured.pop(name, None):
                 costs.learn(account, turn, windows)
-            quota.costs = costs.usual(account)
+            quota.costs, quota.lately = costs.usual(account), costs.lately(account)
         return quotas
 
     def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
@@ -2797,9 +2798,13 @@ class Overseer:
                 if made:
                     self._emit(format_notice(f"The turn left a Git repository of its own inside this one: {_name_paths(made)}", kind="warn", more="It stays out of the commits, and nobody reviews it", color=color))
                 set_terminal_title(f"Overseer · {name_of(prov)}", self.out)
-                if before and (profile.write_access or profile.requires_cross_review) and result.status not in UNMEASURED_ENDS:
-                    self._unmeasured[prov] = costs.Turn(job_of(profile.role), before, began, self._now())
-                    self.quotas(pf)
+                if (profile.write_access or profile.requires_cross_review) and result.status not in UNMEASURED_ENDS:
+                    ended = self._now()
+                    if prov in told and told[prov].account:
+                        costs.ended(told[prov].measured_as, job_of(profile.role), ended)
+                    if before:
+                        self._unmeasured[prov] = costs.Turn(job_of(profile.role), before, began, ended)
+                        self.quotas(pf)
 
                 heard, self._talk.added = self._talk.added, []
                 applied_steers += [f"- {one}" for one in heard]
@@ -3574,7 +3579,7 @@ class Overseer:
                                 reviewed_plan = ""
                             rounds = max(1, self.config.max_consecutive_failures)
                             rejections = 0  # the other rounds ended in a failed verify
-                            findings = ""  # of the last rejection
+                            findings = sent_back_by = ""  # of the last rejection
                             said_meanwhile = list(outcome.steers)
                             for review_round in range(1, rounds + 1):
                                 judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
@@ -3612,7 +3617,10 @@ class Overseer:
                                 authors = self._unapproved_authors() or [impl_provider]
                                 authors = sorted(authors, key=lambda name: name == impl_provider)  # who wrote last goes last
                                 quotas = load_team(self.repo_root).quotas_for(rev_role, self.quotas())
-                                rev_dec = select_provider(rev_role, quotas, exclude=authors, now=self._now())
+                                same = {name: quota for name, quota in quotas.items() if name == sent_back_by}  # it knows what it asked for
+                                rev_dec = select_provider(rev_role, same, exclude=authors, now=self._now())
+                                if not rev_dec.provider:
+                                    rev_dec = select_provider(rev_role, quotas, exclude=authors, now=self._now())
                                 if not rev_dec.provider:
                                     rev_dec = self._pick_author(rev_role, quotas, authors, now=self._now())
                                 if not rev_dec.provider:
@@ -3661,7 +3669,7 @@ class Overseer:
                                     break
                                 rejections += 1
                                 # Without its verdict line: a reviewer that repeats it would reject by quoting.
-                                findings = REJECTED_RE.sub("", rev_out.response_text)
+                                findings, sent_back_by = REJECTED_RE.sub("", rev_out.response_text), rev_out.provider
                                 if review_round >= rounds:
                                     self._emit(format_notice(f"Sent back {f'{rejections} times, the last time ' if rejections > 1 else ''}by {name_of(rev_out.provider)}, so the run stops here", kind="warn", about="back", color=color))
                                     break

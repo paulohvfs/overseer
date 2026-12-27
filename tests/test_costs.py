@@ -9,7 +9,7 @@ import pathlib
 import tempfile
 import time
 import unittest
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from unittest import mock
 
 from overseer import costs, pace, quotas
@@ -17,6 +17,7 @@ from overseer.costs import Cost, Turn
 from overseer.providers import ProviderResult
 from overseer.quotas import ProviderQuota, WindowQuota
 from overseer.router import select_provider
+from overseer.words import why
 
 from .helpers import NOW, Harness, implement_then_approve, write_claude_quota, write_codex_quota
 from .test_panel import PanelCase
@@ -114,6 +115,55 @@ class TestWhoGetsTheWork(unittest.TestCase):
         self.assertEqual(select_provider("review", quotas, implementer_provider="antigravity", now=NOW).provider, "claude")
 
 
+class TestEachGetsAPart(CostsCase):
+    def turns(self, job: str, *quotas: ProviderQuota, count: int = 40) -> List[str]:
+        """Who gets the next turns of this job, one after the other."""
+        got: List[str] = []
+        for at in range(count):
+            name = select_provider("implement" if job == "build" else "review", {q.provider: q for q in quotas}, now=NOW).provider or ""
+            next(q for q in quotas if q.provider == name).lately.setdefault(job, []).append(NOW + at)
+            got.append(name)
+        return got
+
+    def test_as_large_as_the_turns_that_it_has_room_for(self) -> None:
+        for job in ("build", "review"):
+            got = self.turns(job, quota("codex", 0, 25), quota("opencode", 0, 75))
+            self.assertEqual(got[0], "codex")
+            self.assertIn(got[20:].count("opencode"), (4, 5), got)  # one in four
+
+    def test_what_a_turn_takes_counts(self) -> None:
+        self.assertEqual(self.turns("build", quota("claude", 0, 50, 3, 0.1), quota("codex", 0, 50, 9, 0.4))[20:].count("codex"), 4)
+
+    def test_one_that_never_worked_gets_a_turn_soon(self) -> None:
+        busy, new = quota("codex", 0, 25), quota("opencode", 0, 75)
+        busy.lately = {"review": [NOW - 60 * n for n in range(20)], "build": [NOW]}
+        self.assertEqual(self.turns("review", busy, new, count=1), ["opencode"])
+
+    def test_one_whose_builds_take_nearly_all_that_it_has_gets_none(self) -> None:
+        self.assertNotIn("antigravity", self.turns("build", quota("claude", 0, 50, 3, 0.2), quota("antigravity", 0, 10, 75, 19)))
+
+    def test_one_whose_quota_is_not_known_comes_after_all_others(self) -> None:
+        self.assertEqual(set(self.turns("build", quota("claude", 0, 10), ProviderQuota("zeta", "no_data"))), {"claude"})
+
+    def test_the_reason_says_that_it_is_its_turn(self) -> None:
+        busy, new = quota("codex", 0, 25), quota("opencode", 0, 75)
+        self.assertRegex(select_provider("implement", {"codex": busy, "opencode": new}, now=NOW).reason, r"^5h\+weekly balanced")
+        busy.lately = {"build": [NOW - 60 * n for n in range(9)]}
+        told = select_provider("implement", {"codex": busy, "opencode": new}, now=NOW).reason
+        self.assertRegex(told, r"^5h\+weekly shared \(.*wk=75%")
+        self.assertEqual(why(told), "each gets a part of the work, and it is its turn")
+
+    def test_the_last_turns_are_kept_also_when_nobody_tells_what_they_took(self) -> None:
+        for at in range(costs.KEPT_TURNS + 5):
+            costs.ended("me", "review", NOW + at)
+        costs.ended("me", "build", NOW)
+        costs.learn("me", Turn("build", {"five_hour": (10.0, NOW + HOUR)}, NOW - 60, NOW), {"five_hour": (12.0, NOW + HOUR)})  # the same one
+        found = costs.lately("me")
+        self.assertEqual((found["build"], len(found["review"]), found["review"][-1]), ([NOW], costs.KEPT_TURNS, NOW + costs.KEPT_TURNS + 4))
+        self.assertEqual(costs.usual("me")["build"].five_hour, 2.0)
+        self.assertEqual(costs.lately("somebody else"), {})
+
+
 class TestRoomForReviewsOnly(unittest.TestCase):
     def test_from_where_a_build_would_go_past_a_limit(self) -> None:
         for used, week, until in ((73, 20, None), (75, 20, NOW + 2 * HOUR), (30, 89.5, NOW + 3 * DAY), (75, 89.5, NOW + 3 * DAY)):
@@ -159,6 +209,8 @@ class TestInARun(CostsCase):
         self.assertNotIn("review", found["codex"])
         self.assertEqual(found["antigravity"]["review"].five_hour, 4.0)
         self.assertEqual(found["claude"], {})
+        did = {name: {job: len(times) for job, times in q.lately.items()} for name, q in h.ov.quotas(wait=True).items()}
+        self.assertEqual((did["codex"]["build"], did["antigravity"]["review"], did["claude"]), (1, 1, {}))
 
 
 class TestInThePanel(PanelCase):

@@ -14,6 +14,7 @@ from unittest import mock
 
 from overseer import connections, opencode
 from overseer.about import instructions_of, models_of, skills_of
+from overseer.accounts import measured_as
 from overseer.activity import TurnLog
 from overseer.config import OverseerConfig, ProviderSettings
 from overseer.connections import Wanted, connect, disconnect, services
@@ -198,6 +199,12 @@ class TestItsQuota(Here):
         for _ in range(2):
             self.quota(cache_dir=self.repo / ".overseer")
         self.assertEqual(len(self.calls()), 1)
+
+    def test_what_its_turns_take_is_kept_apart_from_antigravity_in_the_same_home(self) -> None:
+        self.assertEqual(measured_as("antigravity", "/home/ana"), "/home/ana")
+        self.assertEqual(len({measured_as(name, "/home/ana") for name in ("antigravity", "opencode", "zeta")}), 3)
+        self.assertEqual(measured_as("opencode", ""), "")
+        self.assertEqual(ProviderQuota("opencode", "available", account="/home/ana").measured_as, measured_as("opencode", "/home/ana"))
 
     def test_the_month_sets_the_pace_when_it_has_less_left(self) -> None:
         week = WindowQuota(20, NOW + 100 * 3600)

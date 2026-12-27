@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 
 from . import __version__, connections, resets, tell
 from .about import Models, Text, instructions_of, models_of, read_text, skills_of
-from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
+from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, measured_as, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
@@ -610,7 +610,7 @@ class Project:
             account = account_of(name, config, usage["env"].get(name, {}))
             last = next((t for t in turns if t["provider"] == name), None)
             state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "away" if name in lost else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
-            agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, account), "last": last,
+            agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, measured_as(name, account)), "last": last,
                            "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account), "email": "" if quota.status == "unavailable" else emails.get(name, ""),
                            "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None,
                            "no_builds_until": held.get(name),

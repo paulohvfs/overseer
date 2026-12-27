@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from .accounts import keep_told, keep_usage, told_usage
+from .accounts import keep_told, keep_usage, measured_as, told_usage
 from .config import OverseerConfig
 from .costs import Cost
 from .live import user_state_dir
@@ -67,7 +67,12 @@ class ProviderQuota:
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT
     read_at: Optional[float] = None  # when the CLI told these numbers
     costs: Dict[str, Cost] = dataclasses.field(default_factory=dict)  # by job, once some turns were measured
+    lately: Dict[str, List[float]] = dataclasses.field(default_factory=dict)  # by job, when its last turns ended
     account: str = ""  # where its CLI keeps the login
+
+    @property
+    def measured_as(self) -> str:
+        return measured_as(self.provider, self.account)
 
     def windows(self) -> Dict[str, Tuple[float, float]]:
         """By name, those that are known: the percentage used, and when it begins again."""

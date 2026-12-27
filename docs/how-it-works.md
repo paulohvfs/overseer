@@ -2,7 +2,9 @@
 
 ## Which agent gets the turn
 
-Overseer reads live usage from Claude Code, Codex, Antigravity and OpenCode, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and picks the provider with room for the most turns of the kind that comes next.
+Overseer reads live usage from Claude Code, Codex, Antigravity and OpenCode, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and works out for how many turns of the kind that comes next each provider has room.
+
+Each one gets a part of the work as large as that: with room for three reviews in one and for one in another, the second does one of four. The last 20 turns of each kind count, in every repository that uses the account. One that never worked gets a turn soon, and its cost is known from then on. A second review of the same work stays with the agent that sent it back, and a fix with the one that wrote it.
 
 For that it measures what each turn takes: the usage after it, less the usage before. A build may take 3% of the 5 hours of one subscription and more than half of those of another, and a review usually takes less, so the two are measured apart. The average of the last 20 of each counts, for the account, in every repository. Until an agent has done one, it counts as the average of the others. Work that you do with the same account at the same time is counted too.
 

@@ -22,6 +22,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- Each agent gets a part of the builds and of the reviews, as large as the room that it has for them. Until now all of them went to the one with the most room, so another one with nearly all of its quota left could go without work for days. [Which agent gets the turn](docs/how-it-works.md#which-agent-gets-the-turn)
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
 - A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have up to four stories at the same time, and the next one is built meanwhile, also while one that is built waits for room there. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
 - The overview has a row for each story under way, with its own steps from writing to merging, instead of one row of steps for all of them. The one that is merged next is at the top. Two steps can be at work at the same time, a step that waits has a clock, and one that failed is red.

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import time
-from typing import Dict, Iterable, Optional, Set
+from typing import Dict, Iterable, Optional, Set, Tuple
 
+from .costs import KEPT_TURNS
 from .quotas import ProviderQuota
 from .specialists import get_specialist
 from .words import name_of
@@ -27,21 +29,24 @@ def _earliest_reset(quotas: Dict[str, ProviderQuota], now: float) -> Optional[fl
     return min(resets) if resets else None
 
 
-def _pick_best(candidates: Dict[str, ProviderQuota], job: str, now: float) -> tuple[str, ProviderQuota]:
-    """The one with room for the most turns of this job. One whose turns were not measured yet counts as the average of the
-    others: it is no reason to prefer it, nor to leave it out."""
+def _pick_best(candidates: Dict[str, ProviderQuota], job: str, now: float) -> Tuple[str, ProviderQuota, bool]:
+    """Each one gets a part of the last turns of this job, as large as the number of them that it has room for. Were it always
+    the one with the most room, what the others have left would go unused. The last of the three says whether it is this one's
+    turn although another has more room.
+
+    One whose turns were not measured yet counts as the average of the others: it is no reason to prefer it, nor to leave it out."""
     known = {name: cost.weekly for name, q in candidates.items() if (cost := q.costs.get(job)) and cost.weekly}
     average = sum(known.values()) / len(known) if known else 1.0
-    return max(
-        candidates.items(),
+    room = {name: q.balance_score(now) / known.get(name, average) for name, q in candidates.items()}
+    did = collections.Counter(name for _, name in sorted((at, name) for name, q in candidates.items() for at in q.lately.get(job, ()))[-KEPT_TURNS:])
+
+    def rank(name: str) -> Tuple[bool, float, float, str]:
         # A provider without telemetry comes after every provider known to have quota left.
-        key=lambda item: (
-            item[1].status != "no_data",
-            item[1].balance_score(now) / known.get(item[0], average),
-            item[1].headroom_per_hour(now),
-            item[0],
-        ),
-    )
+        part = room[name] / (1 + did[name]) if room[name] > 0 else room[name]
+        return candidates[name].status != "no_data", part, candidates[name].headroom_per_hour(now), name
+
+    best = max(candidates, key=rank)
+    return best, candidates[best], room[best] < max(room.values())
 
 
 def _solvable(quotas: Dict[str, ProviderQuota]) -> str:
@@ -82,7 +87,7 @@ def select_provider(
     is_visual: bool = False,
     now: Optional[float] = None,
 ) -> RouteDecision:
-    """Selects the best eligible provider by 5h + weekly quota balance, counted in turns of what it has to do.
+    """Selects an eligible provider by 5h + weekly quota balance, counted in turns of what it has to do: each one gets its part.
 
     A provider without quota telemetry is the last choice, not a refusal.
 
@@ -106,7 +111,7 @@ def select_provider(
                 requires_user_pause=True,
                 earliest_reset=_earliest_reset(quotas, ts),
             )
-        best_name, best_q = _pick_best(_with_room(vision_eligible, job), job, ts)
+        best_name, best_q, _ = _pick_best(_with_room(vision_eligible, job), job, ts)
         return RouteDecision(
             provider=best_name,
             reason=f"vision-capable balanced ({_quota_brief(best_q, job, ts)})",
@@ -135,7 +140,7 @@ def select_provider(
                 requires_user_pause=True,
                 earliest_reset=_earliest_reset(quotas, ts),
             )
-        best_name, best_q = _pick_best(cross_candidates, job, ts)
+        best_name, best_q, _ = _pick_best(cross_candidates, job, ts)
         return RouteDecision(
             provider=best_name,
             reason=(
@@ -145,9 +150,9 @@ def select_provider(
             cross_review=bool(implementer_provider and best_name != implementer_provider),
         )
 
-    best_name, best_q = _pick_best(_with_room(eligible, job), job, ts)
+    best_name, best_q, in_turn = _pick_best(_with_room(eligible, job), job, ts)
     brief = _quota_brief(best_q, job, ts)
     return RouteDecision(
         provider=best_name,
-        reason=brief if best_q.status == "no_data" else f"5h+weekly balanced ({brief})",
+        reason=brief if best_q.status == "no_data" else f"5h+weekly {'shared' if in_turn else 'balanced'} ({brief})",
     )

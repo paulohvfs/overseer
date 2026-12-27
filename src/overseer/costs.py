@@ -1,4 +1,4 @@
-"""What a turn of an agent takes from its quota, learnt from the turns that it did.
+"""What a turn of an agent takes from its quota, learnt from the turns that it did, and when it did the last ones.
 
 A build may take 3% of the 5 hours of one subscription and nearly all of them of another, so what two agents have left says
 who has room for more work only when it is counted in turns. Building and reviewing are measured apart. The CLIs round
@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import pathlib
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from .accounts import kept_usage_path
 from .live import keep_json, read_json
@@ -62,20 +62,46 @@ def _path(account: str) -> Optional[pathlib.Path]:
     return kept_usage_path(account, ".costs.json")
 
 
-def _turns(account: str) -> List[Dict[str, Any]]:
+def _kept(account: str, what: str) -> List[Dict[str, Any]]:
     data = read_json(_path(account))
-    kept = data.get("turns") if isinstance(data, dict) else None
+    kept = data.get(what) if isinstance(data, dict) else None
     return [t for t in kept if isinstance(t, dict)] if isinstance(kept, list) else []
 
 
-def learn(account: str, turn: Turn, after: Windows) -> None:
-    path, taken = _path(account), _taken(turn, after)
-    if path is None or not taken:
+def _turns(account: str) -> List[Dict[str, Any]]:
+    return _kept(account, "turns")
+
+
+def _keep(account: str, what: str, turn: Dict[str, Any]) -> None:
+    """Adds this turn to the last ones of its job."""
+    path = _path(account)
+    if path is None:
         return
-    turns = [*_turns(account), {"job": turn.job, "at": round(turn.ended), **taken}]
-    same = [t for t in turns if t.get("job") == turn.job][-KEPT_TURNS:]
+    turns = [*_kept(account, what), turn]
+    same = [t for t in turns if t.get("job") == turn["job"]][-KEPT_TURNS:]
+    others = {name: _kept(account, name) for name in ("turns", "ended") if name != what}
     with contextlib.suppress(OSError):  # no reason to stop the agent
-        keep_json(path, {"turns": [t for t in turns if t.get("job") != turn.job or t in same]})
+        keep_json(path, {**others, what: [t for t in turns if t.get("job") != turn["job"] or t in same]})
+
+
+def learn(account: str, turn: Turn, after: Windows) -> None:
+    taken = _taken(turn, after)
+    if taken:
+        _keep(account, "turns", {"job": turn.job, "at": round(turn.ended), **taken})
+
+
+def ended(account: str, job: str, at: float) -> None:
+    """One more turn is done, whether or not its agent tells what it took."""
+    _keep(account, "ended", {"job": job, "at": round(at)})
+
+
+def lately(account: str) -> Dict[str, List[float]]:
+    """When the last turns of each job ended."""
+    found: Dict[str, Set[float]] = {}
+    for turn in (*_turns(account), *_kept(account, "ended")):
+        if (at := finite_number(turn.get("at"))) is not None:
+            found.setdefault(str(turn.get("job")), set()).add(at)
+    return {job: sorted(times)[-KEPT_TURNS:] for job, times in found.items()}
 
 
 def usual(account: str) -> Dict[str, Cost]:

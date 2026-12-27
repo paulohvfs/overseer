@@ -3,13 +3,15 @@ the turns of the gate are told: a blind review request, and a fix turn that is n
 
 from __future__ import annotations
 
+import os
 import pathlib
 import tempfile
 from typing import Callable, List, Optional
+from unittest import mock
 
 from overseer.providers import ProviderResult
 
-from tests.helpers import Harness, LoopCase, REVIEW_ROLES, git, reply, reply_approved, reply_rejected, result, write_codex_quota
+from tests.helpers import Harness, LoopCase, REVIEW_ROLES, git, reply, reply_approved, reply_rejected, result, write_claude_quota, write_codex_quota
 
 DONE = "Suggested commit: feat: x\nOVERSEER_NEXT: DONE\n"
 CONTINUE = "Suggested commit: feat: x\nOVERSEER_NEXT: CONTINUE\n"
@@ -77,6 +79,17 @@ class TestWhoReviews(GateCase):
             [("codex", "implement"), ("antigravity", "review"), ("codex", "implement"), ("antigravity", "re_review")],
         )
         self.assertEqual(h.origin_ref(), h.head())
+
+    def test_reviews_are_shared_and_a_second_one_stays_with_the_agent_that_sent_it_back(self) -> None:
+        self.verdicts = [True, False, True]
+        h = self.loop(_new_file, claude_5h=10.0, agy=(10.0, 40.0))
+        write_claude_quota(h.home, 10.0, 45.0)
+        write_codex_quota(h.home, 10.0, 20.0)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(h.root / "state")}):
+            for _ in range(2):
+                h.ov.session.set_pinned_provider("codex")
+                h.run()
+        self.assertEqual([call for call in h.calls if call[0] != "codex"], [("claude", "review"), ("antigravity", "review"), ("antigravity", "re_review")])
 
     def _codex_runs_out_after_writing(self, h: Harness, provider: str, n: int) -> None:
         _new_file(h, provider, n)

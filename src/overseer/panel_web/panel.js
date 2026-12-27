@@ -565,7 +565,7 @@ function welcomeBack(o, was) {
 const WHY = [
   [/^pinned by user/, () => 'you pinned it'], [/^the prompt is for/, () => 'your message was for it'], [/^author of the work/, () => 'it wrote this, so it finishes it'],
   [/^cross-review/, () => 'it didn’t write this, so it reads it with fresh eyes'], [/^no other provider is left/, () => 'no one else can review right now'],
-  [/^vision-capable/, () => 'it can look at pictures, and has the most quota left for it'], [/^5h\+weekly balanced.*build=/, () => 'it has quota left for the most builds'], [/^5h\+weekly balanced/, () => 'it has the most quota left'], [/^no quota telemetry/, () => 'it is the one that is free, though its quota is not known'],
+  [/^vision-capable/, () => 'it can look at pictures, and has the most quota left for it'], [/^5h\+weekly balanced.*build=/, () => 'it has quota left for the most builds'], [/^5h\+weekly balanced/, () => 'it has the most quota left'], [/^5h\+weekly shared/, () => 'each gets a part of the work, and it is its turn'], [/^no quota telemetry/, () => 'it is the one that is free, though its quota is not known'],
 ];
 function whyOf(o, agent, reason, job) {
   const able = o.agents.filter((a) => a.state !== 'gone' && o.team.jobs[a.name]?.[job]);

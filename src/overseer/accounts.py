@@ -59,6 +59,12 @@ def account_of(provider: str, config: OverseerConfig, env: Mapping[str, str], ho
     return os.path.realpath(env.get("HOME") or str(home_dir or pathlib.Path.home()))
 
 
+def measured_as(provider: str, account: str) -> str:
+    """Under what name the numbers of this plan are kept. Claude Code and Codex have a folder of their own, and all others
+    share the home of the user: Antigravity, which was the first of them there, goes by it alone."""
+    return account if not account or provider in ("claude", "codex", "antigravity") else f"{provider} in {account}"
+
+
 def _load() -> List[EndedPlan]:
     base = user_state_dir()
     data = read_json(base / ACCOUNTS_NAME if base else None)
