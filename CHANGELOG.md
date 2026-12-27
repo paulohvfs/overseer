@@ -15,6 +15,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer, comment or change the story.
 - A story that waited for the choice in another one asks you itself when that choice was not enough. It could begin again and stop for the same until the other one was merged.
 - The overview does not warn that the list of decisions is not valid while an agent is at work in it, such as when it resolves a conflict there.
+- When only stories that wait for you are left, the run says so once. It said it twice.
 - Turns that only say that they wait for you do not count in what a build of an agent usually takes. They made a build look cheaper than it is.
 - When every agent is at its limit, the run goes on seconds after the first limit starts again. It could take up to 10 minutes to see it.
 - With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.

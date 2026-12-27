@@ -627,7 +627,8 @@ class StoryLoop:
             if planned == "none here":  # so the epic after it has its turn
                 continue
             if planned == "nothing" and waiting and o._goes_on():
-                if not self._rest(self._what_waits([], waiting), "stories"):
+                # The planner wrote in the list, and so may the user have meanwhile: that is looked at first.
+                if self.book.stamp() == self._seen[0] and not self._rest(self._what_waits([], waiting), "stories"):
                     break
                 continue
             if planned == "nothing" or not o._goes_on():
