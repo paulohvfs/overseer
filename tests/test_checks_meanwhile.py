@@ -140,6 +140,39 @@ class TestChecksMeanwhile(StoryCase):
         self.book.choose(checks="copy")
         self.assertIsNone(self.book.read()["copy"])
 
+    def test_they_say_why_they_run_in_the_project(self) -> None:
+        self.plans = [a_plan(PIER)]
+        self.book.tried_in_copy(self.h.ov.config.verify_command, False)
+        self.go(always=True)
+        self.all_done(PIER)
+        self.assertIn("The checks run here and not in a copy, because they failed in a copy before, and passed here", self.h.notices())
+        self.assertEqual((self.looked(), self.live("place"), self.live("copies")), (["light-the-pier.txt"], "here", None))
+
+    def test_whether_there_is_ci_is_known_from_what_is_merged(self) -> None:
+        repo = self.h.repo
+        workflow = repo / ".github" / "workflows" / "ci.yml"
+        loop = story_loop.StoryLoop(self.h.ov)
+        loop._base, loop._remote = "main", "origin"
+
+        def on(branch: str, triggers: str) -> None:
+            git(repo, "checkout", "-q", branch)
+            workflow.parent.mkdir(parents=True, exist_ok=True)
+            workflow.write_text(f"on: {triggers}\n", encoding="utf-8")
+            git(repo, "add", ".github")
+            git(repo, "commit", "-qm", triggers)
+            git(repo, "push", "-q", "origin", branch)
+
+        self.assertFalse(loop._has_ci())
+        git(repo, "branch", "-q", "before")
+        on("main", "pull_request")
+        self.assertTrue(loop._has_ci("before"))  # the base got one after the story began
+        git(repo, "branch", "-q", "story", "main")
+        on("main", "workflow_dispatch")
+        self.assertFalse(loop._has_ci("story"))  # and lost it, although the branch still has it
+        git(repo, "branch", "-q", "other", "main")
+        on("other", "[pull_request, push]")
+        self.assertTrue(loop._has_ci("other"))  # the story brings it
+
     def test_what_a_run_did_not_wait_for_is_checked_by_the_next(self) -> None:
         self.plans = [a_plan(PIER)]
         self.checks(self.held())
