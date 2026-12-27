@@ -204,6 +204,12 @@ def unsettled(book: Mapping[str, Any], opened: List[Dict[str, Any]]) -> List[Dic
     return [item for item in opened if str(item.get("id")) in waited or not any(asked_before(s, item) for s in goes_on)]
 
 
+def left_on_branches(book: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """What the stories that are built leave for the user to decide, until the project has it too. The checkout goes from one branch
+    to another meanwhile, and a question must not come and go with that."""
+    return [item for s in book["stories"] if s["status"] in ("doing", "ready", "done") for item in s["leaves"]]
+
+
 def _said(line_re: "re.Pattern[str]", text: str) -> List[str]:
     return [m["said"] for m in line_re.finditer(text) if not m["said"].startswith("<")]  # as in what it was asked
 
@@ -295,6 +301,7 @@ def _story(raw: Any) -> Optional[Story]:
     for name in ("built_by", "reviewed_by", "decisions", "meets"):  # meets: what of the epic is true once it is done
         story[name] = [str(n) for n in raw[name] if isinstance(n, str)] if isinstance(raw.get(name), list) else []
     story["questions"] = [item for item in raw["questions"] if isinstance(item, dict)] if isinstance(raw.get("questions"), list) else []
+    story["leaves"] = [item for item in raw["leaves"] if isinstance(item, dict)] if isinstance(raw.get("leaves"), list) else []  # see `left_on_branches`
     story["options"] = _options(raw.get("options"))
     story["recommended"] = _place(raw.get("recommended"), story["options"])
     story["tasks"] = _tasks(raw.get("tasks"))
@@ -740,6 +747,15 @@ class StoryBook:
         if questions:
             with self._change() as data:
                 data["asks"].update({question: number for question in questions})
+
+    def all_is_here(self) -> None:
+        """The checkout has all that was merged, so what those stories left for the user is among its decisions."""
+        if any(s["status"] == "done" and s["leaves"] for s in self.read()["stories"]):
+            with self._change() as data:
+                for story in data["stories"]:
+                    if story["status"] == "done" and story["leaves"]:
+                        story["leaves"] = []
+                        self._forget(story["id"])
 
     def decided(self, answers: Iterable[Mapping[str, Any]]) -> List[Story]:
         """An answer that no story waits for becomes a story, so that nobody does it in the middle of another one."""

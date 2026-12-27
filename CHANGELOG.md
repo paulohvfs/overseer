@@ -18,6 +18,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- A decision that a finished story leaves for you stays in the panel, with its pictures, and takes your answer whatever branch the checkout is on. It could vanish while you looked at it, with "that decision is gone".
 - Stories that turn out to need no change are done at once. Two of them could keep every agent idle until the checks of another story were over.
 - An epic is written out while the checks run. The run waited for them first, and no story began meanwhile.
 - An agent that fixes what a review found gets the whole story, with your answer and when it is done. A long story was cut before that.

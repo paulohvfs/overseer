@@ -280,6 +280,36 @@ class TestHands(HandCase):
         self.assertIn(f"“{BELL}” needed no change", self.h.notices())
         self.assertEqual(len(self.github.pulls), 2)
 
+    def test_what_a_built_story_leaves_to_decide_does_not_go_with_its_branch(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        go_on = self.h.root / "go-on"
+        self.settings = {"decisions_dir": "decisions"}
+        self.checks(f"until [ -e {go_on} ]; do sleep 0.05; done")  # so that nothing is merged before
+        project, seen = panel.Project(self.h.repo), []
+
+        def asks(h: Harness, _prompt: str) -> None:
+            for name, content in (("decisions/decisions.json", json.dumps([{**BEAM, "media": "art/beam.png"}]).encode("utf-8")), ("art/beam.png", b"PNG beam")):
+                (h.repo / name).parent.mkdir(exist_ok=True)
+                (h.repo / name).write_bytes(content)
+
+        def answered(_h: Harness, _prompt: str) -> None:
+            told = lambda: project._decisions(project._asks(), project.live())  # noqa: E731
+            self.assertTrue(wait_for(lambda: bool(told()) and not (self.h.repo / "art").exists(), 30))
+            [asked] = told()
+            [shown] = project.media("beam")["groups"][0]["pieces"][0]["versions"]
+            seen.extend([asked["title"], project.file(shown["image"], before=False)[0]])
+            project.answer("beam", "white", "", asked["question"])
+            seen.append([d["answer"] for d in told()])
+            go_on.touch()
+
+        self.when = {PIER: asks, BELL: answered}
+        with mock.patch.object(panel.Project, "config", lambda _self: self.h.ov.config):
+            self.go(always=True)
+        said = self.h.notices() + "".join(f"\n--- hand\n{one.h.notices()}" for one in self.programs)
+        self.assertEqual(seen, ["Which beam?", b"PNG beam", ["white"]], said)
+        self.assertEqual(self.status(), dict.fromkeys((PIER, BELL, "Which beam? White"), "done"), said)
+        self.assertEqual([s["leaves"] for s in self.book.read()["stories"]], [[]] * 3)
+
     def test_a_conflict_with_what_is_merged_goes_to_an_agent(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         again: List[str] = []

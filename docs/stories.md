@@ -215,6 +215,8 @@ A story that waited gets what was merged meanwhile before an agent goes on with 
 
 When an agent leaves a decision for you that no story waits for, your answer becomes a story of its own, in the epic of the story that asked. You can edit it or take it out like any other.
 
+Such a decision is in the panel, with its pictures, as soon as the story is built, and stays there until you answer it. The checkout may be on any branch meanwhile, and the story need not be merged yet.
+
 Many answers only have to be recorded, such as "All is well" about a picture. The agent that builds the first of these gets the others too, and records those that ask for nothing else in the same change: one check, one review and one pull request for all of them. They say "Goes with" and the name of that story, and are done when it is. An answer that asks for a change of anything else stays a story of its own.
 
 After 3 stories in a row that need you, a nonstop run rests for 30 minutes or until you answer, because then something else is probably wrong.

@@ -866,6 +866,8 @@ class StoryLoop:
         o = self.o
         away = self.by_pull and o.current_branch() != self._base  # the open decisions are those of a story there
         if not away:
+            if not self._behind:
+                self.book.all_is_here()
             opened, answers = o.decisions.open_and_answered()
             for story in self.book.answered([str(item.get("id")) for item in opened], answers):
                 self._tell(f"“{story['title']}” goes on with your answer", "ok")
@@ -955,7 +957,7 @@ class StoryLoop:
                 in_copy = bool(back and back.said is not None)
                 back = None
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
-                    self.book.update(story["id"], built="", stage="")
+                    self.book.update(story["id"], built="", stage="", leaves=[])
                     o._story = turns
                     try:
                         self._outcomes = o._run_rounds(turns.goal(), draw_header=False, **self._options)
@@ -982,8 +984,12 @@ class StoryLoop:
                     left = self._still_marked(both)
                     if left:
                         return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
-                    story = self.book.update(story["id"], built=o.head_sha(), stop=None, unreviewed="")
-                    self.book.opened_by(story["id"], [found for found in map(_question_digest, self._open()) if found not in opened])
+                    left = [item for item in self._open() if _question_digest(item) not in opened]
+                    comes = self.by_pull and bool(left) and o._git("ls-files", "--error-unmatch", "--", str(o.decisions.items_path))[0] == 0  # with what is merged
+                    if comes:
+                        self._keep(story["id"], left)
+                    story = self.book.update(story["id"], built=o.head_sha(), stop=None, unreviewed="", leaves=left if comes else [])
+                    self.book.opened_by(story["id"], [*map(_question_digest, left)])
                     if o._pause_requested and not o.hand:
                         return "stopped"  # the next run delivers it
                 turns.extra = ""

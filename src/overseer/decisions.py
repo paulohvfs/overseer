@@ -292,6 +292,7 @@ class DecisionStore:
         # The answers that this turn's prompt has, each with its `item`, by the digest of the question.
         self._handed: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._lent: Set[str] = set()  # the answered ones of the project, in the store of another worktree
+        self.on_branches: List[Dict[str, Any]] = []  # what stories under way ask, for a panel: only their branches have it so far
 
     def _read_items(self) -> Tuple[List[Dict[str, Any]], bool]:
         """The decisions, and whether the file could be understood."""
@@ -305,6 +306,12 @@ class DecisionStore:
 
     def load_items(self) -> List[Dict[str, Any]]:
         return self._read_items()[0]
+
+    def all_items(self) -> List[Dict[str, Any]]:
+        """Those of the checkout, and those that come with what is merged later."""
+        there = self.load_items()
+        ids = {str(item.get("id", "")) for item in there}
+        return [*there, *(item for item in self.on_branches if str(item.get("id", "")) not in ids)]
 
     def _read_answers(self, path: Optional[pathlib.Path] = None) -> Tuple[Dict[str, Dict[str, Any]], bool]:
         """The answers, and whether the file could be understood."""
@@ -388,7 +395,7 @@ class DecisionStore:
         items, understood = self._read_items()
         asked = {_question_digest(item) for item in items}
         answers = self.load_answers()
-        lost = {item_id: answer for item_id, answer in late.items() if answer != answers.get(item_id) and answer.get("question") in asked}
+        lost = {item_id: answer for item_id, answer in late.items() if answer != answers.get(item_id) and (answer.get("question") in asked or answer.get("on_branch"))}
         if lost:
             names = ", ".join(sorted(lost))
             try:
@@ -396,7 +403,7 @@ class DecisionStore:
                 notices += [f"Your answer to {names}, given during the turn, was erased by the agent, and is back", *filter(None, [warning])]
             except (AnswerRefused, OSError) as exc:
                 notices.append(f"Your answer to {names}, given during the turn, was lost ({exc}). Answer again")
-        unasked = sorted(_named_answer({"id": item_id}, answer) for item_id, answer in late.items() if answer.get("question") not in asked)
+        unasked = sorted(_named_answer({"id": item_id}, answer) for item_id, answer in late.items() if answer.get("question") not in asked and not answer.get("on_branch"))
         if unasked and understood:
             notices.append(f"You answered {', '.join(unasked)} during the turn, in which the agent took the question out. It may not have seen your answer: if it did not apply it, ask for it again")
         return notices
@@ -427,7 +434,7 @@ class DecisionStore:
         answers = self.load_answers()
         open_items: List[Dict[str, Any]] = []
         answered: List[Dict[str, Any]] = []
-        for item in self.load_items():
+        for item in self.all_items():
             answer = answers.get(str(item.get("id", "")))
             # An older version, or a person, wrote the entry without the question it answers.
             if answer is not None and answer.get("question") in (None, _question_digest(item)):
@@ -457,7 +464,7 @@ class DecisionStore:
         nothing was recorded.
         """
         option_id, note = encodable(option_id), encodable(note).strip()
-        item = next((i for i in self.load_items() if str(i.get("id", "")) == item_id), None)
+        item = next((i for i in self.all_items() if str(i.get("id", "")) == item_id), None)
         if item is None:
             raise AnswerRefused("unknown_decision", f"Decision not found: {item_id}")
         question = _question_digest(item)
@@ -481,6 +488,7 @@ class DecisionStore:
             "texto": note,
             "question": question,
             "answered_at": time.time(),
+            **({"on_branch": True} if item in self.on_branches else {}),  # so that it is kept until the question is here
         }
         warning = self._record({item_id: entry})
         return {**entry, "warning": warning} if warning else entry
@@ -538,7 +546,7 @@ class DecisionStore:
             asked = {_question_digest(item) for item in self.load_items()}
             known = {**self._read_answers(self._record_path)[0], **entries}
             with contextlib.suppress(OSError):  # the answer itself is saved
-                atomic_write_json(self._record_path, {k: v for k, v in known.items() if v.get("question") in asked})
+                atomic_write_json(self._record_path, {k: v for k, v in known.items() if v.get("question") in asked or v.get("on_branch")})
         return warning
 
     def summary_for_prompt(self, mine: Optional[Collection[str]] = None) -> str:

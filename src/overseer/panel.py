@@ -50,7 +50,7 @@ from .router import held_until, select_provider
 from .signed_in import has_login, signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import owner_is_running, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
+from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, left_on_branches, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
 from .ui import plain_line
 from .updates import UPDATED_FROM, Updates, restart
@@ -371,12 +371,11 @@ class Project:
     def seen(self) -> Seen:
         """What an alert may be about."""
         live, turns = self.live(), self.turns()
-        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
         running = self.running()
         ended = live.get("ended") if not running else None
         sign = self.needs_a_look(live, turns, self.works(live, turns)) if running else None
         book = StoryBook(self.root).read()
-        opened, answered = self._open(store, book, live)
+        opened, answered = self._open(self._asks(book), book, live)
 
         def key(item: Dict[str, Any]) -> str:
             return f"{item.get('id')}/{_question_digest(item)}"
@@ -595,7 +594,7 @@ class Project:
         busy = [work for work in told_by(self.root, live) if work["phase"] == "turn"]
         at_work = busy[0] if busy else live
         book = StoryBook(self.root).read()
-        opened = self._open(DecisionStore(self.root, decisions_dir=self.config().decisions_dir), book, live)[0]
+        opened = self._open(self._asks(book), book, live)[0]
         return {
             "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": at_work["phase"],
             "provider": at_work.get("provider") or "", "role": at_work.get("role") or "", "cause": live.get("cause") or "", "busy": len(busy),
@@ -640,7 +639,7 @@ class Project:
                            "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None,
                            "no_builds_until": held.get(name),
                            "resets": resets.in_words(account, now) if name == resets.PROVIDER and state not in ("gone", "away") else None})
-        store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
+        store = self._asks()
         changes = self._changes.get() or {"paths": {}, "branch": ""}
         setup = self._setup(usage, emails, bool(turns))
         # The first use asks for an agent itself, with how to get one
@@ -813,13 +812,19 @@ class Project:
         told["back_at"] = None if quota.eligible else quota.back_at(now)
         return told
 
+    def _asks(self, book: Optional[Mapping[str, Any]] = None) -> DecisionStore:
+        """The decisions of the project, whatever branch it is on."""
+        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
+        store.on_branches = left_on_branches(book or StoryBook(self.root).read())
+        return store
+
     @staticmethod
     def _open(store: DecisionStore, book: Mapping[str, Any], live: Mapping[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """The decisions that wait for the user, and those with an answer. One that the agent at work has begun to ask is not
         there until its turn ends: it may still change the question, and the answer to what it was would not count."""
         opened, answered = store.open_and_answered()
         known = live.get("asked") if live["phase"] == "turn" else None
-        return [item for item in unsettled(book, opened) if known is None or _question_digest(item) in known], answered
+        return [item for item in unsettled(book, opened) if known is None or item in store.on_branches or _question_digest(item) in known], answered
 
     def _decisions(self, store: DecisionStore, live: Mapping[str, Any]) -> List[Dict[str, Any]]:
         def shown(item: Dict[str, Any], answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -835,19 +840,20 @@ class Project:
     def media(self, item_id: str, story: str = "", question: str = "") -> Dict[str, Any]:
         """The pictures, clips and sounds of a decision, or of what a story asks: its own question, or a decision that is
         only on its branch."""
-        store, book = DecisionStore(self.root, decisions_dir=self.config().decisions_dir), StoryBook(self.root)
-        stories = book.read()["stories"]
+        book = StoryBook(self.root)
+        read = book.read()
+        store, stories = self._asks(read), read["stories"]
         if story:
             asker = next((s for s in stories if str(s["id"]) == story), None)
             if asker is None or (question and all(q["question"] != question for q in questions_of(asker))):
                 raise Refused("that question is gone", 404)
             item = as_decision(asker)
         else:
-            found = next((i for i in store.load_items() if str(i.get("id", "")) == item_id), None)
+            found = next((i for i in store.all_items() if str(i.get("id", "")) == item_id), None)
             if found is None:
-                raise Refused("that decision is gone", 404)
+                raise Refused("This question is not there any more. It may have been answered, or taken back.", 404)
             item, question = found, _question_digest(found)
-            asker = next((s for s in stories if s["status"] == "waiting" and item_id in s["decisions"]), None)
+            asker = next((s for s in stories if (s["status"] == "waiting" and item_id in s["decisions"]) or found in s["leaves"]), None)
         kept = book.shown_by(asker["id"], question) if asker and question else None
         gallery = Gallery.kept(kept) if kept and (story or kept.is_dir()) else Gallery(item, store.root, self.root)
         for ref, source in gallery.sources.items():
@@ -1185,7 +1191,7 @@ class Project:
         send_request(self.root, kind, text=said)
 
     def answer(self, item_id: str, option: str, note: str, question: str) -> str:
-        store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
+        store = self._asks()
         try:
             warning = str(store.answer(item_id, option, note, shown=question).get("warning") or "")
         except AnswerRefused as exc:
@@ -1199,7 +1205,7 @@ class Project:
         if live["phase"] == "turn" and live.get("role") not in REVIEWS and not live.get("stories"):
             raise Refused("The agent that works now was given this answer already. Send it a message instead.", 409)
         try:
-            DecisionStore(self.root, decisions_dir=self.config().decisions_dir).withdraw(item_id)
+            self._asks().withdraw(item_id)
         except AnswerRefused as exc:
             raise Refused(str(exc), 409) from exc
 
