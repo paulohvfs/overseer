@@ -1119,25 +1119,36 @@ function columnsOf(o, rows) {
     return column(key, laneOf(key)[1], mine.length, upTo(`${o.id}/${route.log}/${key}`, mine, key === 'done' ? 0 : key === 'hold' ? mine.length : 7, list, key === 'done' ? (n) => `${plural(n, 'story', 'stories')}, the last one ${merges(o)} ${clock(mine[0].ended)}` : undefined));
   });
 }
-// --- The board. On a computer the columns are next to each other, and one can be folded. On a phone each fills the page.
+// --- The board. The columns are next to each other, and each can be folded. An empty one is, until a story comes. On a phone
+// one that is open fills the page.
 const filters = new Map(); // project -> the epic whose stories are shown, or '' for all
 const showOnly = (o, epic) => { filters.set(o.id, epic); laneAt = ''; draw(); };
 const LANE_WIDTH = [205, 46, 10]; // open, folded, and between two
+const peeked = new Set(); // the empty ones that somebody opened, until something is in them
 function foldedLanes(counts) {
-  if (!wide.matches) return [];
   const chosen = JSON.parse(remembered('overseer-lanes') || '{}');
-  const folded = LANES.map(([key]) => key).filter((key) => (chosen[key] ? chosen[key] === 'folded' : !counts[key]));
+  for (const key of peeked) if (counts[key]) peeked.delete(key);
+  const folded = LANES.map(([key]) => key).filter((key) => (counts[key] ? chosen[key] === 'folded' : !peeked.has(key)));
+  if (!wide.matches) return folded;
   const [open, shut, gap] = LANE_WIDTH;
   const needs = () => (LANES.length - folded.length) * open + folded.length * shut + (LANES.length - 1) * gap;
   // Where not all of them fit, those that matter least now
   for (const key of ['backlog', 'done', 'planned']) if (!chosen[key] && !folded.includes(key) && needs() > parts.list.clientWidth) folded.push(key);
   return folded;
 }
-const foldLane = (key, how) => { remembered('overseer-lanes', JSON.stringify({ ...JSON.parse(remembered('overseer-lanes') || '{}'), [key]: how })); draw(); document.querySelector(`[data-k="fold-${key}"]`)?.focus({ preventScroll: true }); };
+function foldLane(key, n, open) {
+  if (n) remembered('overseer-lanes', JSON.stringify({ ...JSON.parse(remembered('overseer-lanes') || '{}'), [key]: open ? 'open' : 'folded' }));
+  else if (open) peeked.add(key);
+  else peeked.delete(key);
+  if (open) laneAt = key;
+  draw();
+  document.querySelector(`[data-k="fold-${key}"]`)?.focus({ preventScroll: true });
+}
 let resized = 0;
 addEventListener('resize', () => { clearTimeout(resized); resized = setTimeout(() => { if (route.agent === STORIES) draw(); }, 150); });
 // Which column the phone shows. It begins with what needs the user, or else with what is being built.
 let laneAt = '';
+let shut = ''; // the folded ones, as they were drawn last
 function markLane(key) {
   laneAt = key;
   for (const tab of parts.lanes.children) tab.setAttribute('aria-current', String(tab.dataset.k === `lane-${key}`));
@@ -1153,9 +1164,8 @@ function followSwipe() {
     if (wide.matches) return;
     clearTimeout(still);
     still = setTimeout(() => {
-      const lanes = [...parts.list.children];
-      const from = lanes[0]?.offsetLeft;
-      const near = lanes.map((lane) => [Math.abs(lane.offsetLeft - from - parts.list.scrollLeft), lane.dataset.lane]).sort(([a], [b]) => a - b)[0];
+      const from = parts.list.firstElementChild?.offsetLeft;
+      const near = [...parts.list.querySelectorAll('.lane:not(.folded)')].map((lane) => [Math.abs(lane.offsetLeft - from - parts.list.scrollLeft), lane.dataset.lane]).sort(([a], [b]) => a - b)[0];
       if (!near?.[1] || near[1] === laneAt) return;
       markLane(near[1]);
       if (parts.lanes.getBoundingClientRect().top <= parseFloat(getComputedStyle(parts.lanes).top)) parts.list.scrollIntoView({ block: 'start' }); // or a short column is out of sight
@@ -1178,10 +1188,10 @@ function board(o, rows, only, folded) {
   return LANES.map(([key, title, about]) => {
     const cards = key === 'backlog' ? [...ideasOf(o, only).map((s) => ideaCard(o, s, true)), ...t.epics.filter((e) => e.state === 'later' && (!only || String(e.id) === only)).map((e) => epicCard(o, e))] : inTurn(rows, key).map((s) => opens(o, s, storyCard(o, s, true)));
     const n = String(cards.length);
-    if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, 'open') }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
+    if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, cards.length, true) }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
     const all = `${o.id}/lane/${key}`;
     const flip = () => { if (opened.has(all)) opened.delete(all); else opened.add(all); draw(); if (!opened.has(all) && parts.list.getBoundingClientRect().top < 0) parts.list.scrollIntoView({ block: 'start' }); };
-    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, key === 'working' && t.deliver === 'pr' ? 'Being built or checked' : about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
+    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, cards.length, false) }, icon('i-fold')), h('p', {}, key === 'working' && t.deliver === 'pr' ? 'Being built or checked' : about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
       h('div', { class: 'in', 'data-scroll': `lane-${key}` }, cards.length ? h('ul', {}, cards) : h('p', { class: 'none' }, only ? 'Nothing of this epic.' : NOTHING[key])),
       h('button', { class: 'btn bare more-of', hidden: true, 'data-all': all, 'data-k': `more-${key}`, 'data-of': title, onclick: flip }));
   });
@@ -1247,11 +1257,16 @@ function drawStories(o) {
   const folded = foldedLanes(counts);
   if (!parts.list.children.length) followSwipe();
   const first = !parts.list.children.length || !laneAt;
-  if (first && !counts[laneAt]) laneAt = ['hold', 'working', 'todo', 'planned', 'done', 'backlog'].find((key) => counts[key]);
-  paint(parts.lanes, [counts, laneAt], () => LANES.map(([key, title]) => h('button', { class: `is-${key}${counts[key] ? '' : ' none'}`, 'aria-current': String(key === laneAt), 'data-k': `lane-${key}`, onclick: () => toLane(key) }, h('span', {}, icon(`i-${key}`), h('b', { class: 'num' }, String(counts[key]))), title)));
+  if (first && !counts[laneAt]) laneAt = ['hold', 'working', 'todo', 'planned', 'done', 'backlog'].filter((key) => counts[key]).sort((a, b) => folded.includes(a) - folded.includes(b))[0];
+  paint(parts.lanes, [counts, laneAt, folded], () => LANES.map(([key, title]) => h('button', { class: `is-${key}${counts[key] ? '' : ' none'}`, 'aria-current': String(key === laneAt), 'data-k': `lane-${key}`, onclick: () => (folded.includes(key) ? foldLane(key, counts[key], true) : toLane(key)) }, h('span', {}, icon(`i-${key}`), h('b', { class: 'num' }, String(counts[key]))), title)));
   paint(parts.list, [rows, t.ideas, only, folded, around(o)], () => board(o, rows, only, folded));
   fitLanes();
-  if (first && !wide.matches) toLane(laneAt, 'instant');
+  const moved = shut !== folded.join();
+  shut = folded.join();
+  if (wide.matches || !(first || moved)) return;
+  // The phone stays with its column, or goes to the next one that is open when that one was folded
+  const keys = LANES.map(([key]) => key), at = keys.indexOf(laneAt);
+  toLane([...keys.slice(at), ...keys.slice(0, at).reverse()].find((key) => !folded.includes(key)) || laneAt, 'instant');
 }
 // --- The epics: what the guide and the user want, built one at a time in their order
 const fromWhom = (o, e) => (e.by === 'user' ? 'You' : e.by === 'guide' ? o.stories.source || 'The guide' : nameOf(e.by));

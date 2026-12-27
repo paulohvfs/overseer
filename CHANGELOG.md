@@ -27,6 +27,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 - A new layout for the panel, with a quarter of the words and less than half of the buttons on the first page. It shows what needs you first, then what is under way, what was merged today, and how much of its 5 hours and of its week each agent has used. The Overview, Plan, Agents, Connections and Settings pages are on the left on a computer, and at the bottom on a phone. [The pages](docs/panel.md#the-pages)
 - What you change while a run goes on is in its "Run settings", what you choose once is on the Settings page, and who writes and who reviews is on the Agents page. All that happened, with your messages, is on the Activity page.
+- An empty column of the board is always folded, also one that you had opened before, and opens by itself when a story comes. On a phone and in a narrow window columns fold too.
 - The playful look keeps its characters and colors. Its night scene is gone.
 - Each agent gets a part of the builds and of the reviews, as large as the room that it has for them. Until now all of them went to the one with the most room, so another one with nearly all of its quota left could go without work for days. [Which agent gets the turn](docs/how-it-works.md#which-agent-gets-the-turn)
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.

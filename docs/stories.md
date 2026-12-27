@@ -21,7 +21,7 @@ Epics are built one at a time, in their order. An agent first writes out all tha
 | **On hold** | Needs you: a question to answer, or a pull request that is yours to merge |
 | **Done** | Merged or finished, the last one on top |
 
-Nothing is moved by hand: a story changes its column when something happens to it. What is on hold does not stop the others. A plan that waits for your approval is above the board until you have read it. A column folds to give the others room, and the page keeps that. On a phone one column fills the screen, and it begins with what needs you. Each story says its epic, with a color of its own, and the board can show only one epic.
+Nothing is moved by hand: a story changes its column when something happens to it. What is on hold does not stop the others. A plan that waits for your approval is above the board until you have read it. A column folds with the arrows at its top to give the others room, and the page keeps that. An empty one is folded, and opens when a story comes. On a phone one column fills the screen, and it begins with what needs you. Each story says its epic, with a color of its own, and the board can show only one epic.
 
 ![The Epics tab of the panel: the epic that is built now with its bar, those that come next with the arrows that move them, and one that is done](overseer-epics.png)
 
