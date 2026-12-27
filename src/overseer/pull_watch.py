@@ -29,6 +29,7 @@ class Verdict(NamedTuple):
     check: Optional[Check] = None  # the one that failed
     pull: Optional[Pull] = None
     no_ci: bool = False
+    never_began: bool = False  # GitHub ran no CI on it, though there is one
 
 
 class PullWatch:
@@ -92,7 +93,7 @@ class PullWatch:
             return self._of(seen)
         if not seen.checks and waited >= (CI_STARTS_SECONDS if self._has_ci else NO_CI_SECONDS):
             if self._has_ci and self._needs_ci:
-                return Verdict(ASIDE, f"CI did not start on pull request {self.number}, and nothing is merged without it")
+                return Verdict(ASIDE, f"CI did not start on pull request {self.number}, and nothing is merged without it", never_began=True)
             return Verdict(PASSED, pull=seen, no_ci=True)
         return self.too_long() if waited >= CI_LIMIT_SECONDS else None
 

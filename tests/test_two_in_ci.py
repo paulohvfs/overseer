@@ -9,7 +9,7 @@ import unittest
 from typing import Any, Callable, Dict, List, Set, Tuple
 from unittest import mock
 
-from overseer import live, story_loop
+from overseer import live, pull_watch, story_loop
 from overseer.forge import Check, ForgeError, Pull
 from overseer.providers import ProviderResult
 
@@ -248,6 +248,17 @@ class TestTwoInCI(StoryCase):
         self.assertIn("overseer/ring-the-bell has the work of “Light the pier” too, so CI can have both at the same time", self.h.notices())
         self.assertNotIn("goes to CI again", self.h.notices())
         self.assertIn("rope.txt", self.h.origin_files())
+
+    def test_ci_that_never_began_begins_once_the_one_under_it_is_merged(self) -> None:
+        """There was a conflict when it was pushed, and that is gone: GitHub does not begin by itself then."""
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda _sha: PASSED if len(self.github.pulls) > 1 else RUNNING
+        self.says[2] = lambda sha: () if sha == self.heads[2][0] else PASSED
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True), mock.patch.object(pull_watch, "CI_STARTS_SECONDS", 0.2), mock.patch.object(self.github, "clash", lambda _pull, _sha: False):
+            self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built(), len(self.heads[2])), ([PIER, BELL], 2), self.h.notices())
+        self.assertNotIn("needs you", self.h.notices())
 
     def test_with_no_room_for_a_third_it_waits(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]

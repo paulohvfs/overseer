@@ -888,8 +888,8 @@ class StoryLoop:
                 if not watch.judged():
                     return False
         verdict = watch.verdict
-        if verdict and (verdict.result == CONFLICTS or (verdict.result == PASSED and verdict.pull and verdict.pull.behind)):
-            watch.verdict = Verdict(CHANGED)  # it gets what is new on the base, as it does when the one under it changed
+        if verdict and (verdict.result == CONFLICTS or verdict.never_began or (verdict.result == PASSED and verdict.pull and verdict.pull.behind)):
+            watch.verdict = Verdict(CHANGED)  # it gets what is new on the base, as it does when the one under it changed. That is a new commit, so CI begins too
         return True
 
     def _watch_again(self) -> None:
