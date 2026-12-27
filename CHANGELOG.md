@@ -19,7 +19,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 ### Changed
 
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
-- A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have up to four stories at the same time, and the next one is built meanwhile. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
+- A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have up to four stories at the same time, and the next one is built meanwhile, also while one that is built waits for room there. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
 - The overview has a row for each story under way, with its own steps from writing to merging, instead of one row of steps for all of them. The one that is merged next is at the top.
 - A clip that a phone cannot play, or that is too heavy for one away from home, plays there as a light copy. The panel makes it when `ffmpeg` is on the computer, and the clip itself stays as it is. "Play the original" is next to it.
 - What you add or answer while the run waits for CI is built at once.

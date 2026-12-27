@@ -70,7 +70,8 @@ class FakeGitHub:
         self.hidden: Tuple[str, ...] = ()
         self.stacks = True
         self.needs_checks = False  # by the rules of the repository, on the last commit
-        self.ran: Set[str] = set()  # the commits that CI began with: it does not, as long as there is a conflict
+        self.ran: Set[str] = set()  # the commits that CI began with: not with those that had a conflict when they were pushed
+        self.pushed: Set[str] = set()
         self.slow = 0  # how many looks it takes to see that a pull request has no conflict any more
         self.merged_heads: List[str] = []
         self.withdrawn: List[int] = []
@@ -87,8 +88,9 @@ class FakeGitHub:
     def begin(self, pull: Dict[str, object], head: str) -> bool:
         """CI begins with that commit, unless there is a conflict."""
         clash = bool(head and pull["state"] == "OPEN" and self.clash(pull, head))
-        if not clash:
+        if not clash and head not in self.pushed:
             self.ran.add(head)
+        self.pushed.add(head)
         return clash
 
     def look(self, number: int) -> Pull:

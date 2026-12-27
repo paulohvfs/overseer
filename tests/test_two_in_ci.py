@@ -6,7 +6,7 @@ import pathlib
 import re
 import subprocess
 import unittest
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Set, Tuple
 from unittest import mock
 
 from overseer import live, story_loop
@@ -33,6 +33,7 @@ class TestTwoInCI(StoryCase):
         self.shows: Dict[int, List[str]] = {}  # the commits that a pull request had when it was opened
         self.heads: Dict[int, List[str]] = {}  # what CI had to look at, one after the other
         self.when: Dict[str, Callable[[], object]] = {}  # by title: what happens while an agent builds it
+        self.without_news: Set[str] = set()  # titles of stories that change nothing that others change too
         self.rewrites = False  # whether an agent that goes back to a story changes its line of the news too
         self.ahead: Dict[str, List[Dict[str, Any]]] = {}  # by title: what CI had when an agent began with it
         opened, merge, turn = self.github.open, self.github.merge, self.turn
@@ -48,6 +49,8 @@ class TestTwoInCI(StoryCase):
                 title = title_in(prompt)
                 self.ahead.setdefault(title, (live.read_json(h.repo / ".overseer" / live.LIVE_NAME) or {}).get("ahead") or [])
                 self.when.get(title, lambda: None)()
+                if title in self.without_news:
+                    return turn(h, provider, role, prompt, out)
                 file = h.repo / "NEWS.txt"
                 there = re.sub(r"(?ms)^<<<<<<<.*?^=======\n(.*?)^>>>>>>>.*?\n", r"\1", file.read_text(encoding="utf-8"))  # of a conflict it takes what was merged
                 lines = [line for line in there.splitlines() if not (self.rewrites and line.startswith(title))]
@@ -161,6 +164,90 @@ class TestTwoInCI(StoryCase):
 
     def landed(self) -> List[int]:
         return [number for number, pull in self.github.pulls.items() if pull["state"] == "MERGED"]
+
+    def test_while_one_waits_for_ci_the_next_one_is_built_on_top_of_it(self) -> None:
+        titles = [PIER, BELL, LAMP, "Hang the flags", "Paint the boats"]
+        self.plans = [a_plan(*titles, after={"Hang the flags": [3]})]
+        self.says = dict.fromkeys((1, 2), lambda _sha: PASSED if "Hang the flags" in self.built() or self.landed() else RUNNING)
+        waited: List[List[str]] = []
+        self.when["Paint the boats"] = lambda: waited.append([s["title"] for s in self.book.read()["stories"] if s["stage"] == "later"])
+        found = self.count_open()
+        with mock.patch.object(story_loop, "MAX_IN_CI", 2):
+            self.go(always=True)
+        self.all_done(*titles)
+        self.assertEqual((max(found), self.built(), [len(heads) for heads in self.heads.values()]), (2, titles, [1] * 5), self.h.notices())
+        self.assertLess(len(waited[0]), 2)  # with two of them that wait, no other one is begun
+        self.assertEqual(self.h.notices().count("“Paint the lamp” is built"), 1)
+
+    def paused(self, until: Callable[[], bool]) -> None:
+        """A run goes on until then, and ends. Another one can begin after that."""
+        thread = self.in_background()
+        self.assertTrue(wait_for(until), self.h.notices())
+        self.h.ov.handle_live_line("/stop")
+        thread.join(30)
+        self.h.new_overseer(self.turn_with_news)
+
+    def test_what_was_built_goes_to_ci_when_the_run_begins_again(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda _sha: RUNNING
+        with mock.patch.object(story_loop, "MAX_IN_CI", 1):
+            self.paused(self.book.one_is_built)
+        self.assertEqual(len(self.github.pulls), 1)
+        self.says[1] = lambda _sha: PASSED if len(self.github.pulls) > 1 else RUNNING
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built(), [PIER, BELL])
+
+    def beside_each_other(self) -> None:
+        """The second and the third story are both on top of the first one, and both are built."""
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.says[1] = lambda _sha: RUNNING
+        with mock.patch.object(story_loop, "MAX_IN_CI", 1), mock.patch.object(story_loop.StoryLoop, "_waits_after", lambda _self, _line: []), mock.patch.object(story_loop, "MAX_BUILT", 3):
+            with mock.patch.object(story_loop.StoryLoop, "_on_top_of_the_last", lambda _self, story, **_how: story):
+                self.paused(lambda: self.book.one_is_built())
+        second = self.book.read()["stories"][1]
+        git(self.h.repo, "branch", "overseer/paint-the-lamp", second["upon"]["sha"])
+        self.book.update(3, branch="overseer/paint-the-lamp", base="main", upon=second["upon"])
+
+    def test_what_was_built_beside_another_one_goes_to_ci_with_it(self) -> None:
+        self.without_news = {LAMP}
+        self.beside_each_other()
+        self.says[1] = lambda _sha: PASSED if len(self.github.pulls) > 2 else RUNNING
+        self.go(always=True)
+        self.assertEqual((self.status(), self.news()), (dict.fromkeys((PIER, BELL, LAMP), "done"), [PIER, BELL]), self.h.notices())
+        self.assertEqual((self.built(), [len(heads) for heads in self.heads.values()]), ([PIER, BELL, LAMP], [1] * 3))
+        self.assertIn("overseer/paint-the-lamp has the work of “Ring the bell” too, so CI can have both at the same time", self.h.notices())
+        self.assertEqual(self.log(), ["Light the pier", "feat: ring the bell (#2)", "feat: paint the lamp (#3)"])
+        self.assertIn("paint-the-lamp.txt", self.h.origin_files())
+
+    def test_with_a_conflict_it_waits_until_an_agent_can_bring_both_together(self) -> None:
+        self.beside_each_other()
+        self.says[1] = lambda _sha: PASSED if self.book.read()["stories"][2]["stage"] == "later" or self.landed() else RUNNING
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((self.built(), len(self.github.pulls)), ([PIER, BELL, LAMP, LAMP], 3))
+
+    def test_ci_that_never_began_begins_with_what_is_new_under_it(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda _sha: RUNNING
+        self.says[2] = lambda sha: () if sha == self.heads[2][0] else PASSED
+        self.paused(lambda: len(self.line()) == 2 or (len(self.line()) == 1 and len(self.github.pulls) == 2))
+        first = self.book.read()["stories"][0]
+        git(self.h.repo, "switch", "-q", first["branch"])
+        (self.h.repo / "rope.txt").write_text("Rope\n", encoding="utf-8")
+        git(self.h.repo, "add", "rope.txt")
+        git(self.h.repo, "commit", "-qm", "fix: a rope")
+        git(self.h.repo, "push", "-q", "origin", first["branch"])
+        self.book.update(1, built=self.h.head())
+        git(self.h.repo, "switch", "-q", "main")
+        self.says[1] = lambda _sha: PASSED if self.github.ran.intersection([git(self.h.origin, "rev-parse", "overseer/ring-the-bell", check=False)]) - {self.heads[2][0]} or self.landed() else RUNNING
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True):
+            self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built(), len(self.github.pulls)), ([PIER, BELL], 2))
+        self.assertIn("overseer/ring-the-bell has the work of “Light the pier” too, so CI can have both at the same time", self.h.notices())
+        self.assertNotIn("goes to CI again", self.h.notices())
+        self.assertIn("rope.txt", self.h.origin_files())
 
     def test_with_no_room_for_a_third_it_waits(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
