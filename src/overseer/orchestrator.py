@@ -114,6 +114,7 @@ PANEL_POLL_SECONDS = 0.5
 # `always`: how long until it looks for quota again, how long it rests when rounds bring nothing, and how often it looks
 # for an answer to a decision while it rests.
 QUOTA_LOOK_SECONDS = 600.0
+BACK_MARGIN_SECONDS = 5.0  # after a limit starts again
 FRUITLESS_REST_SECONDS = 1800.0
 WAIT_TICK_SECONDS = 5.0
 # How a turn ends that says nothing of what one usually takes.
@@ -3343,7 +3344,8 @@ class Overseer:
             locked = sorted(self.store.failed_logins(self._now()))
             why = f"{listed([name_of(n) for n in locked])} need{'s' if len(locked) == 1 else ''} a new login, and nobody else can work now" if locked else "Everyone is out of quota"
             news = f"{why}. {self._first_back() or f'Overseer looks again every {span(QUOTA_LOOK_SECONDS)}'}"
-            on_time = self._wait_for_next_round(QUOTA_LOOK_SECONDS, why, "login" if locked else "quota", news if news != told else "", since)
+            soonest = min(self._back().values(), default=float("inf")) - self._now() + BACK_MARGIN_SECONDS
+            on_time = self._wait_for_next_round(min(QUOTA_LOOK_SECONDS, max(soonest, BACK_MARGIN_SECONDS)), why, "login" if locked else "quota", news if news != told else "", since)
             told = "" if self._asked_to_try else news  # it looks from time to time, and says it again only when asked
         return on_time
 
@@ -3362,12 +3364,16 @@ class Overseer:
         # With nobody to work there is time to wait for what the CLIs say of their quota.
         return bool(self.current_route(self.quotas(wait=True), self._now())[0].provider)
 
-    def _first_back(self) -> str:
-        """Who can work before the others, when nobody can now, or nothing when that is not known."""
+    def _back(self) -> Dict[str, float]:
+        """When each agent that builds can work again, as far as that is known."""
         now = self._now()
         locked = self.store.failed_logins(now)  # back when the user logs in, and not when the next try is due
         quotas = load_team(self.repo_root).quotas_for("implement", self.quotas())
-        back = {name: at for name, quota in quotas.items() if name not in locked and (at := quota.back_at(now)) is not None}
+        return {name: at for name, quota in quotas.items() if name not in locked and (at := quota.back_at(now)) is not None}
+
+    def _first_back(self) -> str:
+        """Who can work before the others, when nobody can now, or nothing when that is not known."""
+        now, back = self._now(), self._back()
         if not back:
             return ""
         first = min(back, key=lambda name: back[name])

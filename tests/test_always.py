@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from typing import Callable, Iterator, List
 from unittest import mock
@@ -131,6 +132,23 @@ class TestAlways(unittest.TestCase):
             write_codex_quota(h.home, 15.0, 20.0)
             self.ends(thread)
         self.assertTrue((h.repo / "feature.txt").exists())
+
+    def test_it_goes_on_as_soon_as_the_first_limit_starts_again(self) -> None:
+        h = Harness(self.root, one_commit, codex_5h=95.0, agy=(99.0, 99.0))
+        first = min(h.ov._back().values())
+        with self.running(h) as thread:
+            self.waits(h)
+            looks_at = self.told(h, "until")
+            assert isinstance(looks_at, float)
+            self.assertLessEqual(looks_at - time.time(), orchestrator.QUOTA_LOOK_SECONDS)
+            with mock.patch.object(h.ov, "_now", lambda: first - 1.0):
+                live.send_request(h.repo, "resume")
+                self.assertTrue(wait_for(lambda: self.told(h, "until") != looks_at))
+                soon = self.told(h, "until")
+            assert isinstance(soon, float)
+            self.assertLess(soon - time.time(), 1.0 + orchestrator.BACK_MARGIN_SECONDS)
+            live.send_request(h.repo, "stop")
+            self.ends(thread)
 
     def test_what_ends_the_wait_ends_the_loop(self) -> None:
         ways: List[Callable[[Harness], object]] = [
