@@ -152,11 +152,9 @@ class CopyChecks:
     # --- The copy
 
     def _run_git(self, *args: str, timeout: Optional[float] = None) -> Tuple[bool, str]:
-        done = self._git("-c", f"core.hooksPath={os.devnull}", *args, timeout=timeout)
-        return done.returncode == 0, (done.stdout if done.returncode == 0 else done.stderr).decode("utf-8", "replace").strip()
+        return without_hooks(self._git, *args, timeout=timeout)
 
     def _copy(self, sha: str) -> pathlib.Path:
-        until = time.monotonic() + COPY_SECONDS
         try:
             if not self._cleaned:  # what a run left that was killed
                 shutil.rmtree(self._place, ignore_errors=True)
@@ -165,32 +163,10 @@ class CopyChecks:
             private_dir(self._place)
             self._made += 1
             place = self._place / str(self._made) / self._repo.name
-            place.parent.mkdir(mode=0o700)
-            went, said = self._run_git("worktree", "add", "--detach", "--no-checkout", str(place), sha)
-            if not went:
-                raise CopyProblem(said)
-            for name in self._ignored():
-                if time.monotonic() > until:
-                    raise CopyProblem("what git ignores takes too long to copy")
-                target = place / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                _clone(self._repo / name, target, until - time.monotonic())
-        except (OSError, CopyProblem, subprocess.TimeoutExpired) as exc:
-            shutil.rmtree(self._place / str(self._made), ignore_errors=True)
-            self._run_git("worktree", "prune")
-            raise CopyProblem("what git ignores takes too long to copy" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)) from exc
+        except OSError as exc:
+            raise CopyProblem(str(exc)) from exc
+        make_copy(self._git, self._repo, place, sha)
         return place
-
-    def _ignored(self) -> List[str]:
-        """What git ignores, a folder as one. Not another worktree or repository, which git would take for the original."""
-        listing = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").stdout
-        others = [os.path.realpath(line[len("worktree ") :]) for line in self._run_git("worktree", "list", "--porcelain")[1].splitlines() if line.startswith("worktree ")]
-        found = []
-        for name in (os.fsdecode(raw).rstrip("/") for raw in listing.split(b"\0") if raw):
-            here = os.path.join(os.path.realpath(self._repo), name)
-            if name != STATE_DIR_NAME and not os.path.exists(os.path.join(here, ".git")) and not any(other == here or other.startswith(here + os.sep) for other in others):
-                found.append(name)
-        return found
 
     def _remove(self, run: CheckRun) -> None:
         if run.there:
@@ -383,6 +359,45 @@ class CopyChecks:
                 return "", ""
             out.seek(0)
             return self._late(run) if late else f"exit {proc.returncode}", out.read().strip()[-MAX_SAID:]
+
+
+def without_hooks(git: Git, *args: str, timeout: Optional[float] = None) -> Tuple[bool, str]:
+    done = git("-c", f"core.hooksPath={os.devnull}", *args, timeout=timeout)
+    return done.returncode == 0, (done.stdout if done.returncode == 0 else done.stderr).decode("utf-8", "replace").strip()
+
+
+def make_copy(git: Git, repo: pathlib.Path, place: pathlib.Path, sha: str) -> None:
+    """A worktree of the commit, whose files are not there yet, with what git ignores. When it fails nothing is left of the folder
+    that `place` is in."""
+    until = time.monotonic() + COPY_SECONDS
+    try:
+        place.parent.mkdir(mode=0o700, exist_ok=True)
+        went, said = without_hooks(git, "worktree", "add", "--detach", "--no-checkout", str(place), sha)
+        if not went:
+            raise CopyProblem(said)
+        for name in _ignored(git, repo):
+            if time.monotonic() > until:
+                raise CopyProblem("what git ignores takes too long to copy")
+            target = place / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _clone(repo / name, target, until - time.monotonic())
+    except (OSError, CopyProblem, subprocess.TimeoutExpired) as exc:
+        shutil.rmtree(place.parent, ignore_errors=True)
+        without_hooks(git, "worktree", "prune")
+        raise CopyProblem("what git ignores takes too long to copy" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)) from exc
+
+
+def _ignored(git: Git, repo: pathlib.Path) -> List[str]:
+    """What git ignores, a folder as one. Not another worktree or repository, which git would take for the original, nor what Overseer
+    keeps there: git names the files of that folder one by one, and with its lock nothing could run in the copy."""
+    listing = git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").stdout
+    others = [os.path.realpath(line[len("worktree ") :]) for line in without_hooks(git, "worktree", "list", "--porcelain")[1].splitlines() if line.startswith("worktree ")]
+    found = []
+    for name in (os.fsdecode(raw).rstrip("/") for raw in listing.split(b"\0") if raw):
+        here = os.path.join(os.path.realpath(repo), name)
+        if name.split("/", 1)[0] != STATE_DIR_NAME and not os.path.exists(os.path.join(here, ".git")) and not any(other == here or other.startswith(here + os.sep) for other in others):
+            found.append(name)
+    return found
 
 
 def _clone(source: pathlib.Path, target: pathlib.Path, seconds: float) -> None:

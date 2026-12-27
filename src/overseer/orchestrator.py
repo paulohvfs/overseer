@@ -31,6 +31,7 @@ from .comments import to_answer
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
+from .hands import told_by
 from .history import Presence, done_since
 from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, take_requests
 from .messages import HOW_TO_REPLY, MessageGone, Messages, as_instruction, replies_in
@@ -76,7 +77,7 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
-from .stories import StoryBook, pass_on, unsettled, view as view_stories
+from .stories import SECONDS_FOR_ALL, StoryBook, pass_on, unsettled, view as view_stories
 from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
 from .talk import Talk
@@ -381,6 +382,9 @@ class Overseer:
         self._trouble = ""  # the last thing that went wrong, as the user was told
         self._push_said = ""  # by the server, on the last push
         self._story_loop: Optional[StoryLoop] = None
+        self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
+        self.hand = 0  # the number of this one, when it builds a story for a run in a worktree of its own
+        self.others: Callable[[], Set[str]] = set  # the agents that work now next to this one, for the same run
         self._waiting = False  # between two rounds
         self._try_now = False
         self._asked_to_try = False
@@ -1826,8 +1830,8 @@ class Overseer:
         """What the user chose in the panel holds for the terminal too, where nothing else shows it."""
         team = load_team(self.repo_root)
         verify = self.checks_here
-        names = [name for name, settings in self.config.providers.items() if settings.enabled]
-        words = team.in_words(names, review=review, verify=verify, push=self.config.auto_push) if team != Team() else ""
+        off = [name for name, settings in self.config.providers.items() if not settings.enabled]
+        words = team.in_words([name for name in self.preflight().provider_env if name not in off], review=review, verify=verify, push=self.config.auto_push) if team != Team() else ""
         if words != self._told_team:
             self._emit(format_notice(f"Your choice in the panel: {words.rstrip('.')}" if words else "The choices in the panel are gone: overseer.json holds again", kind="info", color=color))
             self._told_team = words
@@ -1921,7 +1925,7 @@ class Overseer:
         book = StoryBook(self.repo_root)
         told, lock = read_json(self.store.root / LIVE_NAME), self.store.read_lock()
         here = isinstance(told, dict) and lock is not None and told.get("pid") == lock.get("pid") and (self._always is not None or owner_is_running(lock))
-        doing = doing_now(told, book.read(), checks=bool(told.get("checks", self.config.run_verify and self.config.verify_command.strip())), review=self.reviews_are_on(), push=self.config.auto_push) if here else None
+        doing = doing_now(told, book.read(), checks=bool(told.get("checks", self.config.run_verify and self.config.verify_command.strip())), review=self.reviews_are_on(), push=self.config.auto_push, hands=told_by(self.repo_root, told)) if here else None
         opened = {str(item["id"]) for item in self._open_decisions()}
         rows = show_stories(book, argument, opened=opened, doing=doing, cols=self._cols(), shell=shell, color=color)
         if rows is not None:
@@ -2086,11 +2090,13 @@ class Overseer:
             return [(self.config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, self.config, base_env=self.base_env, home_dir=self.home_dir)}, after_reset)]
 
         self.live.start()
-        self.messages.run_begins(self._talk.ids)
+        if not self.hand:  # the others may have some of them now
+            self.messages.run_begins(self._talk.ids)
         self.live.tell(messages=True)
         reader = threading.Thread(target=serve, name="overseer-panel-requests", daemon=True)
         reader.start()
-        threading.Thread(target=resets.keep_looking, args=(places, done), name="overseer-resets", daemon=True).start()
+        if not self.hand:
+            threading.Thread(target=resets.keep_looking, args=(places, done), name="overseer-resets", daemon=True).start()
         try:
             yield
         finally:
@@ -2103,6 +2109,8 @@ class Overseer:
         """One request of the panel, in the way of the same command typed in the terminal."""
         kind, text = request["kind"], " ".join(request["text"].split()) if request["kind"] == "steer" else request["text"].strip()
         color = supports_color(self.out)
+        if self._story_loop and self._story_loop.pass_on(request):
+            return
         if kind in ("pause", "resume", "stop"):
             self.handle_live_line(f"/{kind}")
             self.live.tell(pausing=kind if kind != "resume" else "")
@@ -2332,6 +2340,8 @@ class Overseer:
         color = supports_color(self.out)
         self._emit(f"› {text}")
         name, argument = ("/steer", text[1:].strip()) if text.startswith("!") else parse_command(text)
+        if name in ("", "/steer") and (argument if name else text) and self._story_loop and self._story_loop.pass_on({"kind": "steer", "text": argument} if name else {"kind": "prompt", "text": text}):
+            return  # to the agent that works in a worktree of its own, which says what becomes of it
         if not name:
             pos = self.enqueue_prompt(text)
             if self._talk.takes(QueuedPrompt.of(text)):
@@ -2505,7 +2515,10 @@ class Overseer:
             decision = select_provider(role, first, exclude=excluded, now=now)
             if decision.provider:
                 return decision.provider, f"author of the work that waits for approval, {decision.reason}"
-        decision = select_provider(role, quotas, exclude=excluded, now=now)
+        busy = self.others() - excluded
+        decision = select_provider(role, quotas, exclude={*excluded, *busy}, now=now) if busy else None
+        if decision is None or not decision.provider:  # one agent can work in two places, when nobody else can
+            decision = select_provider(role, quotas, exclude=excluded, now=now)
         return decision.provider, decision.reason
 
     def ask(
@@ -2747,14 +2760,14 @@ class Overseer:
                         gate=gate_turn,
                         authors=authors,
                         turn=turn_num,
-                        log=log_path.name,
+                        log=self.session.log_name(log_path),
                         why=reason,
                         listens=adapters[prov].listens,
                         **({"step": autonomous_step} if autonomous_step is not None else {}),
                         **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
                     )
                     adapters[prov].hooks = self._talk.begins(
-                        {"provider": prov, "role": profile.role, "log": log_path.name, "story": self._story.number if self._story else 0}, listens=adapters[prov].listens, writes=profile.write_access
+                        {"provider": prov, "role": profile.role, "log": self.session.log_name(log_path), "story": self._story.number if self._story else 0}, listens=adapters[prov].listens, writes=profile.write_access
                     )
                     with contextlib.suppress(OSError):  # only for the panel
                         atomic_write_json(
@@ -2921,6 +2934,12 @@ class Overseer:
                 nobody=True,
             )
 
+    def _wait_for_own_second(self) -> None:
+        """Two commits of the same author and second look like one that was made anew (see `Mark`). So those that commit next to each
+        other each have a second of their own."""
+        while self.hand and (time.time() % SECONDS_FOR_ALL) // 0.5 != 2 * self.hand:
+            time.sleep(0.02)
+
     def _commit_tree(self, response_text: str, step: int, *, color: bool) -> Optional[str]:
         """Commits the paths the agents changed and nothing else: whatever else is uncommitted, staged
         or not, stays as it is. Returns HEAD, "" when auto-commit is off, or None when the commit failed, or
@@ -2931,6 +2950,7 @@ class Overseer:
             return ""
         self._ensure_state_dir_ignored()
         self._finish_open_turn(color=color)
+        self._wait_for_own_second()
 
         def failed(what: str, detail: str) -> None:
             self._emit(format_notice(f"{what} failed: {detail}", kind="error", color=color))
@@ -3222,7 +3242,7 @@ class Overseer:
                 if guide.path and not guide.configured:
                     self._emit(format_notice(f"Following {plain_line(guide.path)}", kind="info", about="read", color=supports_color(self.out)))
                 self.live.tell(loop=True, goal="" if stories else goal[:2000], max_steps=max_steps, always=always, stories=stories)
-                self._story_loop = StoryLoop(self) if stories else None
+                self._story_loop = self.story_loop(self) if stories else None
                 self._did, self._last_of, self._steps, began, start = {}, {}, 0, self._now(), self.head_sha()
                 try:
                     if self._story_loop:
@@ -3361,12 +3381,13 @@ class Overseer:
 
     def _wait_for_next_round(
         self, seconds: float, why: str, cause: str, news: Optional[str] = None, since: Optional[float] = None, *,
-        helped: Optional[Callable[[], bool]] = None, goes_on: Optional[Callable[[], bool]] = None, phase: str = "waiting",
+        helped: Optional[Callable[[], bool]] = None, goes_on: Optional[Callable[[], bool]] = None, phase: str = "waiting", tick: float = 0.0,
     ) -> bool:
         """Waits, and returns False when the loop ends instead. The user may cut it short, and so do an answer to a
         pending decision and a new prompt where they can help: not when nobody can work. `news` is what is told of it,
         and nothing when it is empty. `since` is when the wait began, if this one goes on with another. `helped` says
-        when there is something to go on with, and `goes_on` whether the run does, when it is not as usual."""
+        when there is something to go on with, and `goes_on` whether the run does, when it is not as usual. It is asked
+        every `tick` seconds."""
         goes_on = goes_on or self._goes_on
         color = supports_color(self.out)
         until, deadline = time.time() + seconds, time.monotonic() + seconds
@@ -3396,7 +3417,7 @@ class Overseer:
                                 ready = cause == "fruitless" and bool(self.queued_prompt_count() or len(self.decisions.open_and_answered()[1]) != answers)
                             if left <= 0 or self._try_now or ready:
                                 return True
-                            self._wake.wait(min(left, WAIT_TICK_SECONDS))
+                            self._wake.wait(min(left, tick or WAIT_TICK_SECONDS))
                     self._story_loop.send_checked()  # whatever it waits for, what passed its checks does not
         finally:
             with self._live_lock:

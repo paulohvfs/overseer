@@ -7,6 +7,9 @@ A nonstop run does not stand still while CI has a story: it builds the next one,
 that too. They are merged in the order in which they were built. The same goes for the checks here when they run in a copy of the
 project: a story has its pull request once they passed, and the next one is built meanwhile. What an answer of the user asks for is one story each, but those
 that only have to be recorded go together.
+
+When the user wants several agents to build at the same time, each story goes to a hand (see `hands`). The run builds none itself
+then: it puts what they built one on top of the other, has that checked, and merges it.
 """
 
 from __future__ import annotations
@@ -22,11 +25,13 @@ from .decisions import _question_digest
 from .elsewhere import ALL, Chosen, computer_named, computers, this_computer
 from .forge import ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
+from .hands import MAX_FAILED, Hand, Hands
 from .history import closing_of
 from .live import project_dir
 from .media import Gallery, has_media
 from .providers import parse_review_verdict
 from .pull_watch import ASIDE, CHANGED, CLOSED, COMMENTS, CONFLICTS, FAILED, GOES_BACK, MERGED, PASSED, Line, PullWatch, Verdict
+from .state import OverseerStore
 from .stories import (
     BRANCH_FOLDER,
     REVIEWER_RULE,
@@ -37,6 +42,7 @@ from .stories import (
     asked_before,
     checks_problem,
     ci_problem,
+    conflict_beside,
     conflict_with,
     done_when_in,
     epic_of,
@@ -74,6 +80,7 @@ REST_SECONDS = 1800.0
 MAX_ASIDE = 3  # stories in a row that needed the user: then something is wrong with more than one story
 MAX_CI_FIXES = 3
 MAX_IN_CI, IN_CI_AFTER_A_FIX = 4, 2  # pull requests at the same time: when one fails, CI has looked at those on top of it for nothing
+HANDS_LOOK_SECONDS = 1.0
 MAX_BUILT = 2  # stories that are built and cannot go to CI yet, before no other one is begun
 SEND_AGAIN_SECONDS = 60.0
 COPIES_DIR = "copies"
@@ -112,7 +119,7 @@ class StoryTurns:
     def review_rule(self) -> str:
         story = self._story()[1]
         meanwhile = (
-            "\n\nThe checks of the project run on this commit at the same time as your review, in a copy, and nothing is merged before they pass. So do not wait for them, do not run all of them yourself, "
+            "\n\nThe checks of the project run on this commit in a copy, during your review or after it, and nothing is merged before they pass. So do not wait for them, do not run all of them yourself, "
             "and do not reject the work because their result is missing: a log in this checkout is of another commit." if story["unchecked"] else ""
         )
         return REVIEWER_RULE + where_ideas_go(self._story()[0], self.number) + FINDING_RULE + meanwhile
@@ -149,11 +156,16 @@ class StoryTurns:
             of = next((f" for “{s['title']}”" for s in self._book.read()["stories"] if s["id"] == idea["part_of"]), "")
             self._overseer._emit(format_notice(f"An idea from {name_of(provider)}{of}: {idea['title']}", kind="info", about="idea", more="/stories ideas", color=supports_color(self._overseer.out)))
 
+    def _is_through(self, last: "TurnOutcome") -> bool:
+        """Whether a pause came when nothing was left to do for this story. Then the next run has no agent look at it again."""
+        o = self._overseer
+        return last.ok and last.status != "PAUSED" and last.control_signal == "DONE" and not (o.loop_failed or o._dirty_agent_paths() or o._unapproved_commits(o.head_sha()))
+
     def ends(self, outcomes: List["TurnOutcome"]) -> bool:
         """After a round: whether the loop is through with this story. Without quota it is not, and waits."""
         o, last = self._overseer, outcomes[-1] if outcomes else None
         self.result, self.why = "", ""
-        if o._stop_requested or o._pause_requested or last is None or last.nobody:
+        if o._stop_requested or last is None or last.nobody or (o._pause_requested and not self._is_through(last)):
             return o._stop_requested or o._pause_requested
         if last.control_signal == "PAUSE_FOR_USER":
             self.result, self.why = "asks", plain_line(last.pause_reason)
@@ -193,6 +205,9 @@ class StoryLoop:
         self._other_ci = False  # a service that nothing in the repository tells of
         self._held: Dict[int, object] = {}  # stories that are built, and what CI had when they could not go there
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
+        self._hands = Hands(overseer.repo_root, overseer._git_bytes)
+        self._told_alone = ""  # why one agent builds after the other all the same
+        self._aside = 0  # stories in a row that need the user
 
     def _tell(self, text: str, kind: str = "info", *, more: str = "", about: str = "") -> None:
         self.o._emit(format_notice(text, kind=kind, more=more, about=about, color=supports_color(self.o.out)))
@@ -220,9 +235,13 @@ class StoryLoop:
                 o._draw_header(pf)
         pushes = o.config.auto_push
         o.config.auto_push = pushes and not self.by_pull  # a pull request gets the story once, when it is approved
+        went = False
+        self._show_hands()
         try:
             self._go_on()
+            went = True
         finally:
+            self._end_hands(at_once=not went)
             o.config.auto_push = pushes
             o._story = None
             self._line.stop()
@@ -527,9 +546,10 @@ class StoryLoop:
         return "later" if went else "stopped"
 
     def _go_on(self) -> None:
-        o, aside, result = self.o, 0, ""
+        o, result = self.o, ""
         self._watch_again()
         while not self._asked_to_end():
+            self._take_from_hands()
             answers = self._answers()
             self._drop_landed()
             self._follow_base()
@@ -541,6 +561,11 @@ class StoryLoop:
             stories, here = data["stories"], o.current_branch()
             story = None if data["changes"] else self._next()
             unfinished = bool(here != self._base and o._dirty_agent_paths())  # nothing else can go before that
+            self._hand_out(also=bool(story or self._line.stuck or unfinished or self._to_write_out()))
+            if self._hands.busy and not (story or self._line.stuck or unfinished or self._to_write_out()):
+                if not self._wait_for_hands():
+                    return
+                continue
             taken_up = self._line.stuck or next(iter([] if self._may_begin(story) or self._holds_up(story) else self._line.open), None)
             if not (story or taken_up) and self._line.all:
                 continue  # the last one was merged just now, and what comes next begins from there
@@ -555,11 +580,11 @@ class StoryLoop:
             if result:
                 if result == "stopped":
                     return
-                if not o._goes_on() and not self._line.open and not self.book.one_is_built():
+                if not o._goes_on() and not self._line.open and not self.book.one_is_built() and not self._hands.busy:
                     break
-                aside = aside + 1 if result == "aside" else 0
-                if aside >= MAX_ASIDE:
-                    aside = 0
+                self._aside = self._aside + 1 if result == "aside" else 0
+                if self._aside >= MAX_ASIDE:
+                    self._aside = 0
                     if not self._rest(f"{MAX_ASIDE} stories in a row need you", "stories"):
                         break
                 continue
@@ -603,6 +628,164 @@ class StoryLoop:
             *([f"{plural(len(waiting), 'story needs', 'stories need')} you"] if waiting else []),
         ]
         return f"{' and '.join(said) or 'What is left needs you'}, and nothing else can go on"
+
+    # --- Several agents that build at the same time
+
+    def _several(self) -> bool:
+        """Whether a story goes to a hand now, and the run builds none itself."""
+        o, wanted = self.o, self.book.read()["agents"]
+        if wanted < 2 or not o._goes_on():
+            return False
+        checks = o.config.run_verify and bool(o.config.verify_command.strip())
+        why = (
+            "that needs pull requests that Overseer merges" if not (self.by_pull and self._merges and self._github)
+            else self._hands.problem or ("the checks do not run in a copy of the project" if checks and not (self.checks_in_copy or self.checks_in_ci) else "")
+        )  # fmt: skip
+        if why and why != self._told_alone:
+            self._tell(f"One agent builds after the other, because {why}", "warn", about="story")
+        self._told_alone = why
+        # Until the checks passed in a copy once, the first story shows whether they do.
+        return not why and (not checks or self.checks_in_ci or self.copy_is_known)
+
+    def _for_a_hand(self, story: Story) -> bool:
+        """Not what is built already, nor what is in the checkout or goes on top of another one."""
+        return story["status"] in ("todo", "doing") and not (story["built"] or story["pr"] or story["upon"]) and not (story["branch"] and story["branch"] == self.o.current_branch())
+
+    def _to_hand_out(self) -> Optional[Tuple[int, Story]]:
+        """The number of a hand that is free, and the story for it. What it has begun goes on there, also when the user wants
+        only one agent by now."""
+        book, busy = self.book.read(), self._hands.busy
+        if book["changes"] or self._hands.starting():  # it is not known yet which agent works there, and the next one is to be another
+            return None
+        wanted = book["agents"] if self._several() else 1
+        begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy]), None)
+        if begun:
+            return (begun["hand"], begun) if len(busy) < wanted else None
+        if wanted < 2 or len(busy) >= wanted or sum(s["status"] == "doing" and s["stage"] == "later" for s in book["stories"]) >= MAX_BUILT:
+            return None
+        story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
+        return (self._hands.free(), story) if story else None
+
+    def _hand_out(self, *, also: bool) -> None:
+        """Gives a story to a hand. With `also` the run has something to do itself, which may take an agent too."""
+        o = self.o
+        found = self._to_hand_out() if len(self._hands.busy) + also < self.book.read()["agents"] and not self._asked_to_end() else None
+        if not found:
+            return
+        number, story = found
+        try:
+            while not self._fetch():
+                if not self._again_later(f"{self._remote} does not answer"):
+                    return
+            with o._spinner("", "A worktree for one more agent"):
+                self._hands.begin(
+                    number, story["id"], o._git("rev-parse", "--verify", f"{self._there}^{{commit}}")[1], of=self.book.read()["agents"], base=self._base, remote=self._remote, no_review=o.no_review, run_verify=o.config.run_verify,
+                    cross_review=o.config.cross_review, cooldowns=o.store.get_cooldowns(o._now()), pinned=str(o.session.load().get("pinned_provider") or ""),
+                )  # fmt: skip
+        except CopyProblem as exc:
+            self._hands.problem = f"there is no worktree for another one: {plain_line(str(exc))}"
+            return
+        self.book.update(story["id"], status="doing", began=story["began"] or time.time(), why="", base=story["base"] or self._base, hand=number)
+        self._tell_checks()
+        self._show_hands()
+
+    def _show_hands(self) -> None:
+        self.o.live.tell(hands=[{"hand": hand.number, "story": hand.story, "since": hand.begun_at} for hand in self._hands.busy] or None)
+
+    def _pass_on_news(self) -> None:
+        """What happens in the hands is told here, with the story that it is about."""
+        for hand, event in self._hands.news():
+            if event.get("about") == "read":  # the guide, which the run told of
+                continue
+            text, title = plain_line(str(event.get("text") or "")), self._read(hand.story)["title"]
+            self._tell(text if title in text else f"“{title}”: {text}", str(event.get("kind") or "info"), about=str(event.get("about") or ""))
+
+    def _take_from_hands(self) -> None:
+        """What they built is for the run from here on."""
+        o, done = self.o, [hand for hand in self._hands.busy if hand.is_over]
+        if done:
+            self._pass_on_news()
+        for hand in self._hands.take():
+            story, told = self._read(hand.story), hand.did()
+            o._steps += told.get("steps", 0)
+            for name, jobs in told.get("did", {}).items():
+                counts = o._did.setdefault(name, dict.fromkeys(jobs, 0))
+                counts.update({job: counts[job] + n for job, n in jobs.items()})
+            for name, until in OverseerStore(hand.root).get_cooldowns(o._now()).items():
+                if until > o.store.get_cooldowns(o._now()).get(name, 0):
+                    o.store.set_cooldown(name, until)
+            if story["status"] != "doing":  # it needs the user, or is out of the list
+                hand.failed, self._aside = 0, self._aside + (story["status"] == "waiting")
+                self.book.update(story["id"], hand=0)
+            elif story["built"] and story["stage"] == "later":
+                hand.failed = self._aside = 0
+                self.book.update(story["id"], hand=0, beside=True)
+            elif not self._asked_to_end():
+                self._fell(hand, story)
+        if done:
+            self._show_hands()
+
+    def _fell(self, hand: Hand, story: Story) -> None:
+        """It ended in the middle of the story. What is there stays, and it goes on with that once more."""
+        hand.failed += 1
+        why = hand.last_words() or "its program ended"
+        self._tell(f"“{story['title']}” was not finished: {why}", "warn", about="story", more="It begins again" if hand.failed < MAX_FAILED else str(hand.root))
+        if hand.failed >= MAX_FAILED:
+            hand.failed = 0
+            self._aside += 1
+            self._hold(story, f"It could not be finished: {why}. What was made is in {hand.root}", [])
+
+    def _wait_for_hands(self) -> bool:
+        """The run has nothing to do itself. False when it has to end."""
+        o, answers, starting = self.o, self._seen[1], self._hands.starting()
+        seen: List[Any] = [None, False]
+
+        def more_to_do() -> bool:
+            """Something for a hand or for the run came since, from the user or because of what was merged."""
+            if seen[0] != (now := (self.book.stamp(), len(self._hands.busy))):
+                seen[:] = [now, bool(self._to_hand_out() or self._to_write_out() or self._next())]
+            return bool(seen[1])
+
+        def helped() -> bool:
+            self._pass_on_news()
+            return (
+                self._hands.any_over() or bool(self._line.stuck) or any(watch.landed for watch in self._line.all) or self._answers() != answers
+                or (starting and not self._hands.starting()) or more_to_do()
+            )  # fmt: skip
+
+        return o._wait_for_next_round(REST_SECONDS, "", "agents", "", helped=helped, goes_on=lambda: not self._asked_to_end(), phase="agents", tick=HANDS_LOOK_SECONDS)
+
+    def _end_hands(self, *, at_once: bool) -> None:
+        """After a /pause each agent ends its turn first, as the only one does. A /stop does not wait for that."""
+        o = self.o
+        if self._hands.busy and not at_once and not o._stop_requested:
+            self._hands.ask("pause")
+            over = lambda: all(hand.is_over for hand in self._hands.busy)  # noqa: E731
+            if not over():
+                self._tell(f"{plural(len(self._hands.busy), 'agent ends its turn', 'agents end their turns')} first", about="wait", more="/stop does not wait for that")
+                o._wait_for_next_round(REST_SECONDS, "", "agents", "", helped=over, goes_on=lambda: not o._stop_requested, phase="agents", tick=HANDS_LOOK_SECONDS)
+        self._hands.stop()
+        self._take_from_hands()
+        if not at_once:
+            stories = self.book.read()
+            if stories["agents"] < 2:
+                self._hands.clean({s["hand"] for s in stories["stories"] if s["hand"]})
+        self._show_hands()
+
+    def pass_on(self, request: Dict[str, str]) -> bool:
+        """What the user tells the agents while they work in the hands. Returns whether nothing is left to do here."""
+        request = {"text": "", "to": "", "role": "", "about": "", **request}
+        kind = request["kind"]
+        if kind == "resume":
+            self._hands.ask(kind)
+        if kind not in ("prompt", "steer") or self.o._turn_active or not self._hands.busy:
+            return False
+        about = next((message for message in self.o.messages.waiting(handed=True) if message.id == request["about"]), None)
+        hand = self._hands.working(request["to"] or (about.to if about else "")) or self._hands.working()
+        if hand is None:
+            return False
+        self._hands.ask(kind, hand, **{name: request[name] for name in ("text", "to", "role", "about")})
+        return True
 
     def _rest(self, why: str, cause: str, *, tell: bool = True) -> bool:
         """Waits for the user, or for a while. False when the run ends instead."""
@@ -653,7 +836,7 @@ class StoryLoop:
         o._emit("")
         o._emit(format_rule(f"Story: {plain_line(story['title'])}", cols=o._cols(), color=supports_color(o.out)))
         if not (story["built"] and story["stage"] == "later"):  # that one only sees whether it can go to CI by now
-            self._tell(f"The story “{story['title']}” begins" if story["status"] == "todo" else f"The story “{story['title']}” goes on", about="story")
+            self._tell(f"The story “{story['title']}” begins" if story["status"] == "todo" or (self.by_pull and not story["branch"]) else f"The story “{story['title']}” goes on", about="story")
         self._tell_checks()
         story = self.book.update(story["id"], status="doing", began=story["began"] or time.time(), why="", base=story["base"] or self._base)
         o.live.tell(story=story["id"], goal=story["title"])
@@ -697,7 +880,7 @@ class StoryLoop:
                             return result
                         story = self._read(story["id"])
                 elif self.by_pull and ((back and back.result == CONFLICTS) or not story["built"]):
-                    both = self._bring_in(story)
+                    both = self._bring_in(story) or both
                     turns.extra = conflict_with(self._base, both) if both else turns.extra
                 in_copy = bool(back and back.said is not None)
                 back = None
@@ -729,6 +912,8 @@ class StoryLoop:
                         return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
                     story = self.book.update(story["id"], built=o.head_sha())
                     self.book.opened_by(story["id"], [found for found in map(_question_digest, self._open()) if found not in opened])
+                    if o._pause_requested and not o.hand:
+                        return "stopped"  # the next run delivers it
                 turns.extra = ""
                 if turns.comments.waiting():
                     back = Verdict(COMMENTS)
@@ -739,6 +924,11 @@ class StoryLoop:
                 if story["upon"] and not self.book.goes_before(story["id"]):
                     continue  # what was under it is merged, or out of the way
                 story = self._on_top_of_the_last(self._beside_what_is_merged(story))
+                if story["beside"]:
+                    story, both, title = self._join(story)
+                    if both:
+                        turns.extra = conflict_beside(title, both) if title else conflict_with(self._base, both)
+                        continue
                 line = self._line.open
                 first = self._before(story)
                 if first:
@@ -927,6 +1117,35 @@ class StoryLoop:
             return story
         return self._takes(story, made, {"story": last.story, "sha": last.sha, "made": ""}, f"the work of “{self._read(last.story)['title']}” too, so CI can have both at the same time", push=push)
 
+    def _join(self, story: Story) -> Tuple[Story, List[str], str]:
+        """It was built at the same time as others, so it does not have what is merged since, nor what goes before it now. Git
+        brings that together, or an agent when both changed the same places: then these files are returned, and the title of the
+        story that they are from when that one is not merged yet."""
+        o, line = self.o, self._line.open
+        last = line[-1] if line and self._merges and self._github and self._github.stacks else None
+        if story["upon"] or (line and (last is None or last.back or self._line.stuck or len(line) >= self._room)):
+            return story if line and not story["upon"] else self.book.update(story["id"], beside=False), [], ""
+        if not last and not self._fetch():
+            return story, [], ""
+        what, title = (last.sha, str(self._read(last.story)["title"])) if last else (self._there, "")
+        if o._is_settled(what, story["built"]):
+            return self.book.update(story["id"], beside=False), [], ""
+        if not self._on_branch(story):
+            return story, [], ""
+        both, problem = self._merge_into(story, what)
+        if problem:
+            self._tell(f"{story['branch']} did not get {f'the work of “{title}”' if title else f'what is new on {self._base}'}: {problem}", "warn")
+            return story, [], ""
+        self._moved()
+        made = o.head_sha()
+        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
+        self._tell(f"{story['branch']} has {f'the work of “{title}”' if title else f'what was merged into {self._base} since'} too" + (f". Both changed {listed(both)}, so an agent brings that together" if both else ""), "warn" if both else "info", about="push")
+        story = self.book.update(
+            story["id"], beside=False, upon={"story": last.story, "sha": last.sha, "made": ""} if last else None,
+            **({"built": "", "stage": ""} if both else {"built": made, **({"unchecked": made} if story["unchecked"] else {})}),
+        )  # fmt: skip
+        return story, both, title if last else ""
+
     def _takes(self, story: Story, made: str, upon: Dict[str, Any], what: str, *, push: bool) -> Story:
         """The branch of the story goes on to the commit `made`, which it is part of. It stays as it was when git does not do that."""
         o = self.o
@@ -1064,6 +1283,8 @@ class StoryLoop:
         line = self._line.and_also(*more)
         now = self._as_ci_is(line)
         held = [number for number, then in self._held.items() if then == now and self._read(number)["stage"] == "later"]
+        held += self._hands.stories
+        held += [s["id"] for s in self.book.read()["stories"] if s["hand"] or (self._several() and self._for_a_hand(s))]
         story = self.book.next(here=self.o.current_branch() if self.by_pull else "", ahead=[*(watch.story for watch in line), *held], under=self._under_the_next(line))
         if story and not story["built"] and not self._holds_up(story):
             waits = sum(s["status"] == "doing" and s["stage"] == "later" for s in self.book.read()["stories"])

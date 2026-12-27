@@ -17,7 +17,7 @@ import socketserver
 import threading
 import time
 import urllib.parse
-from typing import Any, Collection, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Collection, Dict, Iterator, List, Optional, Set, Tuple
 
 from .state import atomic_write_bytes, atomic_write_json, encodable, git_dir, make_state_dir, read_json_or_set_aside
 
@@ -282,6 +282,7 @@ class DecisionStore:
             self.answers_path = self.root / "answers.json"
         # The answers that this turn's prompt has, each with its `item`, by the digest of the question.
         self._handed: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self._lent: Set[str] = set()  # the answered ones of the project, in the store of another worktree
 
     def _read_items(self) -> Tuple[List[Dict[str, Any]], bool]:
         """The decisions, and whether the file could be understood."""
@@ -476,6 +477,31 @@ class DecisionStore:
         }
         warning = self._record({item_id: entry})
         return {**entry, "warning": warning} if warning else entry
+
+    def take_from(self, project: "DecisionStore", *, items: bool, answers: bool) -> None:
+        """This one is of another worktree. It gets the files of the project that do not come with the commits. What an agent asks here
+        goes back with `give_to`."""
+        make_state_dir(self.repo_root / ".overseer")
+        there = project.load_items() if items else []
+        if there:
+            self.items_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self.items_path, there)
+        known = project.load_answers() if answers else {}
+        if known:
+            self._record(known)
+        self._lent = {_question_digest(pair["item"]) for pair in self.open_and_answered()[1]}
+
+    def give_to(self, project: "DecisionStore") -> None:
+        """The questions that the project does not have yet. Those whose answer an agent has applied here go from its list too."""
+        with _answers_lock(project.repo_root / ".overseer" / "answers.lock"):
+            there, readable = project._read_items()
+            asked, ids = {_question_digest(item) for item in there}, {str(item.get("id")) for item in there}
+            here, sound = self._read_items()
+            applied = self._lent - {_question_digest(item) for item in here} if sound else set()
+            kept = [item for item in there if _question_digest(item) not in applied]
+            new = [item for item in here if _question_digest(item) not in asked and str(item.get("id")) not in ids]
+            if readable and (new or len(kept) < len(there)):
+                atomic_write_json(project.items_path, [*kept, *new])
 
     def withdraw(self, item_id: str) -> None:
         """Takes back an answer that no agent was given yet, so that the decision is open again."""

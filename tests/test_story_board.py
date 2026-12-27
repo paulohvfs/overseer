@@ -316,6 +316,13 @@ class TestCommands(BoardCase):
         self.assertEqual(self.do("checks ci", running=True), "  ✓ The checks of a pull request run only in CI  From the next checks on")
         self.assertEqual(self.do("checks copy"), "  ✓ The checks of a pull request run in a copy of the project, and the agents go on meanwhile")
         self.assertIn("Usage: /stories checks <here|copy|ci>", self.do("checks nowhere"))
+        for wrong in ("agents", "agents 4", "agents many"):
+            self.assertIn("Usage: /stories agents <1|2|3>", self.do(wrong))
+        self.assertIn("each a story of its own  It takes pull requests that Overseer merges", self.do("agents 2"))
+        self.do("merge overseer")
+        self.assertEqual((self.do("agents 3"), self.book.read()["agents"]), ("  ✓ Up to 3 agents build at the same time, each a story of its own  In a nonstop run", 3))
+        self.assertEqual((self.do("agents 1"), self.book.read()["agents"]), ("  ✓ One agent builds after the other", 1))
+        self.do("merge me")
         self.assertEqual(self.do("epic add Boats | They come home."), "  ✓ Added: “Boats” is epic 3 now  /stories epics")
         self.assertEqual(self.do("epic down 3"), "  ✓ Moved: “Boats” is epic 4 now  /stories epics")
         self.assertEqual(self.do("epic UP 4", shell=True), "  ✓ Moved: “Boats” is epic 3 now  overseer stories epics")
@@ -462,14 +469,14 @@ class TestShell(CliCase):
         self.assertEqual((code, "overseer continue --stories --always" in err), (2, True), err)
 
     def test_continue_with_stories(self) -> None:
-        self.run_("continue", "--stories", "--always", "--deliver", "pr", "--merge", "overseer")
+        self.run_("continue", "--stories", "--always", "--deliver", "pr", "--merge", "overseer", "--agents", "2")
         self.assertEqual((self.loops[-1]["stories"], self.loops[-1]["always"], self.loops[-1]["max_steps"]), (True, True, None))
         told = self.told()
-        self.assertEqual((told["way"], told["deliver"], told["merge"]), ("stories", "pr", "overseer"))
+        self.assertEqual((told["way"], told["deliver"], told["merge"], told["agents"]), ("stories", "pr", "overseer", 2))
         self.run_("continue")
         self.assertFalse(self.loops[-1]["stories"])
         ran = len(self.loops)
-        for wrong in (["--deliver", "pr"], ["--stories", "a goal"], ["--stories", "--max-steps", "2"], ["--stories", "--deliver", "ftp"]):
+        for wrong in (["--deliver", "pr"], ["--agents", "2"], ["--stories", "--agents", "4"], ["--stories", "a goal"], ["--stories", "--max-steps", "2"], ["--stories", "--deliver", "ftp"]):
             self.assertEqual(self.run_("continue", *wrong)[0], 2, wrong)
         self.assertEqual(len(self.loops), ran)
 

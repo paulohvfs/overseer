@@ -4,7 +4,7 @@ A run can go **step by step**, following [the guide](how-it-works.md#the-guide-o
 
 Story by story, the work has two sizes. An **epic** is a larger result that you want, such as "People can pay online". The phases of your guide become epics by themselves, and you add your own. A **story** is a small piece of an epic that works by itself.
 
-Epics are built one at a time, in their order. An agent first writes out all that there will be. When the turn of the epic comes, another turn divides it into stories by that text, and the agents build those one after the other. Only they read the code. Each story is written, checked and reviewed like every other work of a run, and delivered before the next one begins.
+Epics are built one at a time, in their order. An agent first writes out all that there will be. When the turn of the epic comes, another turn divides it into stories by that text, and the agents build those one after the other. Only they read the code. Each story is written, checked and reviewed like every other work of a run, and they are delivered in their order. A nonstop run can also have [several agents](#how-they-are-delivered) build at the same time.
 
 [Start](#start) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [Comments](#comments) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
 
@@ -158,7 +158,7 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 
 - Each commit is sent there with `git push`, with its history, into `.overseer-checks/` in your home directory. That folder stays, so what the checks install or build there is used again. What Git ignores, such as `.env`, is not sent, and neither are the files of Git LFS.
 - Overseer uses your own `ssh`, with its configuration and keys, and keeps no key or password. Log in once from a terminal first.
-- Install there what the checks need, once. They run in your login shell, so what is only in the `PATH` of your profile is found. On Windows they run in Linux when it is installed (`wsl --install`), or else in the shell of Git for Windows.
+- Install there what the checks need, once. They run in your login shell, so what is only in the `PATH` of your profile is found. On Windows they run in Linux when it is installed (`wsl --install`), or else in the Bash of Git for Windows.
 - When that computer does not answer, or the connection ends in the middle, the checks run here at once, and the next ones go there again. The panel says so. Only checks that ran to their end count.
 - The first time, checks that fail there run here too. If they pass here, something is missing there: they stay here, or with All on the others, and Overseer says so. Choose that computer again once it is fixed.
 
@@ -173,6 +173,18 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 - If your repository allows nothing but rebase merges, the second one goes to CI once the first one is merged.
 - When there is nothing left to build, the run waits for CI. A story that you add then, or an answer that you give, begins at once.
 
+**Several agents at the same time.** One agent builds, and the next story begins after that. With "Agents at the same time" on 2 or 3, each of them builds a story of its own meanwhile, and has it reviewed. You choose it where you start a run, on the team card while one goes on, or in the terminal.
+
+- Each works in a worktree of its own, in the private folder of Overseer for the project (`~/.local/state/overseer/projects/<id>/hands/`). It is made once, with what Git ignores, such as installed packages and `.env`, and it stays for the next story. Your own folder is free meanwhile.
+- They push nothing and run no checks of the project. The run takes what each one built, puts it on top of what was built before it, has it checked in a copy or in CI, and merges it, one after the other as before.
+- Two stories may change the same lines. The one that is ready later goes back to an agent then, which brings the two together, and that is checked and reviewed again.
+- A story that needs what another one makes ("After …") waits for it. The agent that divides an epic writes down which ones do, and the plan shows it, so you can have it changed before you approve it.
+- Each one takes another agent if it can, and the review of a story goes to one that did not build it. Two that build use up the limits about twice as fast. With only one agent left the stories still go side by side, with that one in each.
+- After a new `verify_command`, the first story is built alone, until its checks passed in a copy once.
+- It is for a nonstop run, with pull requests that Overseer merges, and checks that run in a copy or in CI. Otherwise one builds after the other, and Overseer says why.
+- What uses something outside the folder, such as a database or a fixed port, is shared by all of them. Leave it at 1 if two would get in each other's way.
+- `/pause` lets each one end its turn, and `/stop` stops all of them. The next run goes on where each one was.
+
 Overseer merges only the commit that was approved here and passed there, with the rules of your repository: it does not get around a protected branch. If GitHub asks for something else, such as the approval of a person, the pull request waits for you.
 
 This needs [the GitHub CLI](https://cli.github.com) (`gh`), logged in with an account that may push. On another service, or without `gh`, Overseer pushes the branch and shows the link where you open the pull request; then you merge it yourself.
@@ -183,6 +195,7 @@ From the terminal:
 overseer continue --stories --deliver pr --merge you
 overseer stories deliver main
 overseer stories checks copy
+overseer stories agents 2
 ```
 
 ## When one needs you
@@ -224,6 +237,7 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories merged <number>` | Says that you merged a branch that Overseer cannot look at |
 | `/stories deliver <main\|pr>` / `/stories merge <you\|overseer>` | Changes how they are delivered, and who merges |
 | `/stories checks <here\|copy\|ci>` | Runs the checks of a pull request in the project, in a copy while the agents go on, or only in CI |
+| `/stories agents <1\|2\|3>` | How many agents build at the same time, each a story of its own |
 | `/stories computer <name\|here\|all>` | Has the checks in a copy run on another computer of yours, here again, or on all of them. Without a name it shows them |
 | `/stories computer add <name> <address>` / `remove <name>` | Adds a computer, by what you type after `ssh`, or takes one out |
 

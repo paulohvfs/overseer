@@ -52,6 +52,22 @@ class DecisionStoreCase(unittest.TestCase):
             self.store.answer("theme", "zzz")
         self.assertEqual(self.store.load_answers()["theme"]["option"], "a")
 
+    def test_what_another_worktree_settles_and_asks(self) -> None:
+        other = DecisionStore(self.root.parent / "worktree")
+        self._items([{"id": name, "title": name, "options": ["dark", "light"]} for name in ("theme", "size", "name")])
+        for name in ("theme", "size"):
+            self.store.answer(name, "dark")
+        other.take_from(self.store, items=True, answers=True)
+        self.assertEqual([[one.get("id") or one["item"]["id"] for one in part] for part in other.open_and_answered()], [["name"], ["theme", "size"]])
+        # An agent applies one of them there, takes an open one out that was not its to take, and asks something
+        other.items_path.write_text(json.dumps([{"id": "size", "title": "size", "options": ["dark", "light"]}, {"id": "bell", "title": "bell"}]), encoding="utf-8")
+        other.give_to(self.store)
+        self.assertEqual([item["id"] for item in self.store.load_items()], ["size", "name", "bell"])
+        # What cannot be read says nothing
+        other.items_path.write_text("[{", encoding="utf-8")
+        other.give_to(self.store)
+        self.assertEqual([item["id"] for item in self.store.load_items()], ["size", "name", "bell"])
+
     def test_decision_without_a_list_accepts_free_text(self) -> None:
         for options in ({}, {"options": []}, {"options": 5}):
             with self.subTest(options=options):

@@ -51,7 +51,7 @@ class SessionStore:
         self.repo_root = repo_root.resolve()
         self.root = self.repo_root / ".overseer"
         self.session_path = self.root / "session.json"
-        self.turns_dir = self.root / "runs"
+        self.runs_dir = self.turns_dir = self.root / "runs"
         self._on_set_aside = on_set_aside
         self._guard = guard_for(self.root)
         # As last read or written, and under which taking of the repository: a turn may delete the file.
@@ -152,9 +152,23 @@ class SessionStore:
             self.save(data)
         return data["turn_count"]
 
+    def keep_turns_in(self, runs: pathlib.Path, name: str) -> None:
+        """For a worktree that may be taken away: the files of its turns are in a folder of those of the project."""
+        self.runs_dir, self.turns_dir = runs, runs / name
+        with self._guard.hold(), contextlib.suppress(OSError):
+            data = self.load()
+            last = max((int(path.name.split("-")[1]) for path in self.turns_dir.glob("turn-*-*-out.md") if path.name.split("-")[1].isdigit()), default=0)
+            if data["turn_count"] < last:  # another worktree was there before
+                self.save({**data, "turn_count": last})
+
+    def log_name(self, path: pathlib.Path) -> str:
+        """What the panel calls the log of a turn."""
+        return path.relative_to(self.runs_dir).as_posix()
+
     def ensure_turns_dir(self) -> None:
         """Prompts, answers, logs and patches quote the repository and the conversation."""
         make_state_dir(self.root)  # first: a parent created on the way would have the default mode
+        private_dir(self.runs_dir)
         private_dir(self.turns_dir)
 
     def prune_turns_dir(self) -> None:

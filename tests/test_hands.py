@@ -1,0 +1,409 @@
+"""Several agents that build stories at the same time, each in a worktree of its own."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import sys
+import threading
+
+from typing import Any, Callable, Dict, List, Optional
+from unittest import mock
+
+from overseer import hand_loop, hands, history, live, panel
+from overseer.providers import ProviderResult
+from overseer.state import _pid_alive
+
+from .helpers import Harness, git, system_path, wait_for
+from .test_story_run import StoryCase, a_plan, title_in
+
+PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
+
+
+class InProcess:
+    """The program of a hand as a thread, so that its agents are functions of the test."""
+
+    def __init__(self, case: "HandCase", root: pathlib.Path, told: Dict[str, Any]) -> None:
+        self.h = case.h.in_worktree(root)
+        self.h.calls, self.h.prompts = case.h.calls, case.h.prompts
+        self.h.new_overseer(case.builds, verify_command=case.command)
+        self.code: Optional[int] = None
+        self._thread = threading.Thread(target=self._run, args=(told,), daemon=True)
+        case.programs.append(self)
+        self._thread.start()
+
+    def _run(self, told: Dict[str, Any]) -> None:
+        self.code = 3
+        self.code = hand_loop.work(self.h.ov, told)
+
+    def poll(self) -> Optional[int]:
+        return None if self._thread.is_alive() else self.code
+
+    def end(self) -> None:
+        self._thread.join(10)
+
+
+class HandCase(StoryCase):
+    command = "true"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.programs: List[InProcess] = []
+        self.when: Dict[str, Callable[[Harness, str], object]] = {}  # by title: what happens while an agent builds it
+        self.who: Dict[str, List[str]] = {}
+        turn = self.turn
+
+        def builds(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            pathlib.Path(f"{out}.log").touch()
+            if role.startswith("implement") and "nothing beyond it" in prompt:
+                self.who.setdefault(title_in(prompt), []).append(provider)
+                self.when.get(title_in(prompt), lambda _h, _p: None)(h, prompt)
+            return turn(h, provider, role, prompt, out)
+
+        self.builds = builds
+        for module, name, value in ((hands, "_Process", lambda root, told: InProcess(self, root, told)), (hand_loop, "FETCH_AGAIN_SECONDS", 0.05), ):
+            patched = mock.patch.object(module, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        tick = mock.patch("overseer.story_loop.HANDS_LOOK_SECONDS", 0.02)
+        tick.start()
+        self.addCleanup(tick.stop)
+        self.book.choose(deliver="pr", merge="overseer", checks="copy", agents=2)
+        self.checks()
+
+    def checks(self, command: str = "true") -> None:
+        self.command = command
+        self.h.new_overseer(self.builds, verify_command=command)
+        self.book.tried_in_copy(command, True)
+
+    def together(self, *titles: str) -> List[str]:
+        """Each of these waits until an agent works on all of them. Returns those that did not wait in vain."""
+        there, met = set(), []
+
+        def meets(title: str) -> Callable[[Harness, str], None]:
+            def wait(_h: Harness, _prompt: str) -> None:
+                there.add(title)
+                if wait_for(lambda: there.issuperset(titles)):
+                    met.append(title)
+
+            return wait
+
+        self.when.update({title: meets(title) for title in titles})
+        return met
+
+    def all_done(self, *titles: str) -> None:
+        said = self.h.notices() + "".join(f"\n--- hand\n{one.h.notices()}" for one in self.programs)
+        self.assertEqual(self.status(), dict.fromkeys(titles, "done"), said)
+        self.assertEqual(git(self.h.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines(), ["main"], said)
+        self.assertEqual((self.h.origin_ref(), git(self.h.repo, "status", "--porcelain")), (self.h.head(), ""), said)
+        self.assertEqual([(s["unchecked"], s["hand"], s["beside"], s["upon"]) for s in self.book.read()["stories"]], [("", 0, False, None)] * len(titles))
+
+
+class TestHands(HandCase):
+    def test_two_stories_are_built_at_the_same_time(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        met = self.together(PIER, BELL)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(sorted(met), [PIER, BELL])
+        self.assertNotEqual(self.who[PIER], self.who[BELL])  # not the same agent twice while there is another one
+        self.assertTrue({"light-the-pier.txt", "ring-the-bell.txt"}.issubset(self.h.origin_files()))
+        self.assertEqual(len(self.h.review_prompts()), 2)
+        self.assertEqual(live.known_projects(), [])
+        self.assertEqual(self.h.notices().count("Following PLAN.md"), 1)
+        self.assertIn(f"The story “{PIER}” begins", self.h.notices())
+        ended = self.h.out.getvalue().split("── Done ")[1]
+        self.assertIn("  2 steps, 2 commits, all approved and pushed.", ended)
+        self.assertEqual((ended.count("built 1"), ended.count("reviewed 1"), ended.count("planned")), (2, 2, 1), ended)
+
+    def test_an_agent_brings_together_what_both_changed(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        brought = self.h.root / "brought-together"
+        self.checks(f"until [ -e {brought} ]; do sleep 0.05; done")  # so that the first is not merged before
+        met = self.together(PIER, BELL)
+        again: List[str] = []
+
+        def notes(title: str) -> None:
+            before = self.when[title]
+
+            def writes(h: Harness, prompt: str) -> None:
+                path = h.repo / "NOTES.md"
+                if "conflict markers" in prompt:
+                    again.append(prompt)
+                    path.write_text(f"{PIER}\n{BELL}\n", encoding="utf-8")
+                    brought.touch()
+                    return
+                before(h, prompt)
+                path.write_text(f"{title}\n", encoding="utf-8")
+
+            self.when[title] = writes
+
+        notes(PIER), notes(BELL)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((sorted(met), len(again)), ([PIER, BELL], 1), self.h.notices())
+        self.assertIn("`NOTES.md`", again[0])
+        self.assertIn("was built at the same time as this story and goes before it", again[0])
+        self.assertEqual(git(self.h.origin, "show", "main:NOTES.md").splitlines(), [PIER, BELL])
+        self.assertEqual(len(self.h.review_prompts()), 3)
+
+    def test_what_is_ready_is_merged_while_an_agent_still_works(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        merged: List[bool] = []
+        self.when[BELL] = lambda _h, _p: merged.append(wait_for(lambda: self.status()[PIER] == "done", 30))
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(merged, [True])
+        self.assertIn("overseer/ring-the-bell has what was merged into main since too", self.h.notices())
+        self.assertEqual(len(self.h.review_prompts()), 2)  # git brought it together, so nobody reads it again
+
+    def test_a_conflict_with_what_is_merged_goes_to_an_agent(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        again: List[str] = []
+
+        def writes(title: str) -> Callable[[Harness, str], None]:
+            def notes(h: Harness, prompt: str) -> None:
+                if "conflict markers" in prompt:
+                    again.append(prompt)
+                elif title == BELL:
+                    self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 30))
+                (h.repo / "NOTES.md").write_text(f"{PIER}\n{BELL}\n" if again else f"{title}\n", encoding="utf-8")
+
+            return notes
+
+        self.when = {PIER: writes(PIER), BELL: writes(BELL)}
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(len(again), 1)
+        self.assertIn("other work was merged into main", again[0])
+        self.assertEqual(git(self.h.origin, "show", "main:NOTES.md").splitlines(), [PIER, BELL])
+
+    def test_a_story_that_needs_another_one_waits_for_it(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.book.choose(agents=1)
+        self.book.choose(way="stories")
+        first, second = self.book.add(PIER), self.book.add(BELL)
+        self.book.update(second["id"], after=[first["id"]])
+        self.book.choose(agents=2)
+        self.plans = []
+        self.when[BELL] = lambda h, _p: self.assertTrue((h.repo / "light-the-pier.txt").exists())
+        self.go(always=True)
+        self.assertEqual(self.status(), {PIER: "done", BELL: "done"}, self.h.notices())
+        self.assertEqual(self.built(), [PIER, BELL])
+
+    def test_after_a_stop_each_story_goes_on_where_it_was(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        places: Dict[str, List[str]] = {PIER: [], BELL: []}
+        met = self.together(PIER, BELL)
+
+        def stops(title: str, before: Callable[[Harness, str], object]) -> Callable[[Harness, str], None]:
+            def turn(h: Harness, prompt: str) -> None:
+                places[title].append(str(h.repo))
+                if len(places[title]) == 1:
+                    before(h, prompt)
+                    (h.repo / f"half-{len(title)}.txt").write_text("half\n", encoding="utf-8")
+                    self.h.ov.handle_live_line("/stop")
+                    self.assertTrue(wait_for(h.ov._stop_is_requested))
+
+            return turn
+
+        self.when = {title: stops(title, before) for title, before in self.when.items()}
+        self.go(always=True)
+        self.assertEqual(sorted(met), [PIER, BELL])
+        self.assertEqual(set(self.status().values()), {"doing"}, self.h.notices())
+        self.assertEqual(sorted(s["hand"] for s in self.book.read()["stories"]), [1, 2])
+        self.assertEqual(self.h.origin_files(), ["PLAN.md", "README.md"])
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual({title: len(set(found)) for title, found in places.items()}, {PIER: 1, BELL: 1})  # in the same worktree
+        self.assertTrue({f"half-{len(PIER)}.txt", f"half-{len(BELL)}.txt"}.issubset(self.h.origin_files()))
+
+    def test_a_pause_lets_each_agent_end_its_turn(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.together(PIER, BELL)
+        before = self.when[BELL]
+
+        def pauses(h: Harness, prompt: str) -> None:
+            before(h, prompt)
+            self.h.ov.handle_live_line("/pause")
+
+        self.when[BELL] = pauses
+        self.go(always=True)
+        self.assertEqual(sorted(self.built()), [PIER, BELL])
+        self.assertIn("2 agents end their turns first", self.h.notices())
+        self.assertEqual(self.h.ov.store.read_lock(), None)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(sorted(self.built()), [PIER, BELL])  # nothing was written twice
+
+    def test_a_story_that_needs_the_user_does_not_hold_the_others(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: which colour does the lamp have?"]}
+        run = self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done", LAMP: "done"}, 40), self.h.notices())
+        [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
+        self.assertEqual((story["hand"], story["why"]), (0, "which colour does the lamp have?"))
+        self.book.reply(story["id"], "Red")
+        run.join(40)
+        self.all_done(PIER, BELL, LAMP)
+
+    def test_a_message_reaches_the_agent_where_it_works(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.together(PIER, BELL)
+        before, found = self.when[BELL], []
+
+        def says(h: Harness, prompt: str) -> None:
+            before(h, prompt)
+            who = self.who[BELL][-1]
+            live.send_request(self.h.repo, "prompt", about=h.ov.messages.add("Use blue", to=who).id, to=who)
+            found.append(wait_for(lambda: "Queued" in h.notices()))
+
+        self.when[BELL] = says
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(found, [True])
+
+    def test_a_program_that_falls_twice_leaves_its_story_to_the_user(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+
+        def falls(_h: Harness, _prompt: str) -> None:
+            raise KeyboardInterrupt  # as nothing in a turn is caught
+
+        self.when[PIER] = falls
+        with mock.patch("threading.excepthook"):
+            self.in_background()
+            self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 40), self.h.notices())
+        self.assertEqual(self.built().count(PIER), 2)
+        [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
+        self.assertIn("It could not be finished", story["why"])
+
+    def test_the_panel_and_the_terminal_show_all_of_them(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.together(PIER, BELL)
+        before, seen = self.when[BELL], {}
+
+        def looks(h: Harness, prompt: str) -> None:
+            before(h, prompt)
+            with mock.patch.object(panel, "owner_is_running", lambda _owner: True):
+                project = panel.Project(self.h.repo)
+                project._usage.get = lambda: {"quotas": self.h.ov.quotas(self.h.ov.preflight()), "env": {}, "problems": []}  # type: ignore[method-assign]
+                seen.update(project.overview(), brief=project.brief(), seen=project.seen())
+                seen["turn"] = project.turn_detail(self.who[PIER][0])["turn"]
+            at = self.h.out.tell()
+            self.h.ov.stories_command("", color=False)
+            self.h.out.seek(at)
+            seen["rows"] = self.h.out.read()
+
+        self.when[BELL] = looks
+        meets = self.when[PIER]
+        self.when[PIER] = lambda h, prompt: (meets(h, prompt), wait_for(lambda: "rows" in seen))  # it still works then
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        numbers = {s["title"]: s["id"] for s in self.book.read()["stories"]}
+        self.assertEqual({(w["story"], w["provider"], w["phase"], w["role"]) for w in seen["works"]}, {(numbers[title], self.who[title][0], "turn", "implement") for title in (PIER, BELL)})
+        self.assertEqual({w["hand"] for w in seen["works"]}, {1, 2})
+        self.assertEqual({a["name"] for a in seen["agents"] if a["state"] == "working"}, {self.who[PIER][0], self.who[BELL][0]})
+        self.assertEqual([a["next"] for a in seen["agents"] if a["state"] == "working"], ["", ""])
+        self.assertEqual((seen["brief"]["phase"], seen["seen"]["stuck"], seen["stories"]["agents"]), ("turn", "", 2))
+        self.assertTrue(seen["turn"]["running"])
+        self.assertEqual((seen["turn"]["story"], seen["turn"]["log"].split("/")[0]), (PIER, f"hand-{seen['turn']['hand']}"))
+        self.assertEqual(seen["rows"].count(" writes ─ Review ─ Check ─ Merge"), 2, seen["rows"])
+        self.assertNotIn("not finished", seen["rows"])
+        # Afterwards each commit is told with the agent that made it
+        done = history.done_since(0, self.h.repo / ".overseer", self.h.ov._git_bytes)
+        self.assertEqual((done["built"], done["approved"]), (2 + sum(role == "plan" for _who, role in self.h.calls), 2))
+
+    def test_one_agent_again_takes_the_worktrees_away(self) -> None:
+        self.plans = [a_plan(PIER, BELL), a_plan(LAMP)]
+        self.when[BELL] = lambda _h, _p: self.book.choose(agents=1)
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(hands.hand_roots(self.h.repo), {})
+        self.assertEqual(git(self.h.repo, "worktree", "list").count("\n"), 0)
+
+    def test_it_says_why_one_builds_after_the_other(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.book.choose(checks="here")
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.programs, [])
+        self.assertEqual(self.h.notices().count("One agent builds after the other, because the checks do not run in a copy of the project"), 1)
+
+
+# The CLI of an agent, as far as a story needs it. It builds once another one builds too, and `sleeps` it never ends.
+BUILDS = r'''#!{python}
+import os, pathlib, re, sys, time
+args = sys.argv[1:]
+if args[:1] == ["usage"]:
+    sys.exit(0)
+there = pathlib.Path({there!r})
+prompt = " ".join(args)
+if (there / "sleeps").exists():
+    (there / "pid").write_text(str(os.getpid()))
+    time.sleep(600)
+title = (re.findall(r"nothing beyond it: \*\*(.+?)\*\*", prompt) or [""])[-1]
+said = "It is fine.\n\nOVERSEER_REVIEW: APPROVED\n"
+if title and "Cross-Review" not in prompt:
+    name = title.lower().replace(" ", "-")
+    (there / name).write_text(os.getcwd())
+    until = time.time() + 30
+    while time.time() < until and len(list(there.iterdir())) < 2:
+        time.sleep(0.05)
+    pathlib.Path(name + ".txt").write_text("%d\n" % len(list(there.iterdir())))
+    said = "It is there.\n\nSuggested commit: feat: " + title.lower() + "\nOVERSEER_NEXT: DONE\n"
+if "-o" in args:
+    pathlib.Path(args[args.index("-o") + 1]).write_text(said)
+else:
+    sys.stdout.write(said)
+'''
+
+
+class TestAsPrograms(HandCase):
+    """With the real program of a hand, and CLIs that are programs too."""
+
+    def setUp(self) -> None:
+        begins = hands._Process
+        super().setUp()
+        there, bins = self.h.root / "there", self.h.root / "bin"
+        there.mkdir()
+        bins.mkdir(exist_ok=True)
+        for name in ("claude", "codex", "agy"):
+            (bins / name).write_text(BUILDS.format(python=sys.executable, there=str(there)), encoding="utf-8")
+            (bins / name).chmod(0o755)
+        self.there = there
+        for patched in (
+            mock.patch.object(hands, "_Process", begins),
+            mock.patch.dict("os.environ", {**self.h.env, "HOME": str(self.h.home), "PATH": f"{bins}{os.pathsep}{system_path()}", "OVERSEER_LIVE_MESSAGES": "off", "NO_COLOR": "1"}),
+        ):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def said(self) -> str:
+        return self.h.notices() + "".join(f"\n--- {path}\n{path.read_text(encoding='utf-8')}" for path in self.root.rglob(hands.LOG_NAME))
+
+    def test_two_of_them_build_side_by_side(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "done"}, 25), self.said())
+        self.assertEqual([git(self.h.origin, "show", f"main:{name}.txt") for name in ("light-the-pier", "ring-the-bell")], ["2", "2"], self.said())
+        places = {path.read_text(encoding="utf-8") for path in self.there.iterdir()}
+        self.assertEqual({pathlib.Path(place).name for place in places}, {self.h.repo.name})
+        self.assertEqual(len(places), 2)
+        self.assertEqual({(t["hand"], t["role"]) for t in history.turns_of(self.h.repo / ".overseer") if t["role"] != "plan"}, {(1, "implement"), (1, "review"), (2, "implement"), (2, "review")})
+
+    def test_nothing_goes_on_without_the_run(self) -> None:
+        (self.there / "sleeps").touch()
+        root = hands.hand_root(self.h.repo, 1)
+        assert root is not None
+        story = self.book.add(PIER)
+        self.book.choose(way="stories")
+        many = hands.Hands(self.h.repo, self.h.ov._git_bytes)
+        many.begin(1, story["id"], self.h.head(), of=1, base="main", remote="origin", no_review=False, run_verify=False, cross_review=True, cooldowns={}, pinned="")
+        [hand] = many.busy
+        self.addCleanup(hand.program.end)
+        self.assertTrue(wait_for(lambda: (self.there / "pid").exists(), 30), self.said())
+        [agent] = [int((self.there / "pid").read_text())]
+        hand.program._proc.stdin.close()  # as when the run was killed
+        self.assertTrue(wait_for(lambda: hand.is_over, 30), self.said())
+        self.assertFalse(_pid_alive(agent))
+        self.assertIn("The run is gone", self.said())

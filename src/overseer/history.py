@@ -17,11 +17,13 @@ from .live import keep_json, project_dir, read_json
 from .providers import parse_review_verdict
 from .specialists import SPECIALISTS
 from .state import finite_number
+from .stories import SECONDS_FOR_ALL
 
 MOST_MISSED = 1000  # turns and commits that are told to somebody who comes back
 COMMIT_SECONDS = 600.0  # after a turn, for a slow commit hook
 AWAY_SECONDS = 600.0  # without a word from the user
 REVIEWS = ("review", "re_review", "final_review")
+_HAND_RE = re.compile(r"^hand-(\d+)$")
 _LOG_RE = re.compile(r"^turn-(\d+)-([\w.-]+)-out\.md\.log$")
 _LABELS = {profile.label: role for role, profile in SPECIALISTS.items()}
 _STATUS_RE = re.compile(r"^(?:status|spec|verdict|quality|review|OVERSEER_REVIEW)\b[\s:]*(?:DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT|APPROVED|REJECTED|[\W_]+)?[\s.:;,-]*", re.IGNORECASE)
@@ -36,14 +38,21 @@ def turns_of(state_dir: pathlib.Path, provider: str = "", limit: int = 60) -> Li
     """The turns whose logs are still kept, the last one first."""
     runs = state_dir / "runs"
     found: List[Tuple[float, str, int, str]] = []
-    with contextlib.suppress(OSError):
-        for path in runs.iterdir():
+    for folder in (runs, *(path for path in _in(runs) if _HAND_RE.match(path.name))):  # with those of the agents that build next to each other
+        for path in _in(folder):
             named = _LOG_RE.match(path.name)
             if named and (not provider or named.group(2) == provider):
                 prompt = path.with_name(path.name.replace("-out.md.log", "-prompt.md"))
                 with contextlib.suppress(OSError):
-                    found.append(((prompt if prompt.exists() else path).stat().st_mtime, path.name, int(named.group(1)), named.group(2)))
+                    found.append(((prompt if prompt.exists() else path).stat().st_mtime, path.relative_to(runs).as_posix(), int(named.group(1)), named.group(2)))
     return [_turn(runs, *item) for item in sorted(found, reverse=True)[:limit]]
+
+
+def _in(folder: pathlib.Path) -> List[pathlib.Path]:
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
 
 
 def _turn(runs: pathlib.Path, began: float, log: str, number: int, provider: str) -> Dict[str, Any]:
@@ -56,8 +65,9 @@ def _turn(runs: pathlib.Path, began: float, log: str, number: int, provider: str
     with contextlib.suppress(OSError):
         ended = out.stat().st_mtime if answer else None
     verdict = parse_review_verdict(answer) if about["role"] in REVIEWS else ""
+    hand = _HAND_RE.match(out.parent.name)
     return {
-        "turn": number, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": opening_of(answer),
+        "turn": number, "hand": int(hand.group(1)) if hand else 0, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": opening_of(answer),
         **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step", "story")},
     }
 
@@ -130,14 +140,24 @@ def work_of(turns: List[Dict[str, Any]], commits: List[Dict[str, Any]]) -> List[
     sent something back, and the commits that no turn made."""
     found, left = [], sorted(commits, key=lambda c: c["at"])
     turns = sorted(turns, key=lambda t: t["began"])
-    for turn, after in zip(turns, [*(t["began"] for t in turns[1:]), math.inf]):
-        mine: List[Dict[str, Any]] = []
-        if turn["role"] not in REVIEWS and turn["ended"]:
+    made: Dict[int, List[Dict[str, Any]]] = {}
+    # Of two agents that worked at the same time, what Overseer committed after the turn of one is not what the other did meanwhile
+    for after_the_turn in (True, False):
+        for n, turn in enumerate(turns):
+            if turn["role"] in REVIEWS or not turn["ended"]:
+                continue
             # Git counts in whole seconds. Overseer commits once, as soon as the turn is over; what comes later is not of the turn.
-            own = [c for c in left if int(turn["began"]) <= c["at"] < after]
-            during = [c for c in own if c["at"] < int(turn["ended"])]
-            mine = during + [c for c in own[len(during) :][:1] if c["at"] - turn["ended"] < COMMIT_SECONDS]
+            hand, ended = turn.get("hand", 0), int(turn["ended"])
+            until = next((t["began"] for t in turns[n + 1 :] if t.get("hand", 0) == hand), math.inf)
+            if after_the_turn:
+                mine = [c for c in left if ended <= c["at"] < until and (not hand or c["at"] % SECONDS_FOR_ALL == hand)][:1]
+                mine = [c for c in mine if c["at"] - turn["ended"] < COMMIT_SECONDS]
+            else:
+                mine = [c for c in left if int(turn["began"]) <= c["at"] < min(ended, until)]
+            made[n] = [*mine, *made.get(n, [])]
             left = [c for c in left if c not in mine]
+    for n, turn in enumerate(turns):
+        mine = made.get(n, [])
         if mine or (turn["first"] and (turn["role"] not in REVIEWS or turn["verdict"] == "REJECTED")):
             found.append({"at": turn["ended"], "agent": turn["provider"], "rejected": turn["verdict"] == "REJECTED", "said": turn["first"], "commits": [c["subject"] for c in mine]})
     found += [{"at": c["at"], "agent": "", "rejected": False, "said": "", "commits": [c["subject"]]} for c in left]

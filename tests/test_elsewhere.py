@@ -108,6 +108,11 @@ class TestPlace(ElsewhereCase):
         (self.home / "tools" / "lamp").write_text("#!/bin/sh\necho lit\n", encoding="utf-8")
         (self.home / "tools" / "lamp").chmod(0o755)
         self.assertEqual(self.check(self.commit("a.txt", "one\n"), "lamp"), ("", "lit"))
+        # Windows names a shell that has no such file. The one of Git for Windows is Bash
+        for name in (".profile", ".zprofile"):
+            (self.home / name).unlink()
+        with mock.patch.dict(os.environ, {"SHELL": "C:\\Windows\\system32\\cmd.exe"}):
+            self.assertEqual(self.check(self.commit("b.txt", "one\n"), "lamp"), ("", "lit"))
 
     def test_only_checks_that_ran_can_pass(self) -> None:
         sha = self.commit("a.txt", "one\n")

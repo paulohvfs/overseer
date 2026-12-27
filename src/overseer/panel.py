@@ -34,6 +34,7 @@ from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server,
 from .elsewhere import ALL, SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
 from .forge import has_workflows, home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
+from .hands import told_by
 from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
 from .links import add_link, drop_link, is_link, links_of
 from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, keep_json, known_projects, load_tuning, project_id, read_json, remember_project, save_tuning, send_request, user_state_dir
@@ -75,6 +76,8 @@ MAX_PATCH_LINES = 400  # of one file
 QUIET_SECONDS = 600.0
 COMMAND_SECONDS = 1800.0
 REJECTIONS = 3
+# What the page gets of each agent that works now
+WORK = ("hand", "story", "phase", "provider", "role", "detail", "gate", "authors", "log", "why", "since", "listens", "until", "cause")
 # Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
 _PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 _NO_PAGE = b"""<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not here any more</title>
@@ -329,6 +332,19 @@ class Project:
         ended = live.get("ended") if live["phase"] == "idle" and (live.get("ended") or {}).get("at", 0) > at else None
         return {**done_since(at, self.state_dir, self._git), "ended": ended}
 
+    def works(self, live: Dict[str, Any], turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """What the run does now, or each of the agents that build at the same time: as `live` tells it, with what the turn did until now."""
+        found = [*([{**live, "hand": 0}] if live["phase"] == "turn" else []), *(told_by(self.root, live) if self.running() else [])]
+        return [{**{name: work.get(name) for name in WORK}, "now": self._step(work, turns)} for work in found]
+
+    def needs_a_look(self, live: Dict[str, Any], turns: List[Dict[str, Any]], works: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """The first sign that something is stuck, and whose turn it is about."""
+        for work in works or [{**live, "hand": 0, "now": None}]:
+            sign = self.stuck(work, [t for t in turns if t["hand"] == work["hand"]], work["now"])
+            if sign:
+                return {**sign, "provider": work.get("provider") or ""}
+        return None
+
     def stuck(self, live: Dict[str, Any], turns: List[Dict[str, Any]], step: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """A sign that this run needs somebody to look at it, or None. Only a sign: the agent may still be fine."""
         now, who = time.time(), name_of(str(live.get("provider") or ""))
@@ -356,7 +372,7 @@ class Project:
         store = DecisionStore(self.root, decisions_dir=self.config().decisions_dir)
         running = self.running()
         ended = live.get("ended") if not running else None
-        sign = self.stuck(live, turns, self._step(live, turns)) if running else None
+        sign = self.needs_a_look(live, turns, self.works(live, turns)) if running else None
         book, (opened, answered) = StoryBook(self.root).read(), store.open_and_answered()
 
         def key(item: Dict[str, Any]) -> str:
@@ -476,7 +492,7 @@ class Project:
         if turn is None:
             return {"turns": turns, "turn": None}
         live = self.live()
-        running = live.get("phase") == "turn" and live.get("log") == turn["log"]
+        running = any(work.get("phase") == "turn" and work.get("log") == turn["log"] for work in (live, *told_by(self.root, live)))
         entries = self._entries_of(turn)
         out = self.state_dir / "runs" / turn["log"].removesuffix(".log")
         answer = "" if running else read_text(out).strip()
@@ -573,11 +589,13 @@ class Project:
     def brief(self) -> Dict[str, Any]:
         """A line of the list of projects."""
         live = self.live()
+        busy = [work for work in told_by(self.root, live) if work["phase"] == "turn"]
+        at_work = busy[0] if busy else live
         book = StoryBook(self.root).read()
         opened = unsettled(book, DecisionStore(self.root, decisions_dir=self.config().decisions_dir).open_and_answered()[0])
         return {
-            "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": live["phase"],
-            "provider": live.get("provider") or "", "role": live.get("role") or "", "cause": live.get("cause") or "",
+            "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": at_work["phase"],
+            "provider": at_work.get("provider") or "", "role": at_work.get("role") or "", "cause": live.get("cause") or "", "busy": len(busy),
             "waiting": len(opened) + len(asks_of(view(book), {str(item.get("id")) for item in opened})),
         }
 
@@ -590,42 +608,45 @@ class Project:
         emails = self._emails(config, usage["env"]) if usage else {}
         for name, plan in gone.items():  # maybe since the last reading, in another project with the same account
             quotas[name] = ProviderQuota(provider=name, status="unpaid", reason=plan.reason)
-        working = live.get("provider") if live["phase"] == "turn" else ""
-        role = str(live.get("role") or "")
+        turns = self.turns()
+        works = self.works(live, turns)
+        busy = {str(work["provider"]): work for work in reversed(works) if work["phase"] == "turn"}
         team, chosen = self._team(live, list(quotas), gone), load_team(self.root)
         route = dict(zip(("implement", "review"), self._overseer().current_route(quotas, now))) if quotas else {}
         following: Dict[str, str] = {}
-        if working and role not in REVIEWS:
+        writes = [name for name, work in busy.items() if work["role"] not in REVIEWS]
+        if writes:
             reviewers = chosen.quotas_for("review", quotas)
-            reviewer = (select_provider("review", reviewers, implementer_provider=working, now=now).provider or select_provider("review", reviewers, now=now).provider) if team["review"] else ""
-            following = {reviewer: "review"} if reviewer else {}
+            free = {name: quota for name, quota in reviewers.items() if name not in busy} if len(busy) > 1 else reviewers
+            for name in writes if team["review"] else ():
+                reviewer = select_provider("review", free, implementer_provider=name, now=now).provider or (select_provider("review", reviewers, now=now).provider if len(busy) == 1 else "")
+                following.update({reviewer: "review"} if reviewer else {})
         elif route and route["implement"].provider:
             following = {route["implement"].provider: "implement"}
-            if not working and team["review"] and route["review"].provider:
+            if not busy and team["review"] and route["review"].provider:
                 following.setdefault(route["review"].provider, "review")
         held = held_until(chosen.quotas_for("implement", quotas))
         agents = []
-        turns = self.turns()
         for name, quota in quotas.items():
             account = account_of(name, config, usage["env"].get(name, {}))
             last = next((t for t in turns if t["provider"] == name), None)
-            state = "working" if name == working else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "away" if name in lost else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
-            agents.append({"name": name, "state": state, "role": role if name == working else "", "detail": live.get("detail") if name == working else "", "next": following.get(name, ""), "quota": self._quota(quota, now, measured_as(name, account)), "last": last,
+            does = busy.get(name) or {}
+            state = "working" if does else "gone" if quota.status == "unpaid" else "left_out" if not any(team["jobs"][name].values()) else "away" if name in lost else "ready" if quota.eligible else "resting" if quota.status in ("limit_reached", "cooldown") else "away"
+            agents.append({"name": name, "state": state, "role": does.get("role") or "", "detail": does.get("detail") or "", "next": following.get(name, ""), "quota": self._quota(quota, now, measured_as(name, account)), "last": last,
                            "plan": {"since": gone[name].since, "by_user": gone[name].by_user, "again": gone[name].again} if name in gone else None, "account": _short(account), "email": "" if quota.status == "unavailable" else emails.get(name, ""),
                            "login": {"since": lost[name], "command": login_command(name, config, account)} if name in lost and state == "away" else None,
                            "no_builds_until": held.get(name),
                            "resets": resets.in_words(account, now) if name == resets.PROVIDER and state not in ("gone", "away") else None})
-        step = self._step(live, turns)
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
         changes = self._changes.get() or {"paths": {}, "branch": ""}
         return {
             "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(usage["problems"] if usage else []),
-            "running": self.running(), "live": live, "agents": agents, "now": step, "turns": turns[:14], "decisions": self._decisions(store), "unread": store.unread_warning(),
+            "running": self.running(), "live": live, "agents": agents, "works": works, "turns": turns[:14], "decisions": self._decisions(store), "unread": store.unread_warning(),
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct, "monthly": config.weekly_limit_pct},
             "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
-            "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
+            "commits": self.commits(), "stuck": self.needs_a_look(live, turns, works), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
             "messages": self.messages(live), "stories": self.stories(changes.get("branch") or "", live), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
         }
 
@@ -885,7 +906,7 @@ class Project:
         if self.running():
             if not live["talks"]:
                 raise Refused("The Overseer that runs here is an older version and does not hear the panel. Type it in its terminal, or restart it.", 409)
-            now = mode == "now" and live.get("phase") == "turn" and live.get("provider") == provider
+            now = mode == "now" and any(work.get("phase") == "turn" and work.get("provider") == provider for work in (live, *told_by(self.root, live)))
             if live.get("messages"):
                 made = Messages(self.root).add(text, to=provider, role=role, first=now)
                 send_request(self.root, "steer" if now else "prompt", about=made.id)
@@ -941,7 +962,7 @@ class Project:
         self.send(writer.provider, "implement", writing_request(about), "next", of_user=False)
         return writer.provider
 
-    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "") -> None:
+    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "", agents: Any = 0) -> None:
         """Starts the loop, as `overseer continue` does in a terminal. With `keep` the goal is that of the next runs too.
         `way` says whether it goes step by step or story by story, and the next run is offered the same."""
         if self.running():
@@ -950,6 +971,8 @@ class Project:
             raise Refused(f"the goal is longer than {MAX_PROMPT_CHARS} characters")
         if steps is not None and (type(steps) is not int or not 1 <= steps <= 1000):
             raise Refused("the number of steps is from 1 to 1000")
+        if type(agents) is not int:
+            raise Refused("`agents` is a number")
         if type(always) is not bool or (always and steps is not None):
             raise Refused("`always` is true or false, and has no number of steps")
         self.config()
@@ -978,7 +1001,7 @@ class Project:
         remember_project(self.root)
         if way:
             with _in_words_of_the_book():
-                book.choose(way=way, deliver=deliver, merge=merge, checks=checks)
+                book.choose(way=way, deliver=deliver, merge=merge, checks=checks, agents=agents)
         if isinstance(keep, bool) and not by_story:
             save_goal(self.root, goal if keep else "")
         if by_story:
@@ -1041,7 +1064,7 @@ class Project:
             "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "comment": lambda: book.comment(n, told("text")), "edit comment": lambda: book.change_comment(n, told("comment"), told("text") or " ", running=self.running()), "remove comment": lambda: book.change_comment(n, told("comment"), "", running=self.running()),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
-            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "computer": lambda: book.choose(on=told("text")), "write epic": lambda: len(book.ask_to_write(n)),
+            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "computer": lambda: book.choose(on=told("text")), "agents": lambda: book.choose(agents=n or -1), "write epic": lambda: len(book.ask_to_write(n)),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
@@ -1278,7 +1301,7 @@ class Panel:
         if path == "/api/messages":
             return {"result": project.change_message(told("action"), told("id"), told("text"))}
         if path == "/api/start":
-            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"), checks=told("checks"))
+            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"), checks=told("checks"), agents=body.get("agents", 0))
         if path == "/api/stories":
             return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"), body.get("into"))
         if path == "/api/connections":

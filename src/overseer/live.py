@@ -44,9 +44,23 @@ def project_id(repo_root: pathlib.Path) -> str:
     return hashlib.sha256(os.fsencode(str(repo_root.resolve()))).hexdigest()[:16]
 
 
+_WORKTREE_OF: Dict[pathlib.Path, pathlib.Path] = {}  # a worktree that a run made for one more agent -> the project
+
+
+def works_for(worktree: pathlib.Path, project: pathlib.Path) -> None:
+    """From here on that worktree has the stories, the team and the messages of the project, and only its own requests."""
+    _WORKTREE_OF[worktree.resolve()] = project.resolve()
+
+
 def project_dir(repo_root: pathlib.Path) -> Optional[pathlib.Path]:
-    base = user_state_dir()
-    return base / "projects" / project_id(repo_root) if base else None
+    base, root = user_state_dir(), repo_root.resolve()
+    return base / "projects" / project_id(_WORKTREE_OF.get(root, root)) if base else None
+
+
+def _inbox(repo_root: pathlib.Path) -> Optional[pathlib.Path]:
+    root = repo_root.resolve()
+    directory = root.parent if root in _WORKTREE_OF else project_dir(root)
+    return directory / "inbox" if directory else None
 
 
 def read_json(path: Optional[pathlib.Path]) -> Any:
@@ -133,22 +147,22 @@ def save_tuning(repo_root: pathlib.Path, provider: str, role: str, choice: Dict[
 
 def send_request(repo_root: pathlib.Path, kind: str, *, text: str = "", to: str = "", role: str = "", about: str = "") -> str:
     """Leaves a request for the Overseer that runs in the repository, and returns its id. `about` is a message of the user."""
-    directory = project_dir(repo_root)
-    if kind not in REQUESTS or directory is None:
+    inbox = _inbox(repo_root)
+    if kind not in REQUESTS or inbox is None:
         raise ValueError(f"unknown request: {kind}")
     # By name they are in the order in which they were made.
     name = f"{time.time_ns():020d}-{secrets.token_hex(4)}"
-    keep_json(directory / "inbox" / f"{name}.json", {"id": name, "kind": kind, "text": encodable(text)[:MAX_PROMPT_CHARS], "to": to, "role": role, "about": about, "at": time.time()})
+    keep_json(inbox / f"{name}.json", {"id": name, "kind": kind, "text": encodable(text)[:MAX_PROMPT_CHARS], "to": to, "role": role, "about": about, "at": time.time()})
     return name
 
 
 def take_requests(repo_root: pathlib.Path) -> List[Dict[str, Any]]:
     """The requests that wait, oldest first. Each is returned once; those that got old are dropped."""
-    directory = project_dir(repo_root)
+    inbox = _inbox(repo_root)
     taken: List[Dict[str, Any]] = []
-    if directory is None:
+    if inbox is None:
         return taken
-    for path in sorted((directory / "inbox").glob("*.json")):
+    for path in sorted(inbox.glob("*.json")):
         data = read_json(path)
         try:
             path.unlink()
@@ -196,7 +210,7 @@ class LiveStatus:
             self._on = True
             self._events.clear()
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
-            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci"):
+            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci", "hands"):
                 self._told.pop(name, None)
             self._write()
 

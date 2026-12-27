@@ -124,6 +124,13 @@ class TestWorkThatWasDone(unittest.TestCase):
     def test_an_agent_that_commits_by_itself_keeps_all_of_them(self) -> None:
         self.assertEqual(self.told([self.turn(100.0, 200.0)], (120, "a"), (150, "b"), (201, "c")), [(200.0, "codex", ["a", "b", "c"], "Did it.")])
 
+    def test_agents_that_worked_at_the_same_time(self) -> None:
+        turns = [{**self.turn(100.0, 300.0, said="One."), "hand": 1}, {**self.turn(110.0, 200.0, said="Two.", provider="claude"), "hand": 2}, {**self.turn(210.0, 280.0, said="Three.", provider="claude"), "hand": 2}]
+        self.assertEqual(
+            self.told(turns, (202, "of two"), (282, "of three"), (301, "of one"), (150, "by itself")),
+            [(300.0, "codex", ["by itself", "of one"], "One."), (280.0, "claude", ["of three"], "Three."), (200.0, "claude", ["of two"], "Two.")],
+        )
+
     def test_why_something_came_back_but_no_approval_and_no_turn_that_goes_on(self) -> None:
         turns = [self.turn(100.0, 200.0, role="review", verdict="REJECTED", said="It breaks the door."), self.turn(300.0, 400.0, role="re_review", verdict="APPROVED"), self.turn(500.0, None, said=""), self.turn(600.0, 700.0, said="")]
         self.assertEqual(self.told(turns), [(200.0, "codex", [], "It breaks the door.")])

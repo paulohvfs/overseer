@@ -37,6 +37,8 @@ CHECKERS = ("here", "copy", "ci")  # where the checks of a pull request run: her
 # proposed: in a plan that the user did not approve yet. waiting: the user has to say something. ready: its pull request
 # waits for the user to merge it.
 STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dropped")
+AGENTS = (1, 2, 3)  # that build at the same time, each a story of its own
+SECONDS_FOR_ALL = AGENTS[-1] + 1  # one for each hand, and one for the run: a commit of a hand is made in a second of its own
 CLOSED = ("done", "dropped")
 TAKES_TASKS = ("todo", "waiting")  # nobody works on it now, so what is added to it is read by whoever does
 TAKES_COMMENTS = ("todo", "doing", "waiting", "ready", "done")
@@ -281,6 +283,8 @@ def _story(raw: Any) -> Optional[Story]:
     story["comments"] = comments_in(raw.get("comments"))
     story["part_of"] = raw["part_of"] if type(raw.get("part_of")) is int else 0  # of an idea: the story that it belongs to
     story["with"] = raw["with"] if type(raw.get("with")) is int else 0  # the story whose change has what this one asks for
+    story["hand"] = raw["hand"] if type(raw.get("hand")) is int else 0  # which of the worktrees for more agents has its branch, see `hands`
+    story["beside"] = raw.get("beside") is True  # it was built there, so it does not have what was built meanwhile
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
     # The story that its branch was made on top of, before that one was merged, and the commit. `made` is what GitHub has
@@ -313,6 +317,7 @@ def _book(raw: Any) -> Dict[str, Any]:
         # The other computer that the checks run on, "" for this one, or ALL. And by computer, whether they are known to pass there, or not to.
         "on": data["on"] if isinstance(data.get("on"), str) else "",
         "there": {name: {"command": one["command"], "works": one.get("works") is True} for name, one in data["there"].items() if isinstance(one, dict) and isinstance(one.get("command"), str)} if isinstance(data.get("there"), dict) else {},
+        "agents": data["agents"] if type(data.get("agents")) is int and data["agents"] in AGENTS else AGENTS[0],  # how many build at the same time
         "planned_by": str(data.get("planned_by") or ""), "source": str(data.get("source") or ""),
         # The answers that a story has, and which story asked what while it was built.
         "heard": [one for one in data["heard"] if isinstance(one, str)][-MAX_KEPT:] if isinstance(data.get("heard"), list) else [],
@@ -365,7 +370,7 @@ class StoryBook:
 
     # --- What the user does
 
-    def choose(self, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "", on: Optional[str] = None) -> None:
+    def choose(self, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "", on: Optional[str] = None, agents: int = 0) -> None:
         """`on` is the computer for the checks, by its name, "" for this one, or "all"."""
         computer = computer_named(on or "")
         everywhere = bool(on) and str(on).lower() == ALL
@@ -376,7 +381,10 @@ class StoryBook:
         for value, known in ((way, WAYS), (deliver, DELIVERIES), (merge, MERGERS), (checks, CHECKERS)):
             if value and value not in known:
                 raise StoryRefused(f"`{one_line(value, 40)}` is not one of: {', '.join(known)}")
+        if agents and agents not in AGENTS:
+            raise StoryRefused(f"at most {AGENTS[-1]} agents can build at the same time")
         with self._change() as data:
+            data["agents"] = agents or data["agents"]
             data.update({name: value for name, value in (("way", way), ("deliver", deliver), ("merge", merge), ("checks", checks)) if value})
             if checks and data["copy"] and not data["copy"]["works"]:
                 data["copy"] = None  # who chooses it again wants it tried again
@@ -1098,7 +1106,7 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
     divided = to_divide(book)
     loose = [s for s in stories if s["epic"] is None and s["status"] in ORDER]
     return {
-        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "checks": book["checks"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
+        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "checks": book["checks"], "agents": book["agents"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
         "epics": _epics(book), "epic": now, "divided": divided["id"] if divided else None, "loose": {"done": sum(s["status"] == "done" for s in loose), "total": len(loose)},
         "needs": sum(s["status"] in ("waiting", "ready") for s in rows) + bool(proposed and not book["changes"]),
         "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],
@@ -1348,6 +1356,12 @@ def conflict_with(base: str, names: List[str]) -> str:
     return f"While this story waited, other work was merged into {base}, and both changed the same places. Overseer merged {base} into this branch. {_still_marked(base, names)}"
 
 
+def conflict_beside(title: str, names: List[str]) -> str:
+    """The same when the other one is not merged yet, but goes before this one."""
+    said = f"“{title}” was built at the same time as this story and goes before it, and both changed the same places. Overseer merged that story into this branch, and this one is merged after it. Keep the work of both."
+    return f"{said} {_still_marked(f'the branch of “{title}”', names)}"
+
+
 def without(title: str, base: str, names: List[str]) -> str:
     """What is added to the goal when the story was built on top of another one that is not merged, after all."""
     said = f"This story was built on top of “{title}”, and that one is not merged now. Overseer took its work out of this branch, which begins from {base} again. Go through what is here, and make it work without that story. Do not build that one here."
@@ -1484,7 +1498,7 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
     whole = epic is not None and epic["written"]
     where = f"Read the guide `{guide}` to its end, then look" if guide else "There is no guide, so look"
     return "\n".join([
-        f"{'Divide the epic below' if epic else 'Find the next epic of this project, and divide it'} into stories, which other agents then build one by one. This turn only plans, so change no file.",
+        f"{'Divide the epic below' if epic else 'Find the next epic of this project, and divide it'} into stories, which other agents then build. This turn only plans, so change no file.",
         "",
         "An epic is a larger result that the project wants, such as a phase of its guide. The epics are built one at a time, in their order.",
         "",
@@ -1513,7 +1527,7 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         "    - `## Out of scope`: what somebody could expect here and will not find, as a list. Leave the part out when there is nothing.",
         "  Short sentences, as long as it has to be, up to 400 words in all, and only what the epic or the project says: no guesses.",
         f"- `done_when` has 2 to {MAX_CRITERIA} sentences. Each is one thing that somebody can check by itself, with a yes or a no.",
-        "- The order is the order in which to build them. `after` has the numbers of the earlier stories that it needs, and only those: a story that waits holds back the ones after it.",
+        "- The order is the order in which to build them. `after` has the numbers of the earlier stories whose result it needs, all of them and no other: one that is not named there may be built at the same time by another agent, and a story that waits holds back the ones after it.",
         "- Any of the agents that work here can build it, with the files and the commands of the project. When a way needs a tool or an account that only one of them has, plan another way.",
         "- `meets` has the numbers of the sentences in `done_when` of the epic that the story is needed for. Such a sentence is ticked off for the user once every story that has its number is done.",
         "- `asks` is a question that only the user can answer and without which the story cannot be built, such as a matter of taste, of money or of accounts. Most stories have none.",

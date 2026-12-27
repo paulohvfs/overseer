@@ -226,6 +226,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 
 /* What an agent does */
 .lead { font-size: var(--lead); font-weight: 600; line-height: 1.3; text-wrap: balance; } .story p + p { margin-top: 8px; }
+.works li { padding: 16px 0; } .works li + li { border-top: 1px solid var(--line); } .works li:first-child { padding-top: 0; } .works li:last-child { padding-bottom: 0; } .works header { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; } .works p + p, .works header + p { margin-top: 8px; }
 .quote :is(p, ul, h3) + :is(p, ul, h3) { margin-top: 8px; } .quote ul { padding-left: 24px; list-style: disc; } 
 .quote { border-left: 2px solid var(--own); padding: 0 0 0 16px; margin-top: 12px; color: var(--ink); max-width: 75ch; overflow-wrap: anywhere; }
 .doing { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; margin-top: 16px; padding: 12px; border-radius: var(--corner-box); background: var(--raised); }

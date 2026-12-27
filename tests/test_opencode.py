@@ -19,6 +19,7 @@ from overseer.activity import TurnLog
 from overseer.config import OverseerConfig, ProviderSettings
 from overseer.connections import Wanted, connect, disconnect, services
 from overseer.events import OpenCodeEvents
+from overseer.orchestrator import Overseer
 from overseer.preflight import run_preflight
 from overseer.providers import OpenCodeAdapter, ProviderResult
 from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas
@@ -250,6 +251,14 @@ class TestItsJobs(Here):
             self.assertEqual(load_team(self.repo), Team())
             save_team(self.repo, load_team(self.repo).with_choices(jobs={"opencode": {"review": False}}))
             self.assertEqual([load_team(self.repo).takes("opencode", job) for job in ("build", "review")], [False, False])
+
+    def test_the_terminal_names_it_with_the_others(self) -> None:
+        self.config.providers["codex"] = ProviderSettings(enabled=False)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")}):
+            save_team(self.repo, load_team(self.repo).with_choices(jobs={"opencode": {"build": True}}))
+            said = io.StringIO()
+            Overseer(self.config, out_stream=said, home_dir=self.home, base_env=self.env)._tell_team(review=True, color=False)
+        self.assertIn("Your choice in the panel: Claude, Antigravity and OpenCode build and review.", said.getvalue())
 
     def test_who_gets_the_turn(self) -> None:
         quotas = {name: ProviderQuota(name, "available", WindowQuota(used, NOW + 3600), WindowQuota(used, NOW + DAY)) for name, used in (("claude", 50), ("opencode", 5))}

@@ -51,7 +51,7 @@ ADDRESS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*")
 RECEIVE = """cd "$(dirname "$0")"/work/NAME && unset GIT_DIR GIT_PREFIX && exec git receive-pack .
 """
 START = """export OVERSEER_HERE="$1" OVERSEER_WORK="$PWD"
-case "$SHELL" in *[/\\\\]*.exe|*[/\\\\]*.EXE|"") SHELL=sh;; esac
+case "$SHELL" in *[/\\\\]*.exe|*[/\\\\]*.EXE|"") SHELL=$(command -v bash || echo sh);; esac
 exec "$SHELL" -l -c 'exec sh "$OVERSEER_HERE/checks.sh"'
 """
 CHECKS = """here=$OVERSEER_HERE
