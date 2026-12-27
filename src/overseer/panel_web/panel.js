@@ -606,12 +606,12 @@ function drawOverview(o) {
   const was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
   paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
-  paint(parts.top, [o.name, o.home, o.pages, o.links, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended], () => [
+  paint(parts.top, [o.name, o.home, o.pages, o.links, o.stories.base, o.running, live.phase, live.began, live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended, canMove(o), o.stories.computers, o.stories.on, live.away], () => [
     h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { title: live.goal || '' }, o.stories.base ? [icon('i-git'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
   drawStage(o);
-  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks, live.stories, live.checks, live.place, o.stories.deliver, o.stories.checks, o.stories.ci, o.stories.copy_fails], () => team(o));
+  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks, live.stories, live.checks, live.place, o.stories.deliver, o.stories.checks, o.stories.ci, o.stories.copy_fails, o.stories.copy_works, o.stories.computers, o.stories.on, o.stories.fails_on, live.away, live.moves], () => team(o));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
@@ -621,7 +621,7 @@ function drawOverview(o) {
   const worker = o.agents.find((a) => a.state === 'working');
   parts.now.className = `card ${worker ? ownOf(worker.name) : 'of-overseer'}`;
   const why = worker && live.why ? whyOf(o, worker.name, live.why, /review/.test(live.role || '') ? 'review' : 'build') : '';
-  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, copies(o), o.stories.ci, o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => rightNow());
+  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, copies(o), live.away, o.stories.on, o.stories.ci, o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => rightNow());
   function rightNow() {
     if (!o.running) return starter(o);
     if (live.phase === 'waiting') {
@@ -642,7 +642,7 @@ function drawOverview(o) {
     }
     if (live.phase === 'verify' && (inCopy(o) || live.place === 'first')) {
       const at = atWork(o);
-      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, `Waiting for the checks of ${at.length ? listed(at.map((s) => `“${s.title}”`)) : 'the project'}.`),
+      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, `Waiting for the checks of ${at.length ? listed(at.map((s) => `“${s.title}”`)) : 'the project'}${at.length ? runsOn(o, at[0]) : ''}.`),
         h('p', {}, `${live.place === 'copy' ? 'Every story that can be built now is built, so no agent works meanwhile.' : 'They run in a copy of the project for the first time. Once that is known to work, the agents go on while they run.'} There is nothing you need to do.${live.checks_took ? ` Last time they took ${span(live.checks_took)}.` : ''}`),
         h('div', { class: 'doing' }, icon('i-test'), h('code', {}, live.command || ''), timer(at[0]?.since || live.since)))];
     }
@@ -734,6 +734,60 @@ function plainly(event) {
   }
   return [event.text.charAt(0).toUpperCase() + event.text.slice(1).replace(/(?<!\. .*)\.$/s, ''), { ok: 'i-ok', warn: 'i-warn', error: 'i-warn' }[event.kind] || 'i-note'];
 }
+// What runs in a copy can also run on another computer of the user, and move while it runs. A run that is older than that stays here.
+const canMove = (o) => o.stories.deliver === 'pr' && o.stories.checkable && o.stories.checks === 'copy' && !o.stories.copy_fails && (!o.running || Boolean(o.live.moves));
+async function moveChecks(o, on) {
+  const { here } = o.stories;
+  if (!await change(o, 'computer', { text: on }, `The checks run on ${on || here} now`) || !on) return;
+  await call('/api/computers', { action: 'ask', name: on }).catch((error) => { if (error.message !== 'gone') toast(`${sentence(error.message)} ${here} runs the checks until then.`, true); });
+}
+const whichComputer = (o, cls) => choice('Which computer runs the checks', cls, [['', o.stories.here], ...o.stories.computers.map(({ name }) => [name, name])], o.stories.on, (on) => { if (on !== o.stories.on) moveChecks(o, on); });
+function computerRow(o) {
+  const { here, on, computers: others, fails_on: fails, copy_works: works } = o.stories;
+  const away = o.running && o.live.away?.on === on && o.live.away;
+  const about = !others.length ? `They run on this ${here === 'Mac' ? here : 'computer'}, next to the agents. Another computer of yours can take them over.`
+    : fails && !on ? `They failed on ${fails} and passed here, so something that they need may be missing there. Choose ${fails} to try again.`
+      : away ? `${on} could not run them at ${clock(away.at)}: ${sentence(away.why)} ${here} does it meanwhile, and the next ones go to ${on} again.`
+        : on && !works ? `The first ones run on ${here}, to see that they pass in a copy. The next ones go to ${on}.` : on ? `If ${on} does not answer, ${here} runs them.` : `Choose ${others.length === 1 ? others[0].name : 'another one'} and they move there, also in the middle.`;
+  return [h('span', { class: 'soft' }, 'On which computer'), h('div', { class: 'acts' }, others.length ? whichComputer(o, 'seg') : '', h('button', { class: `btn${others.length ? ' bare' : ''}`, 'data-k': 'computer-add', onclick: () => addComputer(o, true) }, icon('i-plus'), 'Add a computer')),
+    h('p', { class: 'small soft note-of' }, about)];
+}
+// It is reached as from a terminal: `ssh` has the key and the address, and nothing of that is kept here
+function addComputer(o, use) {
+  const field = (props) => h('input', { autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', required: true, ...props });
+  const name = field({ placeholder: 'PC', maxLength: 24 }), address = field({ placeholder: 'me@my-pc', maxLength: 200 });
+  const trouble = h('div', { role: 'alert' });
+  const go = h('button', { class: 'btn main of-overseer' });
+  const asks = (busy) => { go.disabled = busy; go.replaceChildren(icon(busy ? 'i-hourglass' : 'i-plus'), busy ? 'Asking it' : 'Add'); };
+  asks(false);
+  const save = async (event) => {
+    event.preventDefault();
+    trouble.replaceChildren();
+    asks(true);
+    try {
+      const made = await call('/api/computers', { action: 'add', name: name.value, address: address.value });
+      sheet.close();
+      if (use) await change(o, 'computer', { text: made.name }, `${made.name} answers, and the checks run there now`);
+      else { toast(`${made.name} answers`); await refresh(true); }
+    } catch (error) {
+      asks(false);
+      trouble.replaceChildren(h('p', { class: 'note' }, inline(error.message === 'gone' ? 'The panel is closed.' : sentence(error.message[0].toUpperCase() + error.message.slice(1)))));
+    }
+  };
+  openSheet('Add a computer', h('form', { class: 'stack say plain write', onsubmit: save }, h('p', {}, 'It runs the checks of a story while the agents work here. Overseer goes there with ', h('code', {}, 'ssh'), ', so log in to it once from a terminal, with a key. No key or password is kept here.'),
+    h('label', { class: 'small soft' }, 'Name', name), h('label', { class: 'small soft' }, 'What you type after ssh', address),
+    h('details', {}, h('summary', {}, 'What it needs'), h('ul', { class: 'small soft needs' }, h('li', {}, 'Git, and what the checks use: install it there once.'), h('li', {}, 'On Windows, Linux (', h('code', {}, 'wsl --install'), ') or Git for Windows.'), h('li', {}, 'Each commit goes there with its history. What Git ignores does not, such as ', h('code', {}, '.env'), '.'))),
+    trouble, h('div', { class: 'acts' }, go, h('button', { class: 'btn bare', type: 'button', onclick: () => sheet.close() }, 'Cancel'))));
+  name.focus();
+}
+function computerList(o) {
+  const { computers: others } = o.stories;
+  const ask = (one) => act(() => call('/api/computers', { action: 'ask', name: one.name }), `${one.name} answers`);
+  const drop = (one) => { if (confirm(`Remove ${one.name}? The checks run on ${o.stories.here} then, in every project. Its folder .overseer-checks stays there.`)) act(() => call('/api/computers', { action: 'remove', name: one.name }), `${one.name} is off the list`); };
+  return h('section', { class: 'card computers' }, h('header', {}, h('div', {}, h('h2', {}, 'Computers for the checks'), h('p', { class: 'soft small' }, 'They run the checks of a story while the agents work here. They are the same in every project.')), h('button', { class: 'btn', 'data-k': 'computer-add', onclick: () => addComputer(o, false) }, icon('i-plus'), 'Add a computer')),
+    others.length ? h('ul', { class: 'page-list' }, others.map((one) => h('li', {}, icon('i-computer'), h('div', {}, h('b', {}, one.name), h('p', { class: 'soft small' }, h('span', { class: 'mono' }, one.address), one.kind ? ` · ${one.kind}` : '')),
+      h('button', { class: 'btn', 'data-k': `${one.name}-ask`, title: 'See whether it answers', 'aria-label': `Test ${one.name}`, onclick: () => ask(one) }, 'Test'), h('button', { class: 'btn bare', 'data-k': `${one.name}-drop`, title: 'Remove', 'aria-label': `Remove ${one.name}`, onclick: () => drop(one) }, icon('i-remove'))))) : '');
+}
 // The checks of a story: while the agents wait, in a copy of the project while they go on, or not on this computer at all
 function whereChecked(o, value, pick, asked) {
   const { ci, copy_fails: fails } = o.stories;
@@ -745,7 +799,7 @@ function whereChecked(o, value, pick, asked) {
     ci: 'The agents don’t wait. A mistake shows up later, and each fix runs your CI again.',
   };
   return [h('span', { class: 'soft' }, 'Where the checks run'), choice('Where the checks run', 'seg', [['here', 'In the project'], !o.running || 'place' in o.live ? ['copy', 'In a copy'] : '', ci ? ['ci', 'Only in CI'] : ''].filter(Boolean), picked, pick),
-    h('p', { class: 'small soft note-of' }, about[picked], failed ? [' ', h('button', { class: 'btn bare', 'data-k': 'copy-again', onclick: () => pick('copy') }, 'Try a copy again')] : '')];
+    h('p', { class: 'small soft note-of' }, about[picked], failed ? [' ', h('button', { class: 'btn bare', 'data-k': 'copy-again', onclick: () => pick('copy') }, 'Try a copy again')] : ''), picked === 'copy' && !failed && (!o.running || o.live.moves) ? computerRow(o) : ''];
 }
 // Nothing runs here: what it takes to begin
 function starter(o) {
@@ -850,11 +904,12 @@ function controls(o) {
   const live = o.live;
   const send = (action, done) => act(() => call('/api/control', { project: o.id, action }), done);
   const off = !live.talks;
-  if (live.phase === 'waiting') return h('div', { class: 'acts' },
+  const moves = canMove(o) && o.stories.computers.length ? h('div', { class: `moves-to${live.away ? ' away' : ''}`, title: live.away && `${live.away.on} cannot run them now, so ${o.stories.here} does` }, icon(live.away ? 'i-warn' : 'i-test'), h('span', {}, 'Checks on'), whichComputer(o, 'seg at-top')) : '';
+  if (live.phase === 'waiting') return h('div', { class: 'acts' }, moves,
     alwaysSwitch(true, () => send('always off', 'Run ended')),
     h('button', { class: 'btn main of-overseer', onclick: () => send('resume', 'Retrying'), 'data-k': 'now' }, icon('i-again'), 'Retry now'),
     h('button', { class: 'btn stop', disabled: live.pausing === 'stop', onclick: () => send('stop', 'Stopping'), 'data-k': 'stop' }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : 'Stop'));
-  return h('div', { class: 'acts' },
+  return h('div', { class: 'acts' }, moves,
     live.loop && live.talks ? alwaysSwitch(Boolean(live.always), () => send(live.always ? 'always off' : 'always on', live.always ? 'Ends when this round does' : 'Running nonstop until you stop it')) : '',
     live.pausing === 'pause' ? h('button', { class: 'btn main of-overseer', disabled: off, onclick: () => send('resume', 'Pause cancelled'), 'data-k': 'pause' }, icon('i-play'), 'Cancel pause') : h('button', { class: 'btn', disabled: off, onclick: () => send('pause', 'Pausing after this step'), 'data-k': 'pause', 'aria-label': 'Pause after this step' }, icon('i-pause'), h('span', {}, 'Pause', h('span', { class: 'roomy' }, ' after this step'))),
     h('button', { class: 'btn stop', disabled: off || live.pausing === 'stop', 'data-k': 'stop', 'aria-label': 'Stop now', onclick: () => stopNow(o) }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : h('span', {}, 'Stop', h('span', { class: 'roomy' }, ' now'))));
@@ -887,9 +942,10 @@ const inCi = (o, s) => aheadOf(o).find((at) => at.s === s || at.story === s.id);
 const inCopy = (o) => (o.running ? o.live.place === 'copy' : o.stories.way === STORIES && o.stories.deliver === 'pr' && o.stories.checkable && o.stories.checks === 'copy' && !o.stories.copy_fails);
 const copies = (o) => (o.running && o.live.copies) || [];
 const atWork = (o) => copies(o).filter((c) => c.state === 'running').map((c) => ({ ...c, title: o.stories.stories.find((s) => s.id === c.story)?.title })).filter((c) => c.title);
+const runsOn = (o, { on }) => (on ? ` on ${on}` : o.live.away ? ` on ${o.stories.here}, because ${o.live.away.on} cannot run them now` : o.stories.on && o.live.moves ? ` on ${o.stories.here}` : '');
 function checkOf(o, s) {
   const one = copies(o).find((c) => c.story === s.id);
-  return one && { is: one.state, since: one.state === 'running' && one.since, says: `Its checks ${{ waiting: 'wait for their turn', running: 'are running', passed: 'passed', failed: 'failed', stopped: 'begin again once the story under it is fixed' }[one.state]}` };
+  return one && { is: one.state, since: one.state === 'running' && one.since, says: `Its checks ${{ waiting: 'wait for their turn', running: `are running${runsOn(o, one)}`, passed: 'passed', failed: 'failed', stopped: 'begin again once the story under it is fixed' }[one.state]}` };
 }
 function checksOf(o, at) {
   const line = aheadOf(o);
@@ -1598,11 +1654,12 @@ function drawLinks(o) {
   const card = (s) => h('section', { class: 'card service' }, h('h2', {}, s.called), h('p', { class: 'soft small mono' }, s.where), h('ul', {}, has(s).filter(([name, one]) => one || (told[name] && s.name !== 'codex_apps')).map(([name, one]) => serviceRow(o, name, s, one, has(s).filter(([, its]) => its).map(([n]) => n)))));
   paint(parts.top, [o.id, waits.length > 0], () => [h('div', { class: 'what' }, h('h1', {}, 'Connections'), h('p', {}, 'What the agents reach besides the project, through MCP. Each one has its own list and its own login, in its own CLI. Overseer keeps no keys and no logins.')),
     h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': 'service-again', disabled: waits.length > 0, onclick: () => { askServices(o, true); draw(); } }, icon('i-again'), 'Look again'), h('button', { class: 'btn main of-overseer', 'data-k': 'service-add', onclick: () => addService(o) }, icon('i-plus'), 'Connect a service'))]);
-  paint(parts.list, [o.id, told, links.logins, names], () => [
+  paint(parts.list, [o.id, told, links.logins, names, o.stories.computers], () => [
     names.filter((name) => told[name]?.trouble).map((name) => h('p', { class: 'note', role: 'alert' }, `${nameOf(name)}: ${told[name].trouble}`)),
     waits.length ? h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `Asking ${listed(waits.map(nameOf))}`) : '',
     own.length ? h('div', { class: 'cards' }, own.map(card)) : waits.length ? '' : h('section', { class: 'card' }, h('h2', {}, 'Nothing connected yet'), h('p', { class: 'soft' }, 'Connect a design tool, an issue tracker or the docs of a library, and the agents use it in their turns.')),
     all.length > own.length ? fold(`${o.id}/brought`, `Show ${all.length - own.length} more from accounts and plugins`, () => h('div', { class: 'cards' }, all.filter((s) => s.fixed).map(card))) : '',
+    computerList(o),
   ]);
 }
 const HOW_IT_IS = { ready: ['i-ok', 'Ready'], login: ['i-key', 'Needs a login'], failed: ['i-warn', 'Does not answer'], off: ['i-off', 'Off'], asks: ['i-hold', 'Asks before each use'], there: ['i-ok', 'Added'] };

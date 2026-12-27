@@ -44,6 +44,7 @@
     <symbol id="i-push" viewBox="0 0 20 20"><path d="M10 13V3M6 7L10 3L14 7M3.500 13V17H16.500V13"/></symbol>
     <symbol id="i-image" viewBox="0 0 20 20"><path d="M3 4H17V16H3ZM3 14L7.500 9.500L11 13L13 11L17 15"/><circle cx="12.700" cy="7.300" r="1.200"/></symbol>
     <symbol id="i-bell" viewBox="0 0 20 20"><path d="M10 3C6.800 3 5 5.300 5 8.300C5 12 3.500 13 3.500 14.500H16.500C16.500 13 15 12 15 8.300C15 5.300 13.200 3 10 3ZM8 14.500C8 18 12 18 12 14.500"/></symbol>
+    <symbol id="i-computer" viewBox="0 0 20 20"><path d="M4 3.500H16Q17.500 3.500 17.500 5V12Q17.500 13.500 16 13.500H4Q2.500 13.500 2.500 12V5Q2.500 3.500 4 3.500ZM10 13.500V17M6.500 17H13.500"/></symbol>
     <symbol id="i-hourglass" viewBox="0 0 20 20"><path d="M5 3H15M5 17H15M6 3C6 8 9 8.500 9 10C9 11.500 6 12 6 17M14 3C14 8 11 8.500 11 10C11 11.500 14 12 14 17"/></symbol>
     <symbol id="i-install" viewBox="0 0 20 20"><path d="M10 3V12M6.500 8.800L10 12.300L13.500 8.800M3.500 13V17H16.500V13"/></symbol>
     <symbol id="i-plan" viewBox="0 0 20 20"><path d="M8 5H17M8 10H17M8 15H17M3 5L4 6L5.800 4M3 10L4 11L5.800 9M3.500 15H5"/></symbol>

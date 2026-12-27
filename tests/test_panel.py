@@ -19,6 +19,7 @@ from unittest import mock
 from overseer import accounts, live, orchestrator, panel, story_loop, tell, ui
 from overseer.config import OverseerConfig
 from overseer.decisions import DecisionStore
+from overseer.elsewhere import this_computer
 from overseer.alerts import asks
 from overseer.media import Gallery
 from overseer.messages import Messages
@@ -28,6 +29,7 @@ from overseer.team import TEAM_NAME, Team, load_team
 from overseer.about import instructions_of, models_of, skills_of
 
 from .helpers import Harness, ScriptedClis, git, implement_then_approve, next_author_date, reply_implemented, result, run_repl, system_path, wait_for
+from .test_elsewhere import fake_ssh
 
 JSON = "application/json"
 
@@ -822,6 +824,36 @@ class TestStories(PanelCase):
         told = self.get("overview")
         self.assertEqual((told["stories"]["ci"], told["gates"]["verify"], told["team"]["verify"]), (True, False, False))
         self.assertEqual(self.post("stories", action="checks", text="nowhere")[0], 409)
+
+    def test_another_computer_for_the_checks(self) -> None:
+        root = self.h.repo.parent
+        fake_ssh(root)
+        path = mock.patch.dict(os.environ, {"PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+
+        def computer(**body: Any) -> Tuple[int, Dict[str, Any]]:
+            code, reply = self.ask("/api/computers", {"project": self.id, **body})
+            return code, json.loads(reply)
+
+        (self.h.repo / "overseer.json").write_text(json.dumps({"verify_command": "make test"}), encoding="utf-8")
+        self.assertEqual((self.told()["computers"], self.told()["on"], self.told()["here"]), ([], "", this_computer()))
+        self.assertEqual(computer(action="add", name="PC", address="pc -v")[0], 400)
+        self.assertEqual(computer(action="add", name="PC", address="ana@pc"), (200, {"name": "PC"}))
+        self.assertEqual(self.told()["computers"], [{"name": "PC", "address": "ana@pc", "kind": ""}])
+        self.assertEqual(self.post("stories", action="computer", text="Moon")[0], 409)
+        self.assertEqual(self.post("stories", action="computer", text="PC")[0], 200)
+        self.assertEqual((self.told()["on"], self.told()["copy_works"], self.told()["fails_on"]), ("PC", False, ""))
+        self.book.tried_in_copy("make test", True)
+        self.book.tried_there("PC", "make test", False)
+        self.assertEqual((self.told()["on"], self.told()["copy_works"], self.told()["fails_on"]), ("", True, "PC"))
+        self.assertEqual(computer(action="ask", name="PC")[0], 200)
+        (root / "away").touch()
+        self.assertEqual(computer(action="ask", name="PC"), (409, {"error": "PC: it does not answer"}))
+        self.assertEqual(computer(action="look", name="PC")[0], 400)
+        self.post("stories", action="computer", text="PC")
+        self.assertEqual(computer(action="remove", name="PC")[0], 200)
+        self.assertEqual((self.told()["computers"], self.told()["on"], self.told()["fails_on"]), ([], "", ""))
 
     def test_whether_the_checks_work_in_a_copy(self) -> None:
         (self.h.repo / "overseer.json").write_text(json.dumps({"verify_command": "make test"}), encoding="utf-8")

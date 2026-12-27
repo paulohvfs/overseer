@@ -95,6 +95,31 @@ class TestPlace(ElsewhereCase):
         sha = self.commit("a.txt", "one\n")
         self.assertEqual(self.check(sha, "x='a  b'; for n in 1 2; do echo \"$n $x\"; done | tail -1 && test -z \"$(cat)\""), ("", "2 a  b"))
 
+    def test_they_have_what_a_login_has(self) -> None:
+        for name in (".profile", ".zprofile", ".bash_profile"):
+            (self.home / name).write_text('export PATH="$HOME/tools:$PATH"\n', encoding="utf-8")
+        (self.home / "tools").mkdir()
+        (self.home / "tools" / "lamp").write_text("#!/bin/sh\necho lit\n", encoding="utf-8")
+        (self.home / "tools" / "lamp").chmod(0o755)
+        self.assertEqual(self.check(self.commit("a.txt", "one\n"), "lamp"), ("", "lit"))
+
+    def test_only_checks_that_ran_can_pass(self) -> None:
+        sha = self.commit("a.txt", "one\n")
+        for name, shell in (("cmd.exe", ""), ("quiet", "exit 0")):
+            (self.root / name).write_text(f"#!/bin/sh\n{shell}\n", encoding="utf-8")
+            (self.root / name).chmod(0o755)
+        with mock.patch.dict(os.environ, {"SHELL": str(self.root / "cmd.exe")}):  # what Windows says
+            self.assertEqual(self.check(sha, "cat a.txt; exit 3"), ("exit 3", "one"))
+        with mock.patch.dict(os.environ, {"SHELL": str(self.root / "quiet")}), self.assertRaisesRegex(Unreachable, "did not run to their end"):
+            self.check(sha, "cat a.txt")
+        with self.assertRaisesRegex(Unreachable, "did not run to their end"):
+            self.check(sha, "kill -KILL $PPID; sleep 5")
+
+    def test_a_profile_that_goes_somewhere_else(self) -> None:
+        for name in (".profile", ".zprofile", ".bash_profile"):
+            (self.home / name).write_text("cd /\n", encoding="utf-8")
+        self.assertEqual(self.check(self.commit("a.txt", "one\n"), "cat a.txt"), ("", "one"))
+
     def test_they_end_when_nobody_wants_them(self) -> None:
         for setsid in (False, True):
             with self.subTest(setsid=setsid):

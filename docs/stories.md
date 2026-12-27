@@ -152,6 +152,14 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 - Checks that use something outside the folder, such as a database or a fixed port, share it with the agent that builds meanwhile. Leave those in the project, or give each folder its own. A tool that was installed with the full path of the project may look at the project and not at the copy.
 - It is for pull requests that Overseer opens on GitHub. Otherwise, or when the command has `{plan}` or `{task}`, the checks run in the project.
 
+**On another computer.** What runs in a copy can run on another computer of yours, so that this one stays free for the agents. Choose "Add a computer" on the team card or on the Connections page, and give it a name and what you type after `ssh` to log in there. Then a switch at the top of the project says where the checks run, for example Mac or PC. You can change it at any time: what runs on one of them ends there, and begins on the other.
+
+- Each commit is sent there with `git push`, with its history, into `.overseer-checks/` in your home directory. That folder stays, so what the checks install or build there is used again. What Git ignores, such as `.env`, is not sent, and neither are the files of Git LFS.
+- Overseer uses your own `ssh`, with its configuration and keys, and keeps no key or password. Log in once from a terminal first.
+- Install there what the checks need, once. They run in your login shell, so what is only in the `PATH` of your profile is found. On Windows they run in Linux when it is installed (`wsl --install`), or else in the shell of Git for Windows.
+- When that computer does not answer, or the connection ends in the middle, the checks run here at once, and the next ones go there again. The panel says so. Only checks that ran to their end count.
+- The first time, checks that fail there run here too. If they pass here, something is missing there: they stay here, and Overseer says so. Choose that computer again once it is fixed.
+
 **While CI or the copy checks.** A nonstop run does not wait for either while there is another story to build. It begins the next one, and looks at them in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. A story that git cannot bring together with those that CI has waits until they are merged, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
 
 - When Overseer merges, each story begins on top of the one before it, so it has what that one made. Its pull request says so, and shows the changes of both until the first one is merged.
@@ -213,6 +221,8 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories ideas` / `/stories take <number> [story]` | Shows what the agents noticed, and adds it to the story it belongs to, or to the one you say. With `0` it is a story of its own |
 | `/stories merged <number>` | Says that you merged a branch that Overseer cannot look at |
 | `/stories deliver <main\|pr>` / `/stories merge <you\|overseer>` | Changes how they are delivered, and who merges |
-| `/stories checks <here\|ci>` | Runs the checks of a pull request on this computer before CI, or only there |
+| `/stories checks <here\|copy\|ci>` | Runs the checks of a pull request in the project, in a copy while the agents go on, or only in CI |
+| `/stories computer <name\|here>` | Has the checks in a copy run on another computer of yours, or here again. Without a name it shows them |
+| `/stories computer add <name> <address>` / `remove <name>` | Adds a computer, by what you type after `ssh`, or takes one out |
 
 From the shell it is `overseer stories …`, and `overseer --json stories` for scripts.

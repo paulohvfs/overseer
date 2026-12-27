@@ -43,8 +43,18 @@ LATE = "late"
 SHELLS = (("sh", ""), ("wsl --cd ~ -- sh", "Linux in Windows"), ("git -c alias.overseer=!sh overseer", "Git for Windows"))
 ADDRESS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*")
 
-# These two are written there. The checks get a process group of their own, which ends with them or with the connection.
+# These are written there. The checks get a process group of their own, which ends with them or with the connection. They are started
+# by the shell of the user as when somebody logs in, because what is installed there is often only in the PATH of that. Only an exit code
+# that CHECKS wrote down counts: whatever else ends well, such as a shell that knows none of this, has checked nothing.
 RECEIVE = """cd "$(dirname "$0")"/work/NAME && unset GIT_DIR GIT_PREFIX && exec git receive-pack .
+"""
+START = """export OVERSEER_HERE="$1" OVERSEER_WORK="$PWD"
+case "$SHELL" in *[/\\\\]*.exe|*[/\\\\]*.EXE|"") SHELL=sh;; esac
+exec "$SHELL" -l -c 'exec sh "$OVERSEER_HERE/checks.sh"'
+"""
+CHECKS = """here=$OVERSEER_HERE
+cd "$OVERSEER_WORK" && unset OVERSEER_HERE OVERSEER_WORK && sh "$here/command"
+echo $? > "$here/code"
 """
 RUN = """exec 3<&0 </dev/null
 here=$(cd "$(dirname "$0")" && pwd) && cd "$here"/work/NAME || exit 1
@@ -52,12 +62,13 @@ unset GIT_DIR GIT_PREFIX
 git worktree prune
 git checkout -q -f --detach "$1" && git clean -ffdq || { echo "overseer-$2 git"; exit 1; }
 exec 2>/dev/null
-if command -v setsid >/dev/null 2>&1; then setsid sh "$here/command" >"$here/said" 2>&1 3<&- & job=$!; else set -m; sh "$here/command" >"$here/said" 2>&1 3<&- & job=$!; set +m; fi
+rm -f "$here/code"
+if command -v setsid >/dev/null 2>&1; then setsid sh "$here/start.sh" "$here" >"$here/said" 2>&1 3<&- & job=$!; else set -m; sh "$here/start.sh" "$here" >"$here/said" 2>&1 3<&- & job=$!; set +m; fi
 (cat <&3; kill -TERM -$job; sleep 3; kill -KILL -$job) >/dev/null 2>&1 &
 watch=$!
 exec 3<&-
 wait $job
-code=$?
+code=$(cat "$here/code") || code=none
 kill -KILL $watch -$job 2>/dev/null
 tail -c 20000 "$here/said"
 echo
@@ -116,6 +127,13 @@ def add_computer(name: str, address: str) -> Computer:
     made = Computer(name, address, _shell_of(address))
     _keep([*(one for one in computers() if one.name.lower() != name.lower()), made])
     return made
+
+
+def ask_computer(name: str) -> None:
+    """Whether it can run the checks now. Raises Unreachable."""
+    one = computer_named(name)
+    if one:
+        add_computer(one.name, one.address)  # Linux may have come to it since
 
 
 def drop_computer(name: str) -> bool:
@@ -189,9 +207,9 @@ class Place:
         if self._written != command:
             end = f"end-{secrets.token_hex(8)}"
             name = shlex.quote(self._repo.name)  # some checks look at the name of the folder
-            files = {"receive.sh": RECEIVE.replace("NAME", name), "run.sh": RUN.replace("NAME", name), "command": f"{command}\n"}
+            files = {"receive.sh": RECEIVE.replace("NAME", name), "run.sh": RUN.replace("NAME", name), "start.sh": START, "checks.sh": CHECKS, "command": f"{command}\n"}
             script = "\n".join([
-                "set -e", "unset GIT_DIR GIT_PREFIX", f'mkdir -p -m 700 "$HOME/{FOLDER}"', f'cd "$HOME/{self._folder}" 2>/dev/null || {{ mkdir "$HOME/{self._folder}" && cd "$HOME/{self._folder}"; }}',
+                "set -e", "umask 077", "unset GIT_DIR GIT_PREFIX", f'mkdir -p "$HOME/{self._folder}" && cd "$HOME/{self._folder}"',
                 f"[ -d work/{name}/.git ] || git init -q work/{name}", f"git -C work/{name} config core.autocrlf false", *(f"cat > {file} <<'{end}'\n{text}{end}" for file, text in files.items()), f"echo {end}", "",
             ])  # fmt: skip
             code, said = _ask(self.computer.address, f"{self.computer.shell} -s", script)
@@ -227,7 +245,7 @@ class Place:
         code = last.split()[1]
         if not code.isdigit():
             self._written = ""
-            raise Unreachable("git could not make the folder what the commit has")
+            raise Unreachable("git could not make the folder what the commit has" if code == "git" else "the checks did not run to their end there")
         return "" if code == "0" else f"exit {code}", said.strip()[-MAX_SAID:]
 
 

@@ -13,12 +13,14 @@ from unittest import mock
 
 from overseer.orchestrator import Overseer
 from overseer.comments import FIXED, NOTE, READ, REVIEW, new_comment
+from overseer.elsewhere import this_computer
 from overseer.stories import Plan, StoryBook, comments_of, epic_page, view
 from overseer.story_board import FORMS, Doing, asks_row, change, doing_now, epic_rows, idea_rows, one_epic, one_story, show, story_rows, usage
 from overseer.ui import visible_len
 from overseer.words import clock
 
 from .helpers import CliCase, Harness, implement_then_approve, run_repl
+from .test_elsewhere import fake_ssh
 
 NOW = 1_800_000_000.0
 PR = {"number": 14, "url": "https://github.com/ada/bay/pull/14"}
@@ -130,6 +132,8 @@ class TestRows(BoardCase):
         self.assertIn("       Write ─ Review ─ Checks run ─ Merge\n       Its checks run in a copy of the project\n", text)
         self.assertIn("  ◈ 3  Stars over the bay\n       Write ─ Codex reviews ─ Checks wait ─ Merge", text)  # both at the same time
         self.assertIn("       Codex writes ─ Review ─ Check ─ CI ─ Merge", said("running", role="implement", ci=True))
+        there = {"phase": "turn", "role": "implement", "provider": "codex", "story": 3, "place": "copy", "ci": False, "copies": [{"story": 2, "state": "running", "on": "PC"}], "ahead": [{"story": 2, "pull": 0, "back": ""}]}
+        self.assertIn("       Write ─ Review ─ Checks run on PC ─ Merge\n       Its checks run on PC\n", "\n".join(self.rows(doing=doing_now(there, {**self.book.read(), "deliver": "pr"}, checks=True, review=True, push=True))))
         first = {"phase": "verify", "story": 3, "place": "first", "ci": False, "copies": [{"story": 3, "state": "running"}]}  # the agents wait until it is known to work
         text = "\n".join(self.rows(doing=doing_now(first, {**self.book.read(), "deliver": "pr"}, checks=True, review=True, push=True)))
         self.assertIn("       Write ─ Checks run ─ Review ─ Merge", text)
@@ -322,6 +326,28 @@ class TestCommands(BoardCase):
         self.assertIn("“The fair”", self.do("epic write ALL"))
         self.assertEqual(self.do("epic remove 3"), "  ✓ Taken out: “Boats”  /stories epics")
         self.assertEqual({k: self.book.read()[k] for k in ("deliver", "merge")}, {"deliver": "pr", "merge": "you"})
+
+    def test_the_computers_for_the_checks(self) -> None:
+        fake_ssh(self.root)
+        path = mock.patch.dict(os.environ, {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        here = this_computer()
+        listed = lambda line="computer": change(self.book, line, color=False)[1]  # noqa: E731
+        self.assertEqual(listed(), f"  The checks run on {here}, and no other computer is added  /stories computer add <name> <address> adds one")
+        self.assertIn("Usage: /stories computer add <name> <address>", self.do("computer add pc"))
+        self.assertIn("There is no computer with the name PC", self.do("computer PC"))
+        self.assertEqual(self.do("computer add The PC ana@pc"), "  ✓ The PC answers, and is added  /stories computer The PC has the checks run there")
+        self.assertEqual(self.do("computer the pc"), "  ✓ The checks run on The PC  That is for checks in a copy: /stories checks copy")
+        self.assertEqual((self.book.read()["on"], listed()), ("The PC", "  Computers for the checks\n    The PC   ana@pc · the checks run there  /stories computer add <name> <address> adds one"))
+        self.do("checks copy")
+        self.assertEqual(self.do("computer HERE", running=True), f"  ✓ The checks run on {here} from now on")
+        self.assertEqual(self.do(f"computer {here}"), f"  ✓ The checks run on {here}")
+        self.assertEqual(self.book.read()["on"], "")
+        self.assertEqual(self.do("computer remove the pc"), "  ✓ the pc is off the list")
+        self.assertIn("There is no computer with the name the pc", self.do("computer remove the pc"))
+        (self.root / "away").touch()
+        self.assertIn("PC is not added: it does not answer", self.do("computer add PC pc"))
 
     def test_a_comment(self) -> None:
         self.plan("A", "B")

@@ -263,7 +263,7 @@ class StoryLoop:
             self._tell(f"You open the pull requests yourself: {_lower(str(exc))}", "warn", more="Overseer pushes the branch of each story, and shows the link")
         else:
             self.ci_is_there = self._has_ci()
-            o.live.tell(ci=self.ci_is_there)
+            o.live.tell(ci=self.ci_is_there, moves=True)
             if data["checks"] == "ci" and not self.ci_is_there:
                 self._tell("The checks run here all the same, because this repository has no CI for pull requests", "warn", about="checks")
             self._tell(f"Pull requests go to {place.path if place else ''} as {self._github.account}{', and Overseer merges them once they pass' if self._merges else ', and you merge them'}", about="push")

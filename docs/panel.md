@@ -35,7 +35,7 @@ A Mac stays awake while the loop runs, with the screen off if you like; on Linux
 
 **Overview.** Who works and in which role, the 5h and weekly quotas, the stories under way with the step that each is in, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions. You can pause or stop the loop.
 
-While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you. To have the agents go on meanwhile, let [the checks run in a copy](stories.md#how-they-are-delivered). The review and the checks of a story are then at work at the same time.
+While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you. To have the agents go on meanwhile, let [the checks run in a copy](stories.md#how-they-are-delivered). The review and the checks of a story are then at work at the same time. They can also go to another computer of yours: "Checks on" at the top of the project moves them there and back.
 
 **One page per agent.** What it is doing in plain words, each command with its time and result, the assets it made (with the version from before), its answer, and the skills and instructions that it reads. The summary comes from the log of the turn: no model is asked, so it uses no quota.
 
@@ -101,7 +101,7 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 ## Connect a service
 
-"Connections", next to the plan, is what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the page shows, for each service, how it is for each of them.
+"Connections", next to the plan, has [the computers for the checks](stories.md#how-they-are-delivered), and what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the page shows, for each service, how it is for each of them.
 
 **Connect.** Choose a service that is known, or give the address of another one, or the command that starts it, and which agents get it. If it wants a key, open "It needs a key, not a login" and write it as the service tells you: Overseer gives it to the CLI and keeps nothing.
 

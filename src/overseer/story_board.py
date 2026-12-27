@@ -7,6 +7,7 @@ import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from .comments import HANDED, REVIEW, WAITS, Comment, how_many
+from .elsewhere import HERE, SHELLS, Unreachable, add_computer, computer_named, computers, drop_computer, this_computer
 from .stories import CHECKERS, DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
@@ -46,6 +47,8 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("deliver <main|pr>", "send each story straight to the branch, or as a pull request"),
     ("merge <you|overseer>", "say who merges the pull requests that pass"),
     ("checks <here|copy|ci>", "run the checks in the project while the agents wait, in a copy while they go on, or only in CI"),
+    ("computer <name|here>", "have the checks in a copy run on another computer of yours, or here again. Also while they run"),
+    ("computer add <name> <address>", "add one, by what you type after `ssh`. `computer remove <name>` takes it out"),
 )
 
 
@@ -59,6 +62,7 @@ class Doing(NamedTuple):
     ahead: Sequence[Mapping[str, Any]] = ()  # the stories that CI has meanwhile, in the order in which they are merged
     in_order: bool = False  # Overseer merges them
     copies: Mapping[int, str] = {}  # what the checks of a story are at that run in a copy of the project meanwhile
+    on: Mapping[int, str] = {}  # and the other computer that has them
 
 
 def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool, review: bool, push: bool) -> Doing:
@@ -69,7 +73,7 @@ def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool,
     number = live.get("story")
     if not stage and any(s["id"] == number and s["stage"] == "merge" for s in book["stories"]):
         stage = "Merge"
-    return Doing(number if type(number) is int else None, [name for name, on in wanted if on], stage, str(live.get("provider") or "") if phase == "turn" else "", tuple(one for one in live.get("ahead") or () if isinstance(one, dict)), book["merge"] == "overseer", {one["story"]: str(one.get("state")) for one in live.get("copies") or () if isinstance(one, dict) and "story" in one})
+    return Doing(number if type(number) is int else None, [name for name, on in wanted if on], stage, str(live.get("provider") or "") if phase == "turn" else "", tuple(one for one in live.get("ahead") or () if isinstance(one, dict)), book["merge"] == "overseer", *({one["story"]: str(one.get(name) or "") for one in live.get("copies") or () if isinstance(one, dict) and "story" in one} for name in ("state", "on")))
 
 
 def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, cols: int, doing: Optional[Doing] = None, shell: bool = False, color: bool = True) -> List[str]:
@@ -226,7 +230,7 @@ def _path(doing: Doing, number: int, *, color: bool) -> str:
     at = doing.stages.index(doing.stage) if doing.stage in doing.stages else -1
     shown = [style(name, FG_GREEN, enabled=color) if n < at else style(says.get(name, name), BOLD, FG_WHITE, enabled=color) if n == at else style(name, FG_GRAY, enabled=color) for n, name in enumerate(doing.stages)]
     if check and doing.stage in ("Review", "Check") and "Check" in doing.stages:
-        word, tones = {"running": ("Checks run", (BOLD, FG_WHITE)), "passed": ("Check", (FG_GREEN,)), "failed": ("Checks failed", (BOLD, FG_RED))}.get(check, ("Checks wait", (FG_WHITE,)))
+        word, tones = {"running": (f"Checks run on {plain_line(doing.on[number])}" if doing.on.get(number) else "Checks run", (BOLD, FG_WHITE)), "passed": ("Check", (FG_GREEN,)), "failed": ("Checks failed", (BOLD, FG_RED))}.get(check, ("Checks wait", (FG_WHITE,)))
         shown[doing.stages.index("Check")] = style(word, *tones, enabled=color)
     return style(" ─ ", FG_GRAY, enabled=color).join(shown)
 
@@ -241,7 +245,7 @@ def _in_ci(doing: Doing, number: int) -> str:
         again = "It goes to CI again" if "CI" in doing.stages else "Its checks run again"
         return f"{plain_line(one['back'])}. {again if one.get('agent') is False else 'An agent goes back to it'} after the story that is built now"
     if not one.get("pull"):
-        return {"running": "Its checks run in a copy of the project", "passed": "Its checks passed, and its pull request opens next", "failed": "Its checks failed", "stopped": "Its checks begin again once the story under it is fixed"}.get(doing.copies.get(number, ""), "Its checks wait for their turn")
+        return {"running": f"Its checks run on {plain_line(doing.on[number])}" if doing.on.get(number) else "Its checks run in a copy of the project", "passed": "Its checks passed, and its pull request opens next", "failed": "Its checks failed", "stopped": "Its checks begin again once the story under it is fixed"}.get(doing.copies.get(number, ""), "Its checks wait for their turn")
     if "CI" not in doing.stages:
         return f"It is merged after pull request {before['pull']}" if before and before.get("pull") else "It is about to be merged"
     waits = f", and pull request {doing.ahead[at - 1]['pull']} goes first" if at and doing.in_order and one["of"] == one["done"] else ""
@@ -399,6 +403,36 @@ def usage(*, shell: bool, cols: int) -> str:
     return "\n".join(row for form, what in forms for row in fold(f"  {form:<{wide}}{what}", cols - 1, hang=wide))
 
 
+def _change_computer(book: StoryBook, rest: str, *, command: str, running: bool, color: bool) -> Tuple[bool, str]:
+    """Where the checks in a copy run. Without a name it shows the computers."""
+
+    def told(kind: str, text: str, more: str = "") -> Tuple[bool, str]:
+        return kind != "warn", format_notice(text, kind=kind, more=more, color=color)
+
+    data, here = book.read(), this_computer()
+    word, _, said = rest.partition(" ")
+    name, _, address = said.strip().rpartition(" ")
+    if not rest:
+        rows = [f"{one.name}   {one.address}{f' · {kind}' if (kind := dict(SHELLS)[one.shell]) else ''}{' · the checks run there' if one.name == data['on'] else ''}" for one in computers()]
+        return told("info", "\n".join(["Computers for the checks", *rows]) if rows else f"The checks run on {here}, and no other computer is added", f"{command} computer add <name> <address> adds one")
+    if word.lower() in ("add", "remove"):
+        if word.lower() == "remove":
+            return told("ok", f"{said.strip()} is off the list", f"The checks run on {here}" if data["on"].lower() == said.strip().lower() else "") if drop_computer(said.strip()) else told("warn", f"There is no computer with the name {plain_line(said) or '?'}")
+        if not name:
+            return told("warn", f"Usage: {command} computer add <name> <address>", "The address is what you type after `ssh`")
+        try:
+            made = add_computer(name, address)
+        except ValueError as exc:
+            return told("warn", str(exc))
+        except Unreachable as exc:
+            return told("warn", f"{plain_line(name)} is not added: {plain_line(str(exc))}")
+        return told("ok", f"{made.name} answers, and is added", f"{command} computer {made.name} has the checks run there")
+    on = "" if rest.lower() in (HERE, here.lower()) else rest
+    book.choose(on=on)
+    more = "" if data["checks"] == "copy" else f"That is for checks in a copy: {command} checks copy"
+    return told("ok", f"The checks run on {computer_named(on).name if computer_named(on) else here}{' from now on' if running else ''}", more)  # type: ignore[union-attr]
+
+
 def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool = False, color: bool = True) -> Tuple[bool, str]:
     """Does what the user typed after `stories`, unless it only asks to see something. Returns whether it went well, and
     what to tell about it."""
@@ -427,6 +461,8 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
         if word == "change":
             book.ask_changes(rest)
             return well("The plan is made again with that", "" if running else f"{begins} does it")
+        if word == "computer":
+            return _change_computer(book, rest, command=command, running=running, color=color)
         if word in ("deliver", "merge", "checks"):
             wanted = {"overseer": "overseer", "you": "you", "me": "you", "pull": "pr", "prs": "pr"}.get(first.lower(), first.lower())
             if wanted not in {"deliver": DELIVERIES, "merge": MERGERS, "checks": CHECKERS}[word]:

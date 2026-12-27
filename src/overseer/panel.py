@@ -31,6 +31,7 @@ from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
+from .elsewhere import SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
 from .forge import has_workflows, home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
@@ -665,7 +666,17 @@ class Project:
         config = self.config()
         return {
             **view(book), "base": begun["base"] if begun else branch, "checkable": bool(config.run_verify and config.verify_command.strip()),
-            "ci": ci if isinstance(ci, bool) else has_workflows(self.root), "copy_fails": book["copy"] == {"command": config.verify_command, "works": False},
+            "ci": ci if isinstance(ci, bool) else has_workflows(self.root), "copy_fails": book["copy"] == {"command": config.verify_command, "works": False}, "copy_works": book["copy"] == {"command": config.verify_command, "works": True},
+            **self._computers(book, config.verify_command),
+        }
+
+    @staticmethod
+    def _computers(book: Mapping[str, Any], command: str) -> Dict[str, Any]:
+        """The other computers of the user, and which one the checks go to."""
+        there, on = book["there"], computer_named(book["on"])
+        return {
+            "computers": [{"name": one.name, "address": one.address, "kind": dict(SHELLS)[one.shell]} for one in computers()], "here": this_computer(), "on": on.name if on else "",
+            "fails_on": there["on"] if there and there["command"] == command and not there["works"] and computer_named(there["on"]) else "",
         }
 
     def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:
@@ -1030,7 +1041,7 @@ class Project:
             "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "comment": lambda: book.comment(n, told("text")), "edit comment": lambda: book.change_comment(n, told("comment"), told("text") or " ", running=self.running()), "remove comment": lambda: book.change_comment(n, told("comment"), "", running=self.running()),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
-            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "write epic": lambda: len(book.ask_to_write(n)),
+            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "computer": lambda: book.choose(on=told("text")), "write epic": lambda: len(book.ask_to_write(n)),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
@@ -1233,6 +1244,20 @@ class Panel:
             return {"text": project.text(query.get("path", ""))}
         raise Refused("not found", 404)
 
+    @staticmethod
+    def _computer(action: str, name: str, address: str) -> Dict[str, Any]:
+        """The other computers are of the user, and not of a project. One is asked whether it can run anything before it is added."""
+        does: Dict[str, Callable[[], Any]] = {"add": lambda: add_computer(name, address), "ask": lambda: ask_computer(name), "remove": lambda: drop_computer(name)}
+        if action not in does:
+            raise Refused("`action` is add, ask or remove")
+        try:
+            made = does[action]()
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
+        except Unreachable as exc:
+            raise Refused(f"{name}: {exc}", 409) from exc
+        return {"name": made.name} if action == "add" else {}
+
     def post(self, path: str, body: Dict[str, Any]) -> Any:
         def told(key: str) -> str:
             return str(body.get(key) or "")
@@ -1243,6 +1268,8 @@ class Panel:
             return self._alert(told("action"), told("endpoint"), told("secret"))
         if path == "/api/update":
             return self.updates.take(self.projects())
+        if path == "/api/computers":
+            return self._computer(told("action"), told("name"), told("address"))
         project = self.project(told("project"))
         if path == "/api/projects/forget":
             return self.forget(project.id)
