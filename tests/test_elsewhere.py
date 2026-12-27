@@ -16,7 +16,7 @@ from typing import Any, List, Tuple
 from unittest import mock
 
 from overseer import elsewhere
-from overseer.copy_checks import FAILED, PASSED, CheckRun, CopyChecks
+from overseer.copy_checks import FAILED, PASSED, STOPPED, CheckRun, CopyChecks
 from overseer.elsewhere import Chosen, Computer, Place, Unreachable, add_computer, computer_named, computers, drop_computer
 from overseer.stories import StoryBook, StoryRefused
 
@@ -214,8 +214,8 @@ class TestComputers(ElsewhereCase):
         self.assertEqual(computers(), [])
 
 
-class TestSwitch(ElsewhereCase):
-    """The checks of stories, and the user who moves them from one computer to the other."""
+class ChecksCase(ElsewhereCase):
+    """A run that has its checks in copies, and a computer PC."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -227,6 +227,10 @@ class TestSwitch(ElsewhereCase):
 
     def git(self, *args: str, timeout: Any = None) -> "subprocess.CompletedProcess[bytes]":
         return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, timeout=timeout, check=False)
+
+
+class TestSwitch(ChecksCase):
+    """The checks of stories, and the user who moves them from one computer to the other."""
 
     def begin(self, then: str = "true", *, known: bool = True, there: bool = False) -> CheckRun:
         """They note where they run: the other home has another name."""
@@ -247,7 +251,7 @@ class TestSwitch(ElsewhereCase):
         self.assertEqual(self.over(self.begin()), (PASSED, "", ["here"]))
         self.book.choose(on="pc")
         self.assertEqual(self.over(self.begin()), (PASSED, "PC", ["here", "PC"]))
-        self.assertEqual(self.book.read()["there"], {"on": "PC", "command": self.command, "works": True})
+        self.assertEqual(self.book.read()["there"], {"PC": {"command": self.command, "works": True}})
         self.book.choose(on="")
         self.assertEqual(self.over(self.begin()), (PASSED, "", ["here", "PC", "here"]))
         self.assertEqual(self.told, [("answered", "PC", "")])
@@ -269,7 +273,7 @@ class TestSwitch(ElsewhereCase):
         self.assertTrue(ran(3))
         (self.root / "go").touch()
         self.assertEqual(self.over(run), (PASSED, "PC", ["PC", "here", "PC"]))
-        self.assertEqual(self.where, [("running", "PC"), ("running", ""), ("running", "PC"), (PASSED, "PC")])
+        self.assertEqual([one for one in self.where if one[0] != "waiting"], [("running", "PC"), ("running", ""), ("running", "PC"), (PASSED, "PC")])
 
     def test_one_that_is_off_holds_nobody_up_and_is_asked_again(self) -> None:
         self.book.choose(on="PC")
@@ -283,15 +287,15 @@ class TestSwitch(ElsewhereCase):
     def test_what_fails_only_there_is_about_that_computer(self) -> None:
         self.book.choose(on="PC")
         self.assertEqual(self.over(self.begin("[ \"${HOME##*/}\" != pc ]")), (PASSED, "", ["PC", "here"]))
-        self.assertEqual((self.told, self.book.read()["on"], self.book.read()["there"]), ([("fails", "PC", "")], "", {"on": "PC", "command": self.command, "works": False}))
+        self.assertEqual((self.told, self.book.read()["on"], self.book.read()["there"]), ([("fails", "PC", "")], "", {"PC": {"command": self.command, "works": False}}))
         self.book.choose(on="PC")
-        self.assertIsNone(self.book.read()["there"])  # it is tried again
+        self.assertEqual(self.book.read()["there"], {})  # it is tried again
 
     def test_what_fails_in_both_is_about_the_story(self) -> None:
         self.book.choose(on="PC")
         run = self.begin("echo broken; exit 4")
         self.assertEqual((self.over(run), run.failure, run.said), ((FAILED, "", ["PC", "here"]), "exit 4", "broken"))
-        self.assertEqual((self.told, self.book.read()["on"], self.book.read()["there"]), ([], "PC", None))
+        self.assertEqual((self.told, self.book.read()["on"], self.book.read()["there"]), ([], "PC", {}))
 
     def test_once_they_passed_there_they_can_fail_there(self) -> None:
         self.book.choose(on="PC")
@@ -302,6 +306,96 @@ class TestSwitch(ElsewhereCase):
         self.book.choose(on="PC")
         drop_computer("PC")
         self.assertEqual(self.over(self.begin()), (PASSED, "", ["here"]))
+
+
+class TestAllOfThem(ChecksCase):
+    """Each computer has a check of its own."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.under = self.sha
+        self.over_it = self.commit("b.txt", "two\n")
+        self.command = f"n=$(ls [ab].txt | wc -l | tr -d ' '); echo $n${{HOME##*/}} >> '{self.log}'; while [ ! -e '{self.root}/go'$n ]; do sleep 0.02; done; read -r code < '{self.root}/go'$n; exit $code"
+        self.book.tried_in_copy(self.command, True)
+        self.book.tried_there("PC", self.command, True)
+        self.book.choose(on="All")
+
+    def lets(self, files: int, code: int = 0) -> None:
+        """The check of the commit with so many files ends."""
+        (self.root / "end").write_text(f"{code}\n", encoding="utf-8")
+        (self.root / "end").rename(self.root / f"go{files}")
+
+    def both(self) -> List[CheckRun]:
+        """The story that comes first runs here, and the one on top of it there."""
+        runs = []
+        for story, sha in enumerate((self.under, self.over_it), 1):
+            runs.append(self.checks.begin(story, sha, self.command, 60))
+            self.assertTrue(wait_for(lambda: runs[-1].state == "running", 20), self.told)
+        self.assertEqual([run.on for run in runs], ["", "PC"])
+        return runs
+
+    def came(self, *runs: CheckRun) -> List[str]:
+        self.assertTrue(wait_for(lambda: all(run.over for run in runs), 30), [run.state for run in runs])
+        return [run.state for run in runs]
+
+    def test_two_at_the_same_time(self) -> None:
+        first, second = self.both()
+        self.lets(1)
+        self.assertEqual(self.came(first), [PASSED])
+        self.assertEqual(second.state, "running")
+        self.lets(2)
+        self.assertEqual((self.came(second), second.together, first.together), ([PASSED], False, False))
+
+    def test_what_passes_with_it_need_not_be_waited_for(self) -> None:
+        first, second = self.both()
+        self.lets(2)
+        self.assertEqual((self.came(second, first), first.together, second.together), ([PASSED, PASSED], True, False))
+        self.assertTrue(wait_for(lambda: not any(thread.name == "overseer-checks-here" for thread in threading.enumerate()), 10))
+
+    def test_what_fails_on_top_waits_for_the_one_under_it(self) -> None:
+        for code, comes in ((0, [PASSED, FAILED]), (3, [FAILED, STOPPED])):
+            with self.subTest(code=code):
+                first, second = self.both()
+                self.lets(2, 4)
+                self.assertTrue(wait_for(lambda: second.state == "waiting", 20))
+                self.assertEqual((first.state, second.by_itself), ("running", True))
+                self.lets(1, code)
+                self.assertEqual(self.came(first, second), comes)
+                for left in ("go1", "go2"):
+                    (self.root / left).unlink()
+
+    def test_the_quickest_gets_the_next_one(self) -> None:
+        self.both()
+        self.lets(2)
+        self.assertTrue(wait_for(lambda: self.checks._took.get("PC"), 20))
+        run = self.checks.begin(3, self.over_it, self.command, 60)
+        self.assertEqual((self.came(run), run.on), ([PASSED], "PC"))  # nobody knows yet how long they take here
+
+    def test_one_that_is_off(self) -> None:
+        (self.root / "away").touch()
+        first = self.checks.begin(1, self.under, self.command, 60)
+        self.assertTrue(wait_for(lambda: first.state == "running", 20))
+        second = self.checks.begin(2, self.over_it, self.command, 60)
+        self.assertTrue(wait_for(lambda: bool(self.told), 20))
+        self.assertEqual((self.told, second.on, second.over), ([("silent", "PC", "it does not answer")], "", False))
+        self.lets(1)
+        self.lets(2)
+        self.assertEqual((self.came(first, second), first.on, second.on), ([PASSED, PASSED], "", ""))
+
+    def test_one_where_they_only_fail_is_left_out(self) -> None:
+        self.assertEqual(len(self.checks._chosen.places(self.command)), 2)  # type: ignore[union-attr]
+        self.book.tried_there("PC", self.command, False)
+        self.assertEqual((self.checks._chosen.places(self.command), self.book.read()["on"]), ([None], "all"))  # type: ignore[union-attr]
+        self.book.choose(on="all")
+        self.assertEqual(len(self.checks._chosen.places(self.command)), 2)  # type: ignore[union-attr]
+
+    def test_all_is_no_name(self) -> None:
+        with self.assertRaisesRegex(ValueError, "what all of them are called"):
+            add_computer("ALL", "pc")
+        drop_computer("PC")
+        self.assertEqual(self.checks._chosen.places(self.command), [None])  # type: ignore[union-attr]
+        with self.assertRaisesRegex(StoryRefused, "the only computer"):
+            self.book.choose(on="all")
 
 
 def _lives(pid: int) -> bool:

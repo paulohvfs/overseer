@@ -736,19 +736,22 @@ function plainly(event) {
 }
 // What runs in a copy can also run on another computer of the user, and move while it runs. A run that is older than that stays here.
 const canMove = (o) => o.stories.deliver === 'pr' && o.stories.checkable && o.stories.checks === 'copy' && !o.stories.copy_fails && (!o.running || Boolean(o.live.moves));
+const ALL = 'all'; // this computer and all the others, each with the checks of another story
+const allOf = (o) => listed([o.stories.here, ...o.stories.computers.map(({ name }) => name)]);
 async function moveChecks(o, on) {
-  const { here } = o.stories;
-  if (!await change(o, 'computer', { text: on }, `The checks run on ${on || here} now`) || !on) return;
-  await call('/api/computers', { action: 'ask', name: on }).catch((error) => { if (error.message !== 'gone') toast(`${sentence(error.message)} ${here} runs the checks until then.`, true); });
+  const { here, computers: others } = o.stories;
+  if (!await change(o, 'computer', { text: on }, on === ALL ? `The checks run on ${allOf(o)} now, one story on each` : `The checks run on ${on || here} now`) || !on) return;
+  for (const name of on === ALL ? others.map((one) => one.name) : [on]) await call('/api/computers', { action: 'ask', name }).catch((error) => { if (error.message !== 'gone') toast(`${sentence(error.message)} ${here} runs the checks until then.`, true); });
 }
-const whichComputer = (o, cls) => choice('Which computer runs the checks', cls, [['', o.stories.here], ...o.stories.computers.map(({ name }) => [name, name])], o.stories.on, (on) => { if (on !== o.stories.on) moveChecks(o, on); });
+const whichComputer = (o, cls) => choice('Which computers run the checks', cls, [['', o.stories.here], ...o.stories.computers.map(({ name }) => [name, name]), [ALL, 'All']], o.stories.on, (on) => { if (on !== o.stories.on) moveChecks(o, on); });
 function computerRow(o) {
   const { here, on, computers: others, fails_on: fails, copy_works: works } = o.stories;
-  const away = o.running && o.live.away?.on === on && o.live.away;
+  const [every, failed] = [on === ALL, listed(fails)];
+  const away = o.running && o.live.away && (every || o.live.away.on === on) && o.live.away;
   const about = !others.length ? `They run on this ${here === 'Mac' ? here : 'computer'}, next to the agents. Another computer of yours can take them over.`
-    : fails && !on ? `They failed on ${fails} and passed here, so something that they need may be missing there. Choose ${fails} to try again.`
-      : away ? `${on} could not run them at ${clock(away.at)}: ${sentence(away.why)} ${here} does it meanwhile, and the next ones go to ${on} again.`
-        : on && !works ? `The first ones run on ${here}, to see that they pass in a copy. The next ones go to ${on}.` : on ? `If ${on} does not answer, ${here} runs them.` : `Choose ${others.length === 1 ? others[0].name : 'another one'} and they move there, also in the middle.`;
+    : failed && (!on || every) ? `They failed on ${failed} and passed on ${here}, so something that they need may be missing there. Choose ${failed}${every ? ' and then All' : ''} to try again.`
+      : away ? `${away.on} could not run them at ${clock(away.at)}: ${sentence(away.why)} ${here} does it meanwhile, and the next ones go to ${away.on} again.`
+        : on && !works ? `The first ones run on ${here}, to see that they pass in a copy. The next ones go to ${every ? 'all of them' : on}.` : every ? `Two stories can be checked at the same time, one on each. When only one waits, the quickest computer that is free takes it.` : on ? `If ${on} does not answer, ${here} runs them.` : `Choose ${others.length === 1 ? others[0].name : 'another one'} and they move there, also in the middle.`;
   return [h('span', { class: 'soft' }, 'On which computer'), h('div', { class: 'acts' }, others.length ? whichComputer(o, 'seg') : '', h('button', { class: `btn${others.length ? ' bare' : ''}`, 'data-k': 'computer-add', onclick: () => addComputer(o, true) }, icon('i-plus'), 'Add a computer')),
     h('p', { class: 'small soft note-of' }, about)];
 }
@@ -942,7 +945,7 @@ const inCi = (o, s) => aheadOf(o).find((at) => at.s === s || at.story === s.id);
 const inCopy = (o) => (o.running ? o.live.place === 'copy' : o.stories.way === STORIES && o.stories.deliver === 'pr' && o.stories.checkable && o.stories.checks === 'copy' && !o.stories.copy_fails);
 const copies = (o) => (o.running && o.live.copies) || [];
 const atWork = (o) => copies(o).filter((c) => c.state === 'running').map((c) => ({ ...c, title: o.stories.stories.find((s) => s.id === c.story)?.title })).filter((c) => c.title);
-const runsOn = (o, { on }) => (on ? ` on ${on}` : o.live.away ? ` on ${o.stories.here}, because ${o.live.away.on} cannot run them now` : o.stories.on && o.live.moves ? ` on ${o.stories.here}` : '');
+const runsOn = (o, { on }) => (on ? ` on ${on}` : o.stories.on === ALL && o.live.moves ? ` on ${o.stories.here}` : o.live.away ? ` on ${o.stories.here}, because ${o.live.away.on} cannot run them now` : o.stories.on && o.live.moves ? ` on ${o.stories.here}` : '');
 function checkOf(o, s) {
   const one = copies(o).find((c) => c.story === s.id);
   return one && { is: one.state, since: one.state === 'running' && one.since, says: `Its checks ${{ waiting: 'wait for their turn', running: `are running${runsOn(o, one)}`, passed: 'passed', failed: 'failed', stopped: 'begin again once the story under it is fixed' }[one.state]}` };

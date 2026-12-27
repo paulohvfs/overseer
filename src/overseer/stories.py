@@ -22,7 +22,7 @@ from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, Nam
 
 from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_user, text_of, told_to_builder
 from .decisions import DecisionStore, _question_digest, answer_of, in_words
-from .elsewhere import computer_named
+from .elsewhere import ALL, computer_named, computers
 from .live import project_dir, read_json
 from .media import has_media
 from .state import atomic_write_json, encodable, guard_for, private_dir
@@ -310,9 +310,9 @@ def _book(raw: Any) -> Dict[str, Any]:
         "merge": data["merge"] if data.get("merge") in MERGERS else MERGERS[0], "checks": data["checks"] if data.get("checks") in CHECKERS else CHECKERS[0], "changes": _long(data.get("changes")),
         # Whether these checks are known to pass in a copy of the project, or not to.
         "copy": {"command": data["copy"]["command"], "works": data["copy"].get("works") is True} if isinstance(data.get("copy"), dict) and isinstance(data["copy"].get("command"), str) else None,
-        # The other computer that the checks run on, or "", and whether they are known to pass there, or not to.
+        # The other computer that the checks run on, "" for this one, or ALL. And by computer, whether they are known to pass there, or not to.
         "on": data["on"] if isinstance(data.get("on"), str) else "",
-        "there": {"on": data["there"]["on"], "command": data["there"]["command"], "works": data["there"].get("works") is True} if isinstance(data.get("there"), dict) and all(isinstance(data["there"].get(key), str) for key in ("on", "command")) else None,
+        "there": {name: {"command": one["command"], "works": one.get("works") is True} for name, one in data["there"].items() if isinstance(one, dict) and isinstance(one.get("command"), str)} if isinstance(data.get("there"), dict) else {},
         "planned_by": str(data.get("planned_by") or ""), "source": str(data.get("source") or ""),
         # The answers that a story has, and which story asked what while it was built.
         "heard": [one for one in data["heard"] if isinstance(one, str)][-MAX_KEPT:] if isinstance(data.get("heard"), list) else [],
@@ -366,10 +366,13 @@ class StoryBook:
     # --- What the user does
 
     def choose(self, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "", on: Optional[str] = None) -> None:
-        """`on` is the computer for the checks, by its name, or "" for this one."""
+        """`on` is the computer for the checks, by its name, "" for this one, or "all"."""
         computer = computer_named(on or "")
-        if on and not computer:
+        everywhere = bool(on) and str(on).lower() == ALL
+        if on and not computer and not everywhere:
             raise StoryRefused(f"there is no computer with the name {one_line(on, 40)}")
+        if everywhere and not computers():
+            raise StoryRefused("this is the only computer. Add another one first")
         for value, known in ((way, WAYS), (deliver, DELIVERIES), (merge, MERGERS), (checks, CHECKERS)):
             if value and value not in known:
                 raise StoryRefused(f"`{one_line(value, 40)}` is not one of: {', '.join(known)}")
@@ -378,18 +381,18 @@ class StoryBook:
             if checks and data["copy"] and not data["copy"]["works"]:
                 data["copy"] = None  # who chooses it again wants it tried again
             if on is not None:
-                data["on"] = computer.name if computer else ""
-                if data["there"] and not data["there"]["works"] and computer:
-                    data["there"] = None
+                data["on"] = ALL if everywhere else computer.name if computer else ""
+                again = [one.name for one in computers()] if everywhere else [data["on"]]  # who chooses it again wants it tried again
+                data["there"] = {name: one for name, one in data["there"].items() if one["works"] or name not in again}
 
     def tried_in_copy(self, command: str, works: bool) -> None:
         with self._change() as data:
             data["copy"] = {"command": command, "works": works}
 
     def tried_there(self, on: str, command: str, works: bool) -> None:
-        """When they fail on that computer and pass here, they are back here from now on."""
+        """When they fail on that computer and pass here, it gets no more of them until the user chooses it again."""
         with self._change() as data:
-            data["there"] = {"on": on, "command": command, "works": works}
+            data["there"][on] = {"command": command, "works": works}
             if not works and data["on"] == on:
                 data["on"] = ""
 

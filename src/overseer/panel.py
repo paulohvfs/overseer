@@ -31,7 +31,7 @@ from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
-from .elsewhere import SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
+from .elsewhere import ALL, SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
 from .forge import has_workflows, home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
@@ -673,10 +673,10 @@ class Project:
     @staticmethod
     def _computers(book: Mapping[str, Any], command: str) -> Dict[str, Any]:
         """The other computers of the user, and which one the checks go to."""
-        there, on = book["there"], computer_named(book["on"])
+        there, on, known = book["there"], computer_named(book["on"]), computers()
         return {
-            "computers": [{"name": one.name, "address": one.address, "kind": dict(SHELLS)[one.shell]} for one in computers()], "here": this_computer(), "on": on.name if on else "",
-            "fails_on": there["on"] if there and there["command"] == command and not there["works"] and computer_named(there["on"]) else "",
+            "computers": [{"name": one.name, "address": one.address, "kind": dict(SHELLS)[one.shell]} for one in known], "here": this_computer(), "on": ALL if known and book["on"] == ALL else on.name if on else "",
+            "fails_on": [one.name for one in known if there.get(one.name) == {"command": command, "works": False}],
         }
 
     def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:

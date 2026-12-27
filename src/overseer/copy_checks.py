@@ -3,11 +3,11 @@
 The copy is a worktree of the commit, with what git ignores as it is in the checkout: installed packages, caches, local settings. It
 is outside the repository, and gone when the checks are over. Nothing in here changes the checkout.
 
-The user may have them run on another computer. The copy is made all the same: when that one does not answer, or the user takes the
-checks back, they begin here at once.
+The user may have them run on another computer, or on all of them. The copy is made all the same: when one does not answer, or the
+user takes the checks back, they begin here at once.
 
-They run one after the other. A story that is built on top of others has their work too, so when some wait, the last one is checked
-for all of them. Only when that fails is each looked at by itself.
+Each computer does one check after the other. A story that is built on top of others has their work too, so when some wait, the last
+one is checked for all of them. Only when that fails is each looked at by itself.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .elsewhere import LATE, Chosen, Place, Unreachable
 from .providers import start_process, stop_process_tree
@@ -58,10 +58,29 @@ class CheckRun:
         self.together = False  # it passed as a part of one that is on top of it
         self.unwanted = False  # the story has another commit by now
         self.there = True  # its copy
+        self.not_on: Set[str] = set()  # the computers that could not run them
+        self.doubted: Optional[Place] = None  # they failed there, and never passed there before: it may be about the computer
 
     @property
     def over(self) -> bool:
         return self.state in (PASSED, FAILED, STOPPED)
+
+
+class _Job:
+    """One check on one computer. It is for all of `runs`, and looks at the last one of them."""
+
+    def __init__(self, runs: List[CheckRun], place: Optional[Place]) -> None:
+        self.runs, self.place = runs, place
+        self.name = _name(place)
+        self.thread: Optional[threading.Thread] = None
+        self.over = False
+        self.took = 0.0
+        self.came: Optional[Tuple[str, str]] = None  # why they failed or "", and what they said. None when they were stopped
+        self.silent = self.problem = ""  # why that computer, or no computer, could run them
+
+
+def _name(place: Optional[Place]) -> str:
+    return place.computer.name if place else ""
 
 
 class CopyChecks:
@@ -70,10 +89,12 @@ class CopyChecks:
     def __init__(self, repo_root: pathlib.Path, place: pathlib.Path, git: Git, told: Callable[[List[CheckRun]], None], chosen: Optional[Chosen] = None) -> None:
         self._repo, self._place, self._git, self._told, self._chosen = repo_root, place, git, told, chosen
         self._runs: List[CheckRun] = []
-        self._changed = threading.Condition()
+        self._changed = threading.Condition(threading.RLock())
         self._thread: Optional[threading.Thread] = None
-        self._over = self._cleaned = False
+        self._over = self._cleaned = self._news = False
         self._made = 0
+        self._jobs: List[_Job] = []
+        self._took: Dict[str, float] = {}  # by computer, the last ones that passed
         self.problem = ""  # why nothing can run in a copy any more
 
     @property
@@ -95,15 +116,20 @@ class CopyChecks:
                 self._over = False
                 self._thread = threading.Thread(target=self._work, name="overseer-checks", daemon=True)
                 self._thread.start()
-            self._changed.notify_all()
+            self._tell_all()
         return run
+
+    def _tell_all(self) -> None:
+        with self._changed:
+            self._news = True
+            self._changed.notify_all()
 
     def forget(self, story: int) -> None:
         with self._changed:
             for run in self._runs:
                 if run.story == story:
                     run.unwanted = True
-            self._changed.notify_all()
+            self._tell_all()
 
     def wait(self, seconds: float) -> None:
         """Until something changes, or that long."""
@@ -114,7 +140,7 @@ class CopyChecks:
         """Ends what runs, and leaves nothing behind."""
         with self._changed:
             self._over = True
-            self._changed.notify_all()
+            self._tell_all()
         if self._thread:
             self._thread.join()
             self._thread = None
@@ -176,116 +202,153 @@ class CopyChecks:
     # --- In the background
 
     def _work(self) -> None:
-        while True:
+        """Only this one says what becomes of a check. Each job just runs."""
+        while not self._over:
             self._tidy()
+            ended = [job for job in self._jobs if job.over]
+            for job in ended:
+                self._jobs.remove(job)
+                self._judge(job)
+            if ended or self._begin_next():
+                continue
             with self._changed:
-                while not self._over and not self._waiting() and not any(run.unwanted for run in self._runs):
-                    self._changed.wait()
-                if self._over:
-                    return
-                waiting = self._waiting()
-            if waiting:
-                self._check(self._pick(waiting))
+                if not (self._news or self._over):
+                    self._changed.wait(LOOK_SECONDS if self._waiting() else None)  # the user may choose another computer for them
+                self._news = False
+        for job in self._jobs:
+            if job.thread:
+                job.thread.join()
+        self._jobs = []
 
     def _waiting(self) -> List[CheckRun]:
         return [run for run in self._runs if run.state == WAITING and not run.unwanted]
 
     def _tidy(self) -> None:
         with self._changed:
-            done = [run for run in self._runs if run.over or run.unwanted]
-            self._runs = [run for run in self._runs if not run.unwanted]
+            busy = [run for job in self._jobs for run in job.runs]
+            done = [run for run in self._runs if (run.over or run.unwanted) and run not in busy]
+            self._runs = [run for run in self._runs if not run.unwanted or run in busy]
         for run in done:
             self._remove(run)
 
     def _has(self, sha: str, other: str) -> bool:
         return self._run_git("merge-base", "--is-ancestor", other, sha)[0]
 
+    def _open(self, *, under: Optional[CheckRun] = None, on_top_of: Optional[CheckRun] = None) -> List[CheckRun]:
+        """Those that nobody knows yet, and that this one has, or that have it."""
+        found = [run for run in self._runs if not run.over and not run.unwanted and run is not under and run is not on_top_of]
+        return [run for run in found if (self._has(under.sha, run.sha) if under else on_top_of is not None and self._has(run.sha, on_top_of.sha))]
+
     def _pick(self, waiting: List[CheckRun]) -> List[CheckRun]:
-        """Those that one check is for, which is the last one of them."""
-        alone = next((run for run in waiting if run.by_itself), None)
+        """Those that one check is for, which is the last one of them. One that failed already waits for those under it, and so does
+        what is on top of it."""
+        failed = [run for run in waiting if run.failure]
+        alone = next((run for run in waiting if run.by_itself and not (run.failure and self._open(under=run))), None)
         if alone:
             return [alone]
+        waiting = [run for run in waiting if not run.by_itself and not any(self._has(run.sha, one.sha) for one in failed)]
         for last in range(len(waiting) - 1, 0, -1):
             if all(self._has(waiting[last].sha, run.sha) for run in waiting[:last]):
                 return waiting[: last + 1]
         return waiting[:1]
+
+    def _places(self, run: CheckRun) -> List[Optional[Place]]:
+        """Where the user wants them, without the computers that cannot run them. None is this one."""
+        wanted = self._chosen.places(run.command) if self._chosen else [None]
+        return [place for place in wanted if _name(place) not in run.not_on] or [None]
+
+    def _begin_next(self) -> bool:
+        waiting = self._waiting()
+        runs = self._pick(waiting) if waiting else []
+        if not runs:
+            return False
+        if runs[-1].failure:  # and those under it did not fail
+            self._fail(runs[-1])
+            return True
+        busy = [job.name for job in self._jobs]
+        free = [place for place in self._places(runs[-1]) if _name(place) not in busy]
+        if not free:
+            return False
+        job = _Job(runs, min(free, key=lambda place: self._took.get(_name(place), float("inf"))))  # the quickest one
+        self._jobs.append(job)
+        self._become(RUNNING, runs, job.name)
+        job.thread = threading.Thread(target=self._do, args=(job,), name=f"overseer-checks-{job.name or 'here'}", daemon=True)
+        job.thread.start()
+        return True
 
     def _become(self, state: str, runs: List[CheckRun], on: Optional[str] = None) -> None:
         with self._changed:
             for run in runs:
                 run.state, run.on = state, run.on if on is None else on
                 run.began = time.time() if state == RUNNING else run.began
-            self._changed.notify_all()
+            self._tell_all()
         self._told([run for run in runs if not run.unwanted])
 
-    def _check(self, runs: List[CheckRun]) -> None:
-        last, under = runs[-1], runs[:-1]
-        if not last.failure:  # or it failed already, and those under it did not
-            try:
-                ended = self._run(runs)
-            except (OSError, CopyProblem) as exc:
-                self.problem = str(exc)
-                self._become(STOPPED, runs)
+    def _do(self, job: _Job) -> None:
+        run, began = job.runs[-1], time.monotonic()
+
+        def stop() -> bool:
+            return self._over or all(one.over or one.unwanted for one in job.runs) or job.name not in map(_name, self._places(run))
+
+        try:
+            job.came = self._there(run, job.place, stop) if job.place else self._here(run, stop)
+        except Unreachable as exc:
+            job.silent = str(exc)
+        except (OSError, CopyProblem) as exc:
+            job.problem = str(exc)
+        finally:
+            job.took, job.over = time.monotonic() - began, True
+            self._tell_all()
+
+    def _judge(self, job: _Job) -> None:
+        """What comes of a job that ended."""
+        last, runs = job.runs[-1], [run for run in job.runs if not run.over]
+        if all(run.unwanted for run in runs):
+            for run in runs:
+                run.state = STOPPED
+            return
+        if job.problem:
+            self.problem = job.problem
+            self._become(STOPPED, runs)
+            return
+        if job.silent or job.came is None or last.over:  # they begin again, maybe somewhere else
+            if job.silent and job.place and self._chosen:
+                self._chosen.silent(job.place, job.silent)
+                for run in runs:
+                    run.not_on.add(job.name)
+            self._become(WAITING, runs, "")
+            return
+        failure, said = job.came
+        if job.place and self._chosen:
+            if failure and not self._chosen.knows(job.place, last.command):
+                for run in runs:
+                    run.doubted = job.place
+                    run.not_on.add(job.name)
+                self._become(WAITING, runs, "")
                 return
-            if not ended:
-                self._become(STOPPED, runs)
-                return
-        if not last.failure:
-            for run in under:
-                run.together = True
+            self._chosen.answered(job.place, last.command)
+        elif last.doubted and self._chosen and not failure:
+            self._chosen.fails(last.doubted, last.command)
+        last.failure, last.said = failure, said
+        if not failure:
+            self._took[job.name] = job.took
+            runs = [*self._open(under=last), last]  # also what another computer still looks at
+            for run in runs:
+                run.took, run.together, run.failure, run.said = job.took, run is not last, "", ""
             self._become(PASSED, runs)
-        elif under:
+        elif self._open(under=last):
             for run in runs:
                 run.by_itself = True
             self._become(WAITING, runs)
         else:
-            self._become(FAILED, runs)
-            on_top = [run for run in self._waiting() if self._has(run.sha, last.sha)]
-            if on_top:
-                self._become(STOPPED, on_top)
+            last.took = job.took
+            self._fail(last)
 
-    def _run(self, runs: List[CheckRun]) -> bool:
-        """Those of the last one, where the user wants them. False when they were stopped. Otherwise `failure` and `said` have what
-        came of them."""
-        run, not_there = runs[-1], False
-        doubted: Optional[Place] = None  # they failed there, and never passed there before: it may be about the computer
-
-        def unwanted() -> bool:
-            return self._over or all(one.unwanted for one in runs)
-
-        def wanted_at() -> Optional[Place]:
-            return self._chosen.place(run.command) if self._chosen and not not_there else None
-
-        while not unwanted():
-            place = wanted_at()
-            self._become(RUNNING, runs, place.computer.name if place else "")
-            began = time.monotonic()
-
-            def stop(at: Optional[Place] = place) -> bool:
-                return unwanted() or wanted_at() is not at
-
-            try:
-                came = self._there(run, place, stop) if place else self._here(run, stop)
-            except Unreachable as exc:
-                assert place and self._chosen
-                self._chosen.silent(place, str(exc))
-                not_there = True
-                continue
-            if came is None:  # stopped, or the user wants them somewhere else
-                continue
-            for one in runs:
-                one.took = time.monotonic() - began
-            run.failure, run.said = came
-            if place and self._chosen:
-                if run.failure and not self._chosen.knows(place, run.command):
-                    doubted, not_there = place, True
-                    continue
-                self._chosen.answered(place, run.command)
-            elif doubted and self._chosen and not run.failure:
-                self._chosen.fails(doubted, run.command)
-            return True
-        run.failure = run.said = ""
-        return False
+    def _fail(self, run: CheckRun) -> None:
+        self._become(FAILED, [run])
+        on_top = self._open(on_top_of=run)
+        if on_top:
+            self._become(STOPPED, on_top)
 
     @staticmethod
     def _late(run: CheckRun) -> str:

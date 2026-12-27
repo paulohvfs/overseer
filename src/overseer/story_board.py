@@ -7,7 +7,7 @@ import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from .comments import HANDED, REVIEW, WAITS, Comment, how_many
-from .elsewhere import HERE, SHELLS, Unreachable, add_computer, computer_named, computers, drop_computer, this_computer
+from .elsewhere import ALL, HERE, SHELLS, Unreachable, add_computer, computer_named, computers, drop_computer, this_computer
 from .stories import CHECKERS, DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
@@ -47,7 +47,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("deliver <main|pr>", "send each story straight to the branch, or as a pull request"),
     ("merge <you|overseer>", "say who merges the pull requests that pass"),
     ("checks <here|copy|ci>", "run the checks in the project while the agents wait, in a copy while they go on, or only in CI"),
-    ("computer <name|here>", "have the checks in a copy run on another computer of yours, or here again. Also while they run"),
+    ("computer <name|here|all>", "have the checks in a copy run on another computer of yours, here again, or on all of them, one story on each. Also while they run"),
     ("computer add <name> <address>", "add one, by what you type after `ssh`. `computer remove <name>` takes it out"),
 )
 
@@ -413,11 +413,11 @@ def _change_computer(book: StoryBook, rest: str, *, command: str, running: bool,
     word, _, said = rest.partition(" ")
     name, _, address = said.strip().rpartition(" ")
     if not rest:
-        rows = [f"{one.name}   {one.address}{f' · {kind}' if (kind := dict(SHELLS)[one.shell]) else ''}{' · the checks run there' if one.name == data['on'] else ''}" for one in computers()]
+        rows = [f"{one.name}   {one.address}{f' · {kind}' if (kind := dict(SHELLS)[one.shell]) else ''}{' · the checks run there' if data['on'] in (one.name, ALL) else ''}" for one in computers()]
         return told("info", "\n".join(["Computers for the checks", *rows]) if rows else f"The checks run on {here}, and no other computer is added", f"{command} computer add <name> <address> adds one")
     if word.lower() in ("add", "remove"):
         if word.lower() == "remove":
-            return told("ok", f"{said.strip()} is off the list", f"The checks run on {here}" if data["on"].lower() == said.strip().lower() else "") if drop_computer(said.strip()) else told("warn", f"There is no computer with the name {plain_line(said) or '?'}")
+            return told("ok", f"{said.strip()} is off the list", f"The checks run on {here}" if data["on"].lower() == said.strip().lower() or (data["on"] == ALL and len(computers()) == 1) else "") if drop_computer(said.strip()) else told("warn", f"There is no computer with the name {plain_line(said) or '?'}")
         if not name:
             return told("warn", f"Usage: {command} computer add <name> <address>", "The address is what you type after `ssh`")
         try:
@@ -430,7 +430,9 @@ def _change_computer(book: StoryBook, rest: str, *, command: str, running: bool,
     on = "" if rest.lower() in (HERE, here.lower()) else rest
     book.choose(on=on)
     more = "" if data["checks"] == "copy" else f"That is for checks in a copy: {command} checks copy"
-    return told("ok", f"The checks run on {computer_named(on).name if computer_named(on) else here}{' from now on' if running else ''}", more)  # type: ignore[union-attr]
+    chosen = computer_named(on)
+    where = f"{listed([here, *(one.name for one in computers())], 9)}, one story on each" if on.lower() == ALL else chosen.name if chosen else here
+    return told("ok", f"The checks run on {where}{' from now on' if running else ''}", more)
 
 
 def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool = False, color: bool = True) -> Tuple[bool, str]:

@@ -19,7 +19,7 @@ from . import copy_checks
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
 from .copy_checks import CheckRun, CopyChecks, CopyProblem
 from .decisions import _question_digest
-from .elsewhere import Chosen, computer_named
+from .elsewhere import ALL, Chosen, computer_named, computers, this_computer
 from .forge import ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
 from .history import closing_of
@@ -295,8 +295,9 @@ class StoryLoop:
             return
         place = "copy" if self.checks_in_copy else "here" if o.checks_here else "ci"
         o.live.tell(place="first" if place == "copy" and not self.copy_is_known else place)
-        if place == "copy" and self.copy_is_known and computer_named(self.book.read()["on"]):
-            place = self.book.read()["on"]
+        on = self.book.read()["on"]
+        if place == "copy" and self.copy_is_known and (on == ALL or computer_named(on)):
+            place = listed([this_computer(), *(one.name for one in computers())], 9) if on == ALL else on
         if place == "here" and self.book.read()["checks"] == "copy" and self.by_pull and not self._told_why_here:
             self._told_why_here = True
             why = (
@@ -306,7 +307,7 @@ class StoryLoop:
             self._tell(f"The checks run here and not in a copy, because {plain_line(why)}", "warn", about="checks")
         if place != self._told_checks:
             says = {"here": "The checks run here again, before the review", "copy": "The checks run in a copy of the project, and the agents go on meanwhile", "ci": "The checks run only in CI, as you chose"}
-            self._tell(says.get(place, f"The checks run on {place}, and the agents go on meanwhile"), about="checks")
+            self._tell(says.get(place, f"The checks run on {place}{', one story on each' if on == ALL else ''}, and the agents go on meanwhile"), about="checks")
             self._told_checks = place
 
     # --- The checks in a copy
@@ -398,7 +399,7 @@ class StoryLoop:
             return
         if what == "fails":
             self._told_checks = "copy"
-            self._tell(f"The checks fail on {name} and pass here. So they run here again", "warn", about="checks", more=f"Something that they need may be missing on {name}. Choose it again once it is there")
+            self._tell(f"The checks fail on {name} and pass here. So they run {'without it' if self.book.read()['on'] == ALL else 'here again'}", "warn", about="checks", more=f"Something that they need may be missing on {name}. Choose it again once it is there")
         self._silent = ""
         self.o.live.tell(away=None)
 
@@ -417,7 +418,7 @@ class StoryLoop:
         elif last.state == copy_checks.FAILED:
             self._tell("\n".join([f"The checks of {names} failed{where}: {last.failure}", *self.o.end_of(last.said)]), "error", about="checks")
         elif last.state == copy_checks.WAITING and last.by_itself:
-            self._tell(f"The checks of {names} failed together{where}, so each is checked by itself", "warn", about="checks")
+            self._tell(f"The checks of {names} failed together{where}, so each is checked by itself" if len(runs) > 1 else f"The checks of {names} failed{where}. The story under it is still checked, and that one comes first", "warn", about="checks")
         elif last.state == copy_checks.STOPPED and self._copies and self._copies.problem:
             self._tell(f"The checks could not run in a copy: {plain_line(self._copies.problem)}", "warn", about="checks")
         self._show_checks()

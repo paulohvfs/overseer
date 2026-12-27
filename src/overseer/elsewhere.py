@@ -18,8 +18,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from typing import TYPE_CHECKING, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from .live import keep_json, project_id, read_json, user_state_dir
 from .providers import start_process, stop_process_tree
@@ -39,6 +40,7 @@ MAX_SAID = 2000
 MAX_NAME = 24
 # How to come from the shell that answers to one where the checks can run: it is one, or Windows has Linux in it, or only Git.
 HERE = "here"
+ALL = "all"  # this computer and all the others, each with a check of its own
 LATE = "late"
 SHELLS = (("sh", ""), ("wsl --cd ~ -- sh", "Linux in Windows"), ("git -c alias.overseer=!sh overseer", "Git for Windows"))
 ADDRESS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*")
@@ -118,6 +120,8 @@ def add_computer(name: str, address: str) -> Computer:
     name, address = " ".join(strip_control(name).split()), address.strip()
     if not name or len(name) > MAX_NAME:
         raise ValueError(f"give it a name of up to {MAX_NAME} letters")
+    if name.lower() == ALL:
+        raise ValueError(f"“{name}” is what all of them are called together. Give it another name")
     if name.lower() in (HERE, this_computer().lower()):
         raise ValueError(f"{name} is this computer. Give the other one another name")
     if not ADDRESS.fullmatch(address):
@@ -250,27 +254,36 @@ class Place:
 
 
 class Chosen:
-    """The computer that the user chose for the checks of a project. They may choose another one at any time."""
+    """The computers that the user chose for the checks of a project. They may choose others at any time."""
 
     def __init__(self, repo_root: pathlib.Path, book: "StoryBook", told: Callable[[str, str, str], None]) -> None:
         """`told` gets one of "silent", "answered" and "fails", the name of the computer, and why."""
         self._repo, self._book, self._told = repo_root, book, told
         self._places: Dict[Computer, Place] = {}
         self._stamp: Tuple[int, int] = (-1, 0)
-        self._data: Dict[str, object] = {}
+        self._data: Dict[str, Any] = {}
+        self._reading = threading.Lock()
 
-    def place(self, command: str) -> Optional[Place]:
-        """Where they run now, or None for this computer. That is where they run until they passed in a copy once, so that a check that
+    def places(self, command: str) -> List[Optional[Place]]:
+        """Where they run now. None is this computer, and they run only here until they passed in a copy once, so that a check that
         fails there is not about the copy."""
-        stamp = self._book.stamp()
-        if stamp != self._stamp:
-            self._stamp, self._data = stamp, self._book.read()
-        computer = computer_named(str(self._data["on"])) if self._data["copy"] == {"command": command, "works": True} else None
-        return self._places.setdefault(computer, Place(computer, self._repo)) if computer else None
+        with self._reading:
+            stamp = self._book.stamp()
+            if stamp != self._stamp:
+                self._stamp, self._data = stamp, self._book.read()
+            data = self._data
+            if data["copy"] != {"command": command, "works": True}:
+                return [None]
+            if data["on"] == ALL:
+                found = [one for one in computers() if data["there"].get(one.name) != {"command": command, "works": False}]
+            else:
+                found = [one for one in [computer_named(data["on"])] if one]
+            there: List[Optional[Place]] = [self._places.setdefault(one, Place(one, self._repo)) for one in found]
+            return [None, *there] if data["on"] == ALL or not there else there
 
     def knows(self, place: Place, command: str) -> bool:
         """Whether they passed there before."""
-        return self._book.read()["there"] == {"on": place.computer.name, "command": command, "works": True}
+        return self._book.read()["there"].get(place.computer.name) == {"command": command, "works": True}
 
     def answered(self, place: Place, command: str) -> None:
         if not self.knows(place, command):
