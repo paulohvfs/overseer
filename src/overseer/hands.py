@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -128,10 +129,11 @@ class Hand:
         return self.program is not None and self.program.poll() is not None
 
     def last_words(self) -> str:
-        """What its program said before it ended."""
+        """Why its program ended, as it said it: the last thing before the summary of a run, or before it broke off."""
         with contextlib.suppress(OSError):
             lines = [line.strip() for line in (self.root.parent / LOG_NAME).read_text(encoding="utf-8", errors="replace").splitlines()]
-            return plain_line(next((line for line in reversed(lines) if line), ""))[:300]
+            summary = next((n for n, line in enumerate(lines) if re.match(r"── (?:Done|Paused|Stopped) ─", line)), len(lines))
+            return re.sub(r"^[!✓↑↩◷↻] ", "", plain_line(next((line for line in reversed(lines[:summary]) if line), "")))[:300]
         return ""
 
     def did(self) -> Dict[str, Any]:

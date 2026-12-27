@@ -698,18 +698,18 @@ function drawMade(o) {
         : row('i-commit', h('button', { class: 'name', 'data-k': x.sha, onclick: () => showCommit(o, x) }, x.subject), x.at)))) : ''];
   });
 }
-// Each agent with the limit that is nearest to its end
-const WINDOWS = [['five_hour', '5 hours', '5 hours'], ['weekly', 'Week', 'the week'], ['monthly', 'Month', 'the month']];
-function nearest(quota, limits) {
-  const all = WINDOWS.filter(([key]) => quota[key]).map(([key, , words]) => ({ used: quota[key].used, limit: limits[key], words: quota[key].label === '5h' || key !== 'five_hour' ? words : quota[key].label }));
-  return all.sort((a, b) => b.used / b.limit - a.used / a.limit)[0];
+// How much of each limit is used. Those of 5 hours and of the week are always there, that of the month once it is reached.
+const WINDOWS = [['five_hour', '5 hours'], ['weekly', 'Week'], ['monthly', 'Month']];
+function windowsOf(quota, limits) {
+  const nameOfWindow = (key, name) => (key === 'five_hour' && quota[key] && quota[key].label !== '5h' ? quota[key].label : name);
+  return WINDOWS.some(([key]) => quota[key]) ? WINDOWS.filter(([key]) => key !== 'monthly' || quota[key]?.used >= limits[key]).map(([key, name]) => [key, nameOfWindow(key, name), quota[key]]) : [];
 }
 const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h('i', { vars: { width: `${Math.min(100, Math.max(0, used))}%` } }), marks);
 function drawCrew(o) {
   paint(parts.crew, [o.id, o.agents.map((a) => [a.name, a.state, a.role, a.login, a.quota, a.next]), o.limits, look], () => [h('h2', {}, h('a', { href: link(o.id, TEAM), 'data-k': 'crew' }, 'Agents')), h('ul', {}, o.agents.map((a) => {
-    const w = a.state !== 'gone' && nearest(a.quota, o.limits), at = a.quota.back_at;
-    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : w ? `${w.used.toFixed(0)}% of ${w.words}` : a.state === 'left_out' ? 'Not in use' : 'Not known yet';
-    return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), h('span', { class: 'num small' }, says), w && a.state !== 'away' ? barOf(a.state === 'resting' ? 100 : w.used, a.state === 'resting' ? 'full' : '') : ''));
+    const all = a.state === 'gone' || a.state === 'away' ? [] : windowsOf(a.quota, o.limits), at = a.quota.back_at;
+    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : 'Not known yet';
+    return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), says ? h('span', { class: 'num small' }, says) : '', all.length ? h('span', { class: 'wins' }, all.map(([key, name, w]) => h('span', { class: 'win' }, h('span', {}, name), h('span', { class: 'num' }, w ? `${w.used.toFixed(0)}%` : 'Not known'), barOf(w ? w.used : 0, w && w.used >= o.limits[key] ? 'full' : '')))) : ''));
   }))]);
 }
 function drawLinksOf(o) {

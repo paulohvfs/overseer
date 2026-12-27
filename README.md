@@ -100,7 +100,7 @@ pip install -e .     # in a virtualenv
 PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-The tests use fake agents only, and ignore your Git configuration and your accounts.
+The tests use fake agents only, and ignore your Git configuration and your accounts. Before you change the panel, read [how it is designed](docs/design.md).
 
 ---
 

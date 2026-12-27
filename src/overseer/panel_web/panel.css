@@ -126,7 +126,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .next { padding: 12px 0 0 calc(var(--face) + 16px); border-top: 1px solid var(--line); overflow-wrap: anywhere; } .pause { padding: 8px 0; } ul + .pause { border-top: 1px solid var(--line); padding-top: 12px; }
 .made > header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; } .made > header h2 { margin: 0; }
 .lines li { display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; } .lines .icon { margin-top: calc((1lh - var(--icon)) / 2); color: var(--soft); } .lines .name { flex: 1; min-width: 0; font-weight: 400; text-decoration: none; } .lines .name:hover { text-decoration: underline; } .made .lines .icon { color: var(--good); } .links .lines .icon:last-child { --icon: 16px; }
-.one-agent { display: grid; grid-template-columns: var(--face) minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 8px 0; border-radius: var(--corner-control); text-decoration: none; } .one-agent > .face { grid-row: 1 / span 2; } .one-agent > b { font-weight: 600; } .one-agent > .num { color: var(--soft); } .one-agent > .bar { grid-column: 2 / -1; } .one-agent > .num:last-child { grid-row: 1; } .one-agent:not(:has(.bar)) > .face { grid-row: 1; } .one-agent:hover > b { text-decoration: underline; } .is-resting > .num, .is-away > .num { color: var(--warn); }
+.one-agent { display: grid; grid-template-columns: var(--face) minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 8px 0; border-radius: var(--corner-control); text-decoration: none; } .one-agent > .face { grid-row: 1 / span 2; } .one-agent > b { font-weight: 600; } .one-agent > .num { color: var(--soft); } .one-agent:not(:has(.wins)) > .face { grid-row: 1; } .wins { grid-column: 2 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px 16px; } .win { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; color: var(--soft); font-size: var(--tiny); } .win > .bar { grid-column: 1 / -1; } .one-agent:hover > b { text-decoration: underline; } .is-resting > .num, .is-away > .num { color: var(--warn); }
 
 /* What the user sets: its name, what it does, and the switch or the choice at the end of the row */
 .set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; } .set + .set { border-top: 1px solid var(--line); } .set > .txt { flex: 1 1 170px; } dialog .set-list > .set:first-child { padding-top: 0; } .set > .seg { flex: none; max-width: 100%; } .set > select { flex: none; } .set-list > .acts { margin-top: 12px; } .set-list > .text-button { margin-top: 8px; } .set-list > .acts > .btn { flex: 1; }
@@ -157,21 +157,20 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 /* The mascots */
 .mascot { display: block; transition: transform .25s; } .mascot svg { width: 100%; } .mascot svg, .face svg { overflow: visible; display: block; }
 .m-lids { display: none; } .asleep .m-lids { display: inline; } .asleep .m-eyes, .asleep .m-arm [data-slot] { display: none; }
-.m-all, .m-head, .m-arm, .m-tail, .m-eyes, .m-ring, .g-spark, .g-flash, .g-beam { transform-box: fill-box; }
+.m-all, .m-head, .m-arm, .m-eyes, .m-ring, .g-spark, .g-flash, .g-beam { transform-box: fill-box; }
 .m-all { transform-origin: 50% 100%; animation: breath 3.6s ease-in-out infinite; } .m-floats { animation: float 4.2s ease-in-out infinite; }
-.m-head { transform-origin: 50% 90%; } .m-arm { transform-origin: 4% 60%; } .m-tail { transform-origin: 8% 92%; animation: wag 3.4s ease-in-out infinite; } .m-floats .m-tail { transform-origin: 50% 0; animation: sway 3s ease-in-out infinite; }
+.m-head { transform-origin: 50% 90%; } .m-arm { transform-origin: 4% 60%; }
 .m-eyes { transform-origin: 50% 50%; animation: blink 5.4s infinite; } .m-ring { transform-origin: 50% 50%; animation: ring 4.2s ease-in-out infinite; }
-.asleep .m-all { animation-duration: 6s; } .asleep .m-head { transform: rotate(5deg); } .asleep .m-tail { animation-duration: 8s; } .away .mascot, .mascot.away { filter: grayscale(.85) opacity(.65); }
+.asleep .m-all { animation-duration: 6s; } .asleep .m-head { transform: rotate(5deg); } .away .mascot, .mascot.away { filter: grayscale(.85) opacity(.65); }
 /* Nobody pays for it any more: a ghost behind its stone */
 .m-dead { display: none; } .gone .m-dead { display: inline; } .gone .m-eyes, .gone .m-lids, .gone .m-mouth, .gone .m-ring { display: none; }
-.gone .m-all { filter: saturate(.5) brightness(1.2); opacity: .8; } .mascot.gone .m-all { animation: haunt 5s ease-in-out infinite; } .gone .m-tail { animation-duration: 6s; }
+.gone .m-all { filter: saturate(.5) brightness(1.2); opacity: .8; } .mascot.gone .m-all { animation: haunt 5s ease-in-out infinite; }
 .g-coin { animation: coin 1.6s ease-in-out infinite; } .g-moth { transform-box: fill-box; transform-origin: 50% 50%; animation: moth 7s ease-in-out infinite; }
 @keyframes haunt { 0%, 100% { transform: translateY(-46px) rotate(-2deg); } 50% { transform: translateY(-58px) rotate(2deg); } } @keyframes coin { 50% { opacity: .35; } }
 @keyframes moth { 0%, 100% { transform: translate(-32px, 8px) scale(.3); opacity: 0; } 12% { opacity: 1; } 40% { transform: translate(26px, -26px) scale(1) rotate(14deg); } 70% { transform: translate(44px, -66px) scale(.95) rotate(-12deg); opacity: 1; } 88% { transform: translate(18px, -96px) scale(.8); opacity: 0; } }
 .state.gone { background: color-mix(in srgb, var(--ink) 16%, var(--panel)); color: var(--ink); letter-spacing: .04em; }
 .btn.coin { display: inline-flex; align-items: center; gap: 8px; } .btn.coin i { width: 16px; height: 16px; border-radius: 50%; background: #ffcf4a; border: 2px solid #c98a12; box-shadow: inset -2px 0 0 #e9a92a; transition: transform .3s; } .btn.coin:hover i { transform: rotateY(180deg); }
 .still *, .face * { animation: none !important; }
-.works .m-tail { animation-duration: 1.5s; }
 .works.does-implement .m-arm, .works.does-implement_strong .m-arm { animation: hammer .72s cubic-bezier(.5, 0, .8, .6) infinite; }
 .works.does-review .m-arm, .works.does-re_review .m-arm { animation: inspect 3.4s ease-in-out infinite; } .works.does-review .m-eyes, .works.does-re_review .m-eyes { animation: follow 3.4s ease-in-out infinite; }
 .works.does-final_review .m-arm { animation: stamp 1.7s ease-in-out infinite; }
@@ -181,7 +180,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .works .g-spark { animation: spark .72s infinite; transform-origin: 50% 50%; } .works .g-glow { animation: twinkle 1.4s infinite; }
 
 @keyframes breath { 50% { transform: scale(1.012, .985); } } @keyframes float { 0%, 100% { transform: translateY(2px); } 50% { transform: translateY(-9px); } } @keyframes ring { 50% { transform: scaleX(.8); opacity: .55; } }
-@keyframes wag { 50% { transform: rotate(-7deg); } } @keyframes sway { 50% { transform: skewX(6deg); } } @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.08); } }
+@keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.08); } }
 @keyframes hammer { 0%, 100% { transform: rotate(-16deg); } 55% { transform: rotate(20deg); } 66% { transform: rotate(14deg); } } @keyframes inspect { 0%, 100% { transform: rotate(-9deg); } 50% { transform: rotate(9deg) translateY(4px); } } @keyframes follow { 0%, 100% { transform: translateX(-1px); } 50% { transform: translateX(4px) translateY(2px); } }
 @keyframes stamp { 0%, 60%, 100% { transform: rotate(-12deg); } 75% { transform: rotate(16deg); } } @keyframes aim { 0%, 100% { transform: none; } 45%, 60% { transform: translateY(-9px); } } @keyframes flash { 0%, 48%, 62%, 100% { opacity: 0; transform: scale(.5); } 53% { opacity: 1; transform: scale(1.5); } }
 @keyframes look { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(5deg); } } @keyframes nod { 50% { transform: translateY(3px) rotate(2deg); } } @keyframes dots { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-6px); } } @keyframes spark { 50% { opacity: .2; transform: scale(.7); } }

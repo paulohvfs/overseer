@@ -24,7 +24,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
-- A new layout for the panel, with a quarter of the words and less than half of the buttons on the first page. It shows what needs you first, then what is under way, what was merged today, and how much each agent has left. The Overview, Plan, Agents, Connections and Settings pages are on the left on a computer, and at the bottom on a phone. [The pages](docs/panel.md#the-pages)
+- A new layout for the panel, with a quarter of the words and less than half of the buttons on the first page. It shows what needs you first, then what is under way, what was merged today, and how much of its 5 hours and of its week each agent has used. The Overview, Plan, Agents, Connections and Settings pages are on the left on a computer, and at the bottom on a phone. [The pages](docs/panel.md#the-pages)
 - What you change while a run goes on is in its "Run settings", what you choose once is on the Settings page, and who writes and who reviews is on the Agents page. All that happened, with your messages, is on the Activity page.
 - The playful look keeps its characters and colors. Its night scene is gone.
 - Each agent gets a part of the builds and of the reviews, as large as the room that it has for them. Until now all of them went to the one with the most room, so another one with nearly all of its quota left could go without work for days. [Which agent gets the turn](docs/how-it-works.md#which-agent-gets-the-turn)
@@ -43,6 +43,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- When an agent that builds next to another one ended early, the reason was sometimes a line of its summary. It is why it ended now.
 - A question could come back after you answered it, when the agent that asked was still working and changed what it was about, such as a drawing. The panel shows a question once the turn that asks it has ended.
 - Two stories could ask you for the same choice, when one was planned after the other. The later one waits for the first now, and goes on with what you chose there.
 - An epic whose stories are all done, with an idea of an agent left, looked as if it waited for a decision of yours. It says "Built, 1 idea left" now, and its page says that adding or dismissing the idea closes it.

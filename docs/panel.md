@@ -15,7 +15,7 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 | | |
 | --- | --- |
-| **Overview** | What needs you, what is under way, what was merged today, and how much each agent has left |
+| **Overview** | What needs you, what is under way, what was merged today, and how much of its 5 hours and of its week each agent has used |
 | **Plan** | [Epics and stories](stories.md), on a board |
 | **Agents** | Who writes and who reviews, and the limits of each. The page of an agent has its conversation, commands, model and effort |
 | **Connections** | What the agents reach besides the project |

@@ -277,6 +277,17 @@ class TestHands(HandCase):
         [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
         self.assertIn("It could not be finished", story["why"])
 
+    def test_why_a_program_ended_is_what_it_said_before_its_summary(self) -> None:
+        place = self.root / "hand"
+        place.mkdir()
+        hand = hands.Hand(1, place / "tree")
+        for said, why in (
+            ("  · Reading\n  ! Git did not answer\n\n── Stopped ──── 2 min\n\n  1 step.\n  ! 1 story needs you   /stories\n", "Git did not answer"),
+            ("── Turn 2 ────\n  · Reading\nValueError: no such thing\n\n", "ValueError: no such thing"), ("", ""),
+        ):
+            (place / hands.LOG_NAME).write_text(said, encoding="utf-8")
+            self.assertEqual(hand.last_words(), why)
+
     def test_the_panel_and_the_terminal_show_all_of_them(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         self.together(PIER, BELL)

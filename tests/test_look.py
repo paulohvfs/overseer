@@ -111,5 +111,38 @@ class ColorTests(unittest.TestCase):
                     self.assertGreaterEqual(round(ratio(color["--edge"], color[ground]), 2), 3.0)
 
 
+
+class RoomTests(unittest.TestCase):
+    """What docs/design.md gives each page room for. When something new does not fit, something else goes out first."""
+    def setUp(self) -> None:
+        self.script = (WEB / "panel.js").read_text(encoding="utf-8")
+
+    def line(self, start: str) -> str:
+        return next(line for line in self.script.splitlines() if line.startswith(start))
+
+    def test_the_navigation_and_the_pages_have_no_more_than_they_have_room_for(self) -> None:
+        settings = self.script.split("function drawSettings(", 1)[1].split("\n}\n", 1)[0]
+        for what, found, room in (
+            ("entries in the navigation", self.line("const NAV = ").count("], [") + 1, 5),
+            ("parts of the overview", self.line("  '': () => ").count("part("), 6),
+            ("groups of settings", settings.count("settingsOf("), 4),
+            ("tabs of an agent", self.line("const TABS = ").count("], [") + 1, 6),
+        ):
+            with self.subTest(what):
+                self.assertGreater(found, 1)
+                self.assertLessEqual(found, room)
+
+    def test_what_went_out_went_out_whole(self) -> None:
+        named = re.findall(r"^(?:async )?function (\w+)|^(?:const|let) (\w+) =", self.script, re.M)
+        self.assertEqual([name for pair in named for name in pair if name and len(re.findall(rf"(?<![\w.$]){name}\b", self.script)) < 2], [])
+        styles = re.sub(r"/\*.*?\*/", "", "".join((WEB / name).read_text(encoding="utf-8") for name in ("panel.css", "pro.css")), flags=re.S)
+        page = self.script + (WEB / "index.html").read_text(encoding="utf-8") + "".join(p.read_text(encoding="utf-8") for p in sorted((WEB / "art").glob("*.svg")))
+        made = tuple(re.findall(r"([a-z]+-)\$\{", self.script))  # `is-${state}`. In capitals it is what a reviewer said
+        classes = set(re.findall(r"\.([a-zA-Z][\w-]*)", " ".join(re.findall(r"([^{}]+)\{", styles))))
+        self.assertEqual(sorted(c for c in classes if not c.startswith(made) and not c.isupper() and not re.search(rf"(?<![\w-]){c}(?![\w-])", page)), [])
+        self.assertEqual(sorted(t for t in set(re.findall(r"(--[\w-]+)\s*:", styles)) if f"var({t}" not in styles + page), [])
+        self.assertEqual([k for k in re.findall(r"@keyframes ([\w-]+)", styles) if len(re.findall(rf"(?<![\w-]){k}(?![\w-])", styles)) < 2], [])
+
+
 if __name__ == "__main__":
     unittest.main()
