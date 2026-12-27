@@ -59,6 +59,7 @@ class Pull:
     checks: Tuple[Check, ...] = ()
     conflicts: bool = False  # with the branch that it goes into: GitHub runs no CI then
     behind: bool = False  # that branch has something new, and GitHub merges only what has it too
+    unsure: bool = False  # GitHub is still looking whether it can be merged
 
 
 def _named_in_ssh(host: str) -> str:
@@ -218,7 +219,7 @@ class GitHub:
             raise ForgeError(f"GitHub does not tell how pull request {number} is")
         merged = data.get("mergeCommit")
         checks = [_check(raw) for raw in data.get("statusCheckRollup") or [] if isinstance(raw, dict)]
-        return Pull(number, str(data.get("url") or ""), str(data.get("state") or "OPEN"), str(data.get("headRefOid") or ""), str(merged.get("oid") or "") if isinstance(merged, dict) else "", _latest(checks), data.get("mergeable") == "CONFLICTING", data.get("mergeStateStatus") == "BEHIND")
+        return Pull(number, str(data.get("url") or ""), str(data.get("state") or "OPEN"), str(data.get("headRefOid") or ""), str(merged.get("oid") or "") if isinstance(merged, dict) else "", _latest(checks), data.get("mergeable") == "CONFLICTING", data.get("mergeStateStatus") == "BEHIND", data.get("mergeable") == "UNKNOWN")
 
     def log_of(self, check: Check) -> str:
         """The end of what a check that failed said, or "" when it does not run in GitHub Actions."""

@@ -21,5 +21,23 @@ class TestWrongTypedField(unittest.TestCase):
                 self.assertEqual([turn.content for turn in store.recent_turns()], ["hi"])
 
 
+class TestTheMemoryOfAStory(unittest.TestCase):
+    def test_it_has_what_is_about_the_story_and_what_the_user_said_lately(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = SessionStore(pathlib.Path(td))
+            store.append_turn(role="user", content="long ago")
+            store.append_turn(role="user", content="story 1", story=1, goal=True)
+            store.append_turn(role="assistant", content="built 1", story=1)
+            for n in range(8):
+                store.append_turn(role="assistant", content=f"built 2, step {n}", story=2)
+            store.append_turn(role="user", content="use tabs", story=2)
+            store.append_turn(role="user", content="story 3", story=3, goal=True)
+            store.append_turn(role="assistant", content="built 3", story=3)
+            store.append_turn(role="assistant", content="the plan")
+            said = {story: [turn.content for turn in store.recent_turns(story=story)] for story in (1, 3, 0)}
+            self.assertEqual(said, {1: ["built 1", "use tabs"], 3: ["use tabs", "built 3"], 0: ["use tabs"]})
+            self.assertEqual(len(store.recent_turns()), 12)  # without a story it is all of it
+
+
 if __name__ == "__main__":
     unittest.main()

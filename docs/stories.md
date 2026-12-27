@@ -62,7 +62,7 @@ Something has to say what you want: a guide, an epic or a story. Without any of 
 - what is not in it
 - when it is done
 
-An agent writes that from your guide, the documents that it names and what you decided. It does so long before the epic has its turn: the epic that is being built and the next four are always written out, so you have time to read and edit them. Those further away have only a summary and say so. "Write it out now" on the page of one brings it forward (`/stories epic write <number>`, or `all`). Agents write between two stories of a run. What you wrote yourself stays in it.
+An agent writes that from your guide, the documents that it names and what you decided. It does so long before the epic has its turn: the epic that is being built and the next four are always written out, so you have time to read and edit them. Those further away have only a summary and say so. "Write it out now" on the page of one brings it forward (`/stories epic write <number>`, or `all`). Agents write between two stories of a run, also while CI or the checks have one. What you wrote yourself stays in it.
 
  A line of "Done when" is ticked off when the stories that it needs are done.
 
@@ -136,7 +136,7 @@ You choose it on the Settings page of the panel, and it is remembered for the pr
 - CI passes: the pull request is merged by you or by Overseer, whichever you chose. After that the local branch goes away.
 - CI fails: the end of its log goes to an agent, which fixes the cause. The fix is checked and reviewed again. After 3 fixes the story waits for you.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
-- The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
+- The repository has no CI for pull requests: the checks and the review on your computer are what counts. Overseer makes sure of that for 45 seconds with the first pull request of a run, and for a few seconds with those after it. If the branch has workflows for them and none starts, Overseer does not merge.
 
 **Where the checks run.** You choose on the Settings page where your `verify_command` runs, also while a run goes on:
 
@@ -166,7 +166,7 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 - When that computer does not answer, or the connection ends in the middle, the checks run here at once, and the next ones go there again. The panel says so. Only checks that ran to their end count.
 - The first time, checks that fail there run here too. If they pass here, something is missing there: they stay here, or with All on the others, and Overseer says so. Choose that computer again once it is fixed.
 
-**While CI or the copy checks.** A nonstop run does not wait for either while there is another story to build. It begins the next one, and looks at them in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. A story that git cannot bring together with those that CI has waits until they are merged, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
+**While CI or the copy checks.** A nonstop run does not wait for either while there is another story to build. It begins the next one, and looks at them in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. When git cannot bring a story together with those that CI has, an agent does that at once. If the story was built on top of another one that is not merged yet, it waits for that one first, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
 
 - When Overseer merges, each story begins on top of the one before it, so it has what that one made. Its pull request says so, and shows the changes of both until the first one is merged.
 - If the first one is merged as CI saw it, the second one goes after it without another run of CI. CI runs again if the first one had to be fixed, if something else was merged meanwhile, or if the rules of your repository ask for checks on the last commit.
@@ -182,6 +182,7 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 - Each works in a worktree of its own, in the private folder of Overseer for the project (`~/.local/state/overseer/projects/<id>/hands/`). It is made once, with what Git ignores, such as installed packages and `.env`, and it stays for the next story. Your own folder is free meanwhile.
 - They push nothing and run no checks of the project. The run takes what each one built, puts it on top of what was built before it, has it checked in a copy or in CI, and merges it, one after the other as before.
 - Two stories may change the same lines. The one that is ready later goes back to an agent then, which brings the two together, and that is checked and reviewed again.
+- Two things need no agent for that, and no other review: the list of decisions, where each story has its own entries, and notes in Markdown to which both only added lines. The story has all of it then, and only its checks run again. So it helps when your guide has a line of its own for each piece of work, and no paragraph that sums all of it up.
 - A story that needs what another one makes ("After …") waits for it. The agent that divides an epic writes down which ones do, and the plan shows it, so you can have it changed before you approve it.
 - Each one takes another agent if it can, and the review of a story goes to one that did not build it. Two that build use up the limits about twice as fast. With only one agent left the stories still go side by side, with that one in each.
 - After a new `verify_command`, the first story is built alone, until its checks passed in a copy once.
@@ -210,7 +211,7 @@ Until something new comes, no agent begins it again. A question may get lost, su
 
 Answer it in the panel, where the window of the story has the question as it is among what waits for you: the pictures, the answers, and a field for your own words. In the terminal, answer with `/stories reply 4 The bell of the ship` (`/stories reply 4 A` when it offers answers), and it goes on before the others. An answer without text has it tried again.
 
-A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story.
+A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story. A question that another story left open is not taken for one of this story.
 
 When an agent leaves a decision for you that no story waits for, your answer becomes a story of its own, in the epic of the story that asked. You can edit it or take it out like any other.
 

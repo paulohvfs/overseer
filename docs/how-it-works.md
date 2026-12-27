@@ -22,6 +22,8 @@ A provider without usage data is used last.
 
 Overseer keeps unified cross-provider memory in `.overseer/session.json`. If a provider hits a rate limit (`429`) mid-turn, Overseer snapshots uncommitted changes into a recovery patch, builds a compact handover prompt, and resumes seamlessly on the next provider.
 
+An agent that builds a story gets what was said in the turns of that story, and what you typed lately. The turns about other stories are left out: they were half of what it had to read. An agent that fixes what a review or the checks found gets the whole story again, with your answers and when it is done.
+
 A provider whose login failed is left out in the same way, but only for a minute.
 
 ## Cross-review

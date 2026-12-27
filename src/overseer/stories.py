@@ -1366,8 +1366,9 @@ def with_others(book: Mapping[str, Any], number: int, *, review: bool = False) -
     return "\n\n".join(parts)
 
 
-def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Optional[Mapping[int, str]] = None, review: bool = False, others: str = "") -> str:
-    """The story as the goal of a turn. The reviewer judges the work against it too, and does not get what the agents say."""
+def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Optional[Mapping[int, str]] = None, review: bool = False, fix: bool = False, others: str = "") -> str:
+    """The story as the goal of a turn. The reviewer judges the work against it too, and does not get what the agents say. Who
+    fixes what a review found gets that by itself."""
     parts = [f"Build this story, and nothing beyond it: **{story['title']}**"]
     if story["about"]:
         parts.append(story["about"])
@@ -1382,7 +1383,7 @@ def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Opti
     if story["said"]:
         settled = " A decision that has its answer here is settled: act on it, and take it out of the open ones. That may be all there is to do." if _NAMED_RE.search(story["said"]) else ""
         parts.append(f"What the user says about it:{settled}\n\n{story['said']}")
-    parts += said_by_user(story) if review else told_to_builder(story, titles or {})
+    parts += said_by_user(story) if review else told_to_builder(story, titles or {}, findings=not fix)
     if others:
         parts.append(others)
     if extra:
@@ -1397,7 +1398,8 @@ def rules_of(story: Story, *, nonstop: bool, ideas: str = "") -> List[str]:
         *([] if story["done_when"] else ["- It does not say yet when it is done. Decide first how the user will be able to tell, and say it in a line of its own: `OVERSEER_DONE_WHEN: <one sentence>`."]),
         f"- When it cannot be finished without a choice of the user, record the choice as above and end with `PAUSE_FOR_USER`: Overseer sets the story aside{', builds the others meanwhile,' if nonstop else ''} and comes back to it with the answer.",
         "- Something else that is worth doing is not part of it, so leave it and say it in a line of its own: " + IDEA_LINE + ". The user decides about it." + ideas,
-        "- If the guide lists this work, mark it there as done with the last change of the story.",
+        "- If the guide lists this work, mark it there as done with the last change of the story: tick its line, or add one that is only about this story. Leave the lines about other work as they are, and do not write a summary of it all again: "
+        "other stories change that file at the same time, and what two of them rewrite has to be done once more.",
     ]
 
 

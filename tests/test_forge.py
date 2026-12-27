@@ -140,6 +140,9 @@ class TestGitHub(unittest.TestCase):
         self.answers["pr view"] = {"state": "OPEN", "mergeable": "CONFLICTING"}
         self.assertTrue(self.github().look(7).conflicts)
         self.assertFalse(self.github().look(7).behind)
+        self.assertFalse(self.github().look(7).unsure)
+        self.answers["pr view"] = {"state": "OPEN", "mergeable": "UNKNOWN"}
+        self.assertEqual((self.github().look(7).unsure, self.github().look(7).conflicts), (True, False))
         self.answers["pr view"] = {"state": "OPEN", "mergeStateStatus": "BEHIND"}
         self.assertTrue(self.github().look(7).behind)
         self.answers["pr view"] = {"state": "OPEN", "mergeCommit": None, "statusCheckRollup": None}

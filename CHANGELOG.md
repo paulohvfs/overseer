@@ -9,11 +9,19 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - When a story is built and nobody can review it now, such as when only the one that wrote it has quota left and you chose that it does not review, a nonstop run waits for the reviewer and then goes on by itself. The panel says who is back first, and when. It had the author look at its work once more, and then the story went to "On hold" although there was nothing for you to do. Your choices on the Agents page still end the wait at once.
 - A story whose review is all that it misses goes straight to the review when the run begins again, also after an update. An agent had to look at it first, only to say that it is done.
 - While agents wait for you and you say nothing, a nonstop run that goes step by step tries again after 30 minutes, then after 1 hour, and then every 2 hours. It was every 30 minutes. Your answer or a message still ends the rest at once.
-
+- An approved story does not go back to an agent and to a second review because another one added to the same notes, or to the list of decisions. Overseer puts both together and runs the checks again. Only a real clash needs an agent, such as the same sentence in two ways. [How they are delivered](docs/stories.md#how-they-are-delivered)
+- When an agent has to bring two stories together, it does so while the first one is in its checks, and not after them.
+- Agents are asked to give each story a line of its own in your guide, and to leave the lines about other work as they are.
+- An agent that builds a story reads what was said about that story, and what you typed lately. It read the last twelve turns, whatever they were about, which was half of its prompt.
+- In a repository without CI, a pull request waits 5 seconds to see that there is none, and not a minute. Only the first one of a run waits longer.
 - When the work changes what people see, the reviewer looks at its pictures before the code, all of a picture before its parts, and sends back what is covered, what cannot be told apart and what belongs to nothing. Stories about such a change also say what somebody who sees it for the first time has to understand.
 
 ### Fixed
 
+- Stories that turn out to need no change are done at once. Two of them could keep every agent idle until the checks of another story were over.
+- An epic is written out while the checks run. The run waited for them first, and no story began meanwhile.
+- An agent that fixes what a review found gets the whole story, with your answer and when it is done. A long story was cut before that.
+- A question that another story left for you is not taken for one of the story that is built now. That one could stop and wait for your answer to it.
 - On a phone, "Show less" is below the last story of a column. It was on top of it.
 - A story whose fix waits for quota does not go to "On hold" when the run ends meanwhile, such as with an update. It said that the story needs you, although there was nothing for you to do. The agent that is back first gets what the review or the checks found.
 - A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer, comment or change the story.

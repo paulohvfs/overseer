@@ -14,7 +14,8 @@ from .words import span
 CI_LOOK_SECONDS = 20.0
 CI_LIMIT_SECONDS = 2 * 3600.0
 CI_STARTS_SECONDS = 180.0  # how long the first check may take to show up, where the repository has workflows for it
-NO_CI_SECONDS = 45.0
+NO_CI_SECONDS = 45.0  # how long that takes at most where there are none
+NO_CI_AGAIN_SECONDS = 5.0  # once the run merged one that had no check
 HEAD_SECONDS = 60.0  # GitHub may show the commit from before a push for a while
 MAX_ERRORS = 15  # in a row
 
@@ -38,7 +39,8 @@ class PullWatch:
     """What becomes of one commit of a pull request. Without a number there is none yet: it waits for its checks in the copy."""
 
     def __init__(
-        self, github: GitHub, number: int, sha: str, *, story: int, upon: int, has_ci: bool, needs_ci: bool, commented: Callable[[], bool], told: Callable[[], None], checks: Optional[CheckRun] = None
+        self, github: GitHub, number: int, sha: str, *, story: int, upon: int, has_ci: bool, needs_ci: bool, commented: Callable[[], bool], told: Callable[[], None], checks: Optional[CheckRun] = None,
+        had_none: bool = False,
     ) -> None:
         self.number, self.sha, self.story, self.checks = number, sha, story, checks
         self.upon = upon  # the story that this one was built on top of, or 0
@@ -53,6 +55,7 @@ class PullWatch:
         self.stuck = False  # it waits for the run to do so
         self.fixes = 0  # how often an agent went back to it already
         self._github, self._has_ci, self._needs_ci, self._commented = github, has_ci, needs_ci, commented
+        self._starts_in = CI_STARTS_SECONDS if has_ci else NO_CI_AGAIN_SECONDS if had_none else NO_CI_SECONDS
         self._began, self._looked, self._errors = time.monotonic(), float("-inf"), 0
 
     def left(self) -> float:
@@ -79,7 +82,8 @@ class PullWatch:
     def _look(self) -> Optional[Verdict]:
         # The user wrote something, so this commit may not be the last one. Unless it was merged before that.
         commented, now = self._commented(), time.monotonic()
-        if not commented and now - self._looked < CI_LOOK_SECONDS:
+        first = self._began + self._starts_in  # when a check would be there, so it is not looked at much later than that
+        if not commented and now - self._looked < min(CI_LOOK_SECONDS, self._starts_in) and not self._looked < first <= now:
             return None
         self._looked = now
         try:
@@ -105,7 +109,7 @@ class PullWatch:
             return Verdict(CONFLICTS, pull=seen)
         if seen.checks and not running:
             return self._of(seen)
-        if not seen.checks and waited >= (CI_STARTS_SECONDS if self._has_ci else NO_CI_SECONDS):
+        if not seen.checks and waited >= (max(self._starts_in, NO_CI_SECONDS) if seen.unsure else self._starts_in):
             if self._has_ci and self._needs_ci:
                 return Verdict(ASIDE, f"CI did not start on pull request {self.number}, and nothing is merged without it", never_began=True)
             return Verdict(PASSED, pull=seen, no_ci=True)

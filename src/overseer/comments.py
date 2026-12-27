@@ -176,14 +176,14 @@ def _points(texts: Iterable[str], signs: Optional[Iterable[str]] = None) -> str:
     return "\n".join(found)
 
 
-def told_to_builder(story: Mapping[str, Any], titles: Mapping[int, str]) -> List[str]:
+def told_to_builder(story: Mapping[str, Any], titles: Mapping[int, str], *, findings: bool = True) -> List[str]:
     """What is part of the goal. The comments that no agent has read yet come with how to answer them: see `to_answer`."""
     notes = [f"{name_of(one['by'])}{f', from “{titles[number]}”' if (number := one['from']) in titles else ''}: {one['text']}" for one in story["comments"] if one["kind"] == NOTE]
     parts = said_by_user(story, replies=True)
     if notes:
         parts.append("Agents that built other stories left these notes for whoever builds this one. They are hints and no part of the story, so check that they still hold:\n\n" + _points(notes))
     last = last_review(story)
-    if last and any(not one["did"] for one in last["found"]):
+    if findings and last and any(not one["did"] for one in last["found"]):
         parts.append("The last review sent it back, and some of its findings have no answer yet:\n\n" + to_resolve(story, but_done=True))
     return parts
 
@@ -198,6 +198,11 @@ def to_resolve(story: Mapping[str, Any], *, but_done: bool = False) -> str:
     last = last_review(story)
     found = [(n, one["text"]) for n, one in enumerate(last["found"], 1) if not (but_done and one["did"])] if last else []
     return f"{_points([text for _, text in found], [f'{n}.' for n, _ in found])}\n\n{_RESOLVE}" if found else ""
+
+
+def without_findings(answer: str) -> str:
+    """A review for an author who gets its lines about the findings by number too."""
+    return _LINE_RE.sub(lambda line: "" if line["kind"].upper() == "FINDING" else line[0], answer).strip()
 
 
 def left_as_it_is(story: Mapping[str, Any]) -> List[str]:

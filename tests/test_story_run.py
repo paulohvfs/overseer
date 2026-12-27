@@ -790,6 +790,68 @@ class TestPullRequests(StoryCase):
         self.go()
         self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
 
+    def test_a_question_that_came_in_with_another_story_is_not_its_own(self) -> None:
+        for title in ("Ring the bell", "Light the pier"):
+            self.book.add(title)
+        self.answers["Ring the bell"] = ["only:OVERSEER_NEXT: PAUSE_FOR_USER: High or low?"]
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and title_in(prompt) == "Light the pier":
+                (h.repo / "decisions").mkdir(exist_ok=True)
+                (h.repo / "decisions" / "decisions.json").write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": [{"id": "a", "text": "White"}]}]), encoding="utf-8")
+            return self.turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(asks, decisions_dir="decisions")
+        self.go()
+        self.go()
+        self.assertEqual(self.status(), {"Ring the bell": "waiting", "Light the pier": "done"}, self.h.notices())
+        self.assertEqual(list(self.book.read()["asks"].values()), [2])
+        self.book.reply(1, "Low")
+        self.go()
+        self.assertEqual(self.status()["Ring the bell"], "done", self.h.notices())
+        self.assertEqual(list(self.book.read()["asks"].values()), [2])
+
+    def test_who_fixes_a_story_gets_all_of_it(self) -> None:
+        self.book.add("Light the pier")
+        self.book.update(1, about="It is dark there. " * 200, done_when="it is lit at night", said="Which beam?\nAnswer: The amber one")
+        reviews: List[str] = []
+
+        def turn(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role in REVIEW_ROLES and not reviews:
+                reviews.append(prompt)
+                return reply(provider, role, out, "The switch is upside down, see lamp.py.\n\nOVERSEER_FINDING: The lamp cannot be lit.\nOVERSEER_REVIEW: REJECTED\n")
+            return self.turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(turn)
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
+        [fix] = [text for _p, _role, text in self.h.prompts if "did not approve your commit" in text]
+        asked = fix.split("## Current instruction")[1]
+        for said, times in (("it is lit at night", 1), ("Answer: The amber one", 1), ("nothing beyond it", 1), ("see lamp.py", 1), ("The lamp cannot be lit.", 1), ("OVERSEER_FINDING", 0), ("The last review sent it back", 0)):
+            self.assertEqual(asked.count(said), times, said)
+        self.assertNotIn("nothing beyond it", fix.split("## Current instruction")[0])  # not a second time, without its end
+        self.assertIn("feat: light the pier", fix.split("## Recent conversation memory")[1])  # what was done before is known
+
+    def test_who_builds_a_story_does_not_read_about_the_others(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell"), NOTHING]
+        turn = self.turn
+
+        def builds(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and title_in(prompt) == "Light the pier":
+                h.ov.session.append_turn(role="user", content="Commit messages without a scope, please")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(builds)
+        self.go(always=True)
+        self.assertEqual(set(self.status().values()), {"done"}, self.h.notices())
+        [bell] = [text for _p, role, text in self.h.prompts if role.startswith("implement") and title_in(text) == "Ring the bell"]
+        self.assertIn("Commit messages without a scope, please", bell)
+        planned = self.divided()[-1]
+        self.assertIn("Commit messages without a scope, please", planned)
+        for text in (bell, planned):
+            memory = text.split("## Recent conversation memory")[1].split("## Current instruction")[0]
+            self.assertNotIn("light the pier", memory.lower())
+
     def test_a_story_whose_fix_waits_for_quota_does_not_need_the_user(self) -> None:
         self.sent_back_without_quota(always=True)
 
@@ -958,7 +1020,7 @@ class TestPullRequests(StoryCase):
         self.github.conflicts = conflicts
         self.go(always=True)
         self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
-        self.assertIn("The pull request has a conflict with main. It goes back to an agent", self.h.notices())
+        self.assertIn("The pull request has a conflict with main", self.h.notices())
         self.assertIn("still have the conflict markers of git: `light-the-pier.txt`", [text for _p, role, text in self.h.prompts if role.startswith("implement")][1])
         self.assertIn(came[0], git(self.h.repo, "log", "--format=%H", "origin/main"))
 

@@ -27,7 +27,7 @@ from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable,
 from . import __version__, connections, costs, pace, resets
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
-from .comments import to_answer
+from .comments import to_answer, without_findings
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
@@ -53,7 +53,7 @@ from .providers import (
 )
 from .quotas import ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
-from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
+from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
 from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start, worktrees_at
 from .team import Team, job_of, load_team
@@ -2562,7 +2562,7 @@ class Overseer:
         self._talk = Talk(
             self.messages, map(self._id_of, given or [user_message]), comments=self._story.comments if self._story else None,
             tell=lambda text, about: self._emit(format_notice(plain_line(text), kind="ok", about=about, color=supports_color(self.out))),
-            remember=lambda text: self.session.append_turn(role="user", content=text, head_sha=self.head_sha()),
+            remember=lambda text: self.session.append_turn(role="user", content=text, head_sha=self.head_sha(), story=self._story_number),
         )
         outcome: Optional[TurnOutcome] = None
         try:
@@ -2621,11 +2621,11 @@ class Overseer:
             if profile.requires_vision and not (role or pinned_role) and not any(pf.provider_ok(name) for name in VISION_CAPABLE_PROVIDERS):
                 # A guess from one word, and nobody here can take that role.
                 effective_role, profile = "chat", get_specialist("chat")
-            recent_before = self.session.recent_turns()
+            recent_before = self._what_was_said(gate_turn)
 
             if record_user_turn:
                 said = [m["text"] for m in self.messages.all() if m["id"] in self._talk.ids]  # without how to answer, which is for this turn alone
-                turn_num = self.session.append_turn(role="user", content="\n\n".join(said) or user_message, head_sha=self.head_sha())
+                turn_num = self.session.append_turn(role="user", content="\n\n".join(said) or user_message, head_sha=self.head_sha(), story=self._story_number, goal=self._story is not None and not said)
             else:
                 turn_num = int(sess_data.get("turn_count", 0)) + 1
 
@@ -2860,8 +2860,8 @@ class Overseer:
                                 effective_role = role_after_steer(effective_role, steer)
                             profile = get_specialist(effective_role)
                         last_patch = self._save_recovery_patch(turn_num, "live user steer")
-                        self.session.append_turn(role="user", content=steer_text, head_sha=self.head_sha())
-                        recent_before = self.session.recent_turns()
+                        self.session.append_turn(role="user", content=steer_text, head_sha=self.head_sha(), story=self._story_number)
+                        recent_before = self._what_was_said(gate_turn)
                         active_message = with_steers()
                         self._emit(format_notice("The turn begins again with what you said", kind="ok", color=color))
                         continue
@@ -2917,6 +2917,7 @@ class Overseer:
                         provider=prov,
                         head_sha=self.head_sha(),
                         provider_session_id=result.session_id,
+                        story=self._story_number,
                     )
                 if self._story:
                     self._story.heard(response_text, prov, review=job == "reviewed")
@@ -3228,11 +3229,21 @@ class Overseer:
         self._emit(format_notice("\n".join([f"The checks failed: {failure}", *said]) if failure else "The checks passed", kind="error" if failure else "ok", more="" if failure or took < 1 else span(took), color=color))
         return "FAILED" if failure else "PASSED", tail[-2000:]
 
+    @property
+    def _story_number(self) -> int:
+        return self._story.number if self._story else 0
+
+    def _what_was_said(self, gate_turn: str) -> List[SessionTurn]:
+        """The memory of the conversation for a turn. A planner reads the stories themselves."""
+        return self.session.recent_turns(story=self._story_number if self._story or gate_turn == "plan" else None)
+
     def _fix(self, request: str, role: str, step: int, *, by: List[str], color: bool) -> Optional[Fixed]:
         """Has an agent fix what the checks or the review found, and commits it. None when the run cannot go on with it.
         When nobody can take it, a run that goes on by itself waits here: the one that is back gets what was found."""
         while True:
-            outcome = self.ask(request, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
+            # The memory of the conversation has only the beginning of a long story, without when it is done and what the user said.
+            whole = f"### The story that this work is for\n\n{self._story.goal(fix=True)}\n\n### What to fix in it now\n\n{request}" if self._story else request
+            outcome = self.ask(whole, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
             if not (outcome.nobody and self._goes_on()) or self._somebody_can_build() or not self._wait_for_quota():
                 break
         self.fix_waits = outcome.nobody
@@ -3804,7 +3815,7 @@ class Overseer:
                                 self._emit(format_notice(f"Sent back by {name_of(rev_out.provider)}", kind="warn", about="back", color=color))
                                 each = self._story.to_resolve() if self._story else ""
                                 fixed = self._fix(
-                                    f"The cross-review did not approve your commit. Its findings:\n\n{rev_out.response_text.strip()}\n\n"
+                                    f"The cross-review did not approve your commit. Its findings:\n\n{without_findings(rev_out.response_text) if each else rev_out.response_text.strip()}\n\n"
                                     "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`."
                                     + (f"\n\nThe same findings by number:\n\n{each}" if each else ""),
                                     fix_role, step, by=writers(), color=color,

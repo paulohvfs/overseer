@@ -215,6 +215,15 @@ def in_words(item: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def items_in(text: str) -> Optional[List[Dict[str, Any]]]:
+    """The decisions in such a file, or None when it is not one. Agents write it by hand: an entry that is no object is skipped."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return [one for one in data if isinstance(one, dict)] if isinstance(data, list) else None
+
+
 def _question_digest(item: Dict[str, Any]) -> str:
     """Tells a question from another one under the same id: agents use an id again, or rewrite the text."""
     shown = [item.get("id"), *(item.get(en) or item.get(pt) for en, pt in (("title", "titulo"), ("context", "contexto"), ("options", "opcoes")))]
@@ -289,13 +298,10 @@ class DecisionStore:
         if not self.items_path.is_file():
             return [], True
         try:
-            data = json.loads(self.items_path.read_text(encoding="utf-8"))
+            found = items_in(self.items_path.read_text(encoding="utf-8"))
         except Exception:
-            return [], False
-        if not isinstance(data, list):
-            return [], False
-        # Agents write this file by hand: skip an entry that is not an object.
-        return [i for i in data if isinstance(i, dict)], True
+            found = None
+        return (found or []), found is not None
 
     def load_items(self) -> List[Dict[str, Any]]:
         return self._read_items()[0]

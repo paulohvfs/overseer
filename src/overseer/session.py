@@ -29,6 +29,8 @@ class SessionTurn:
     provider: str = ""
     ts: float = dataclasses.field(default_factory=time.time)
     head_sha: str = ""
+    story: int = 0  # that was built then
+    goal: bool = False  # that story itself, which each of its turns gets in full
 
     def to_dict(self) -> Dict[str, Any]:
         return dataclasses.asdict(self)
@@ -139,8 +141,10 @@ class SessionStore:
         provider: str = "",
         head_sha: str = "",
         provider_session_id: str = "",
+        story: int = 0,
+        goal: bool = False,
     ) -> int:
-        turn = SessionTurn(role=role, content=_without_nul(content).strip(), provider=provider, head_sha=head_sha)
+        turn = SessionTurn(role=role, content=_without_nul(content).strip(), provider=provider, head_sha=head_sha, story=story, goal=goal)
         with self._guard.hold():
             data = self.load()
             data["turns"] = [*data["turns"], turn.to_dict()][-60:]
@@ -193,9 +197,14 @@ class SessionStore:
                 with contextlib.suppress(OSError):
                     os.unlink(path)
 
-    def recent_turns(self, limit: int = MAX_RECENT_TURNS) -> List[SessionTurn]:
-        raw = self.load()["turns"][-limit:]
-        return [SessionTurn.from_dict(item) for item in raw]
+    def recent_turns(self, limit: int = MAX_RECENT_TURNS, *, story: Optional[int] = None) -> List[SessionTurn]:
+        """The last ones. For a `story` those about it, and what the user said lately about anything: the other answers are about
+        other work. With 0 it is only what the user said."""
+        turns = [SessionTurn.from_dict(item) for item in self.load()["turns"]]
+        if story is not None:
+            lately = len(turns) - limit
+            turns = [turn for n, turn in enumerate(turns) if not turn.goal and ((story and turn.story == story) or (turn.role == "user" and n >= lately))]
+        return turns[-limit:]
 
 
 _HOW_TO_ASK = (

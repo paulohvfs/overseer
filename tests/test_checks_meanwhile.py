@@ -88,6 +88,31 @@ class TestChecksMeanwhile(StoryCase):
         self.assertIn("passed before this was opened", str(self.github.pulls[1]["body"]))
         self.assertNotIn(str(self.h.repo), [line.rpartition(" ")[2] for line in self.ran.read_text(encoding="utf-8").splitlines()])
 
+    def an_epic_added_during(self, *stories: str) -> List[str]:
+        """The user adds one while the first story is built. Returns how that story was when an agent wrote the epic out."""
+        self.plans = [a_plan(*stories), a_plan(LAMP)]
+        self.when = {PIER: lambda: self.book.add_epic("The fair")}
+        seen: List[str] = []
+        builds = self.builds
+
+        def plans(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "plan" and "**The fair**" in prompt.partition("### The epics to write")[2]:
+                seen.append(self.status()[PIER])
+                self.go_on.touch()
+            return builds(h, provider, role, prompt, out)
+
+        self.builds = plans
+        self.checks(f"n=0; while [ -e light-the-pier.txt ] && [ ! -e '{self.go_on}' ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n + 1)); done")
+        self.go(always=True)
+        self.all_done(*stories, LAMP)
+        return seen
+
+    def test_an_epic_is_written_out_while_they_run(self) -> None:
+        self.assertEqual(self.an_epic_added_during(PIER, BELL), ["doing"], self.h.notices())
+
+    def test_an_epic_is_written_out_while_they_run_when_no_story_is_left(self) -> None:
+        self.assertEqual(self.an_epic_added_during(PIER), ["doing"], self.h.notices())
+
     def test_a_story_that_passed_goes_on_top_of_what_was_merged_as_it_is(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
         self.checks(self.held("ring-the-bell.txt", by="paint-the-lamp.txt"))
@@ -97,6 +122,48 @@ class TestChecksMeanwhile(StoryCase):
         self.assertEqual((self.built(), len(self.h.review_prompts())), ([PIER, BELL, LAMP], 3))
         self.assertEqual(git(self.h.origin, "log", "--reverse", "--format=%an %s", "main~3..main~1").splitlines()[1].split(" ", 1)[1], "Ring the bell")
         self.assertNotIn("goes to CI again", self.h.notices())
+
+    def answered_meanwhile(self, notes: str) -> List[str]:
+        """The second story has a branch from before the first one, and both write in the same file. Returns how the first one was
+        when an agent brought them together."""
+        (self.h.repo / notes).write_text("Notes\n", encoding="utf-8")
+        git(self.h.repo, "add", notes)
+        git(self.h.repo, "commit", "-qm", "docs: notes")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        for title in (BELL, PIER):
+            self.book.add(title)
+        self.plans, self.answers[BELL], again, builds = [], ["only:OVERSEER_NEXT: PAUSE_FOR_USER: High or low?"], [], self.builds
+
+        def writes(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            title, path = title_in(prompt) if role.startswith("implement") else "", h.repo / notes
+            if title and "conflict markers" in prompt:
+                again.append(self.status()[PIER])
+                self.go_on.touch()
+                path.write_text(f"Notes\n{PIER}\n{BELL}\n", encoding="utf-8")
+            elif title and not self.answers.get(title):
+                path.write_text(f"{path.read_text(encoding='utf-8')}{title}\n", encoding="utf-8")
+                if title == BELL and notes.endswith(".md"):
+                    self.go_on.touch()
+            if title == PIER:
+                self.book.reply(1, "Low")
+            return builds(h, provider, role, prompt, out)
+
+        self.builds = writes
+        self.checks(f"cat {notes} | tr '\\n' ' ' >> '{self.ran}.notes'; n=0; while ! grep -q '{BELL}' {notes} && [ ! -e '{self.go_on}' ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n + 1)); done")
+        self.go(always=True)
+        self.all_done(BELL, PIER)
+        self.assertEqual(git(self.h.repo, "show", f"origin/main:{notes}"), f"Notes\n{PIER}\n{BELL}", self.h.notices())
+        self.assertEqual(self.opened, [f"{PIER} after {len(self.built())}", f"{BELL} after {len(self.built())}"])  # each once
+        self.assertIn(f"Notes {PIER} {BELL} ", pathlib.Path(f"{self.ran}.notes").read_text(encoding="utf-8"))  # they were checked together
+        return again
+
+    def test_what_clashes_with_a_story_in_its_checks_goes_to_an_agent_at_once(self) -> None:
+        self.assertEqual(self.answered_meanwhile("notes.txt"), ["doing"], self.h.notices())
+
+    def test_notes_that_both_only_added_to_go_to_nobody(self) -> None:
+        self.assertEqual(self.answered_meanwhile("notes.md"), [])
+        self.assertEqual((self.built(), len(self.h.review_prompts())), ([BELL, PIER, BELL], 2), self.h.notices())
+        self.assertIn("Both added something to notes.md, and it has all of that now", self.h.notices())
 
     def test_nothing_that_fails_gets_a_pull_request(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

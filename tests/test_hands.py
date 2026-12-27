@@ -12,10 +12,10 @@ from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
 from overseer import hand_loop, hands, history, live, panel
-from overseer.decisions import DecisionStore
+from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
 from overseer.state import _pid_alive
-from overseer.stories import questions_of
+from overseer.stories import questions_of, slug
 from overseer.team import Team, save_team
 
 from .helpers import Harness, git, system_path, wait_for
@@ -133,7 +133,7 @@ class TestHands(HandCase):
             before = self.when[title]
 
             def writes(h: Harness, prompt: str) -> None:
-                path = h.repo / "NOTES.md"
+                path = h.repo / "NOTES.txt"
                 if "conflict markers" in prompt:
                     again.append(prompt)
                     path.write_text(f"{PIER}\n{BELL}\n", encoding="utf-8")
@@ -148,10 +148,42 @@ class TestHands(HandCase):
         self.go(always=True)
         self.all_done(PIER, BELL)
         self.assertEqual((sorted(met), len(again)), ([PIER, BELL], 1), self.h.notices())
-        self.assertIn("`NOTES.md`", again[0])
+        self.assertIn("`NOTES.txt`", again[0])
         self.assertIn("was built at the same time as this story and goes before it", again[0])
-        self.assertEqual(git(self.h.origin, "show", "main:NOTES.md").splitlines(), [PIER, BELL])
+        self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
         self.assertEqual(len(self.h.review_prompts()), 3)
+
+    def test_what_both_only_added_to_needs_no_agent(self) -> None:
+        self.settings = {"decisions_dir": "decisions"}
+        for name, text in (("NOTES.md", "# Done\n\n- The bay\n"), ("decisions/decisions.json", "[]\n")):
+            (self.h.repo / name).parent.mkdir(exist_ok=True)
+            (self.h.repo / name).write_text(text, encoding="utf-8")
+        git(self.h.repo, "add", "NOTES.md", "decisions")
+        git(self.h.repo, "commit", "-qm", "docs: notes")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks()
+        met = self.together(PIER, BELL)
+
+        def adds(title: str) -> None:
+            before = self.when[title]
+
+            def writes(h: Harness, prompt: str) -> None:
+                before(h, prompt)
+                with (h.repo / "NOTES.md").open("a", encoding="utf-8") as file:
+                    file.write(f"- {title}\n")
+                (h.repo / "decisions" / "decisions.json").write_text(json.dumps([{**BEAM, "id": slug(title), "title": f"{title}, but how?"}], indent=2) + "\n", encoding="utf-8")
+
+            self.when[title] = writes
+
+        adds(PIER), adds(BELL)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((sorted(met), len(self.h.review_prompts())), ([PIER, BELL], 2), self.h.notices())
+        self.assertEqual(sorted(git(self.h.origin, "show", "main:NOTES.md").splitlines()[2:]), ["- Light the pier", "- Ring the bell", "- The bay"])
+        asked = DecisionStore(self.h.repo, decisions_dir="decisions").load_items()
+        self.assertEqual({self.book.read()["asks"][_question_digest(item)]: item["id"] for item in asked}, {1: "light-the-pier", 2: "ring-the-bell"})  # each is its own
+        self.assertIn("Both added something to", self.h.notices())
 
     def test_more_agents_begin_while_the_only_one_works(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
@@ -226,6 +258,27 @@ class TestHands(HandCase):
         self.assertEqual(merged, [True])
         self.assertIn("overseer/ring-the-bell has what was merged into main since too", self.h.notices())
         self.assertEqual(len(self.h.review_prompts()), 2)  # git brought it together, so nobody reads it again
+
+    def test_stories_that_need_no_change_keep_nobody_from_the_next_one(self) -> None:
+        go_on, stage, there = self.h.root / "go", "Build a stage", (BELL, LAMP, "Hang the net")
+        self.plans = [a_plan(PIER, *there, stage)]
+        self.checks(f"n=0; while [ -e light-the-pier.txt ] && [ ! -e {go_on} ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n + 1)); done")
+        begun: List[str] = []
+
+        def after_the_checks_began(_h: Harness, _prompt: str) -> None:
+            self.assertTrue(wait_for(lambda: self.book.read()["stories"][0]["stage"] == "checks", 30))
+
+        def next_one(_h: Harness, _prompt: str) -> None:
+            begun.append(self.status()[PIER])
+            go_on.touch()
+
+        self.when = {**dict.fromkeys(there, after_the_checks_began), stage: next_one}
+        self.answers = {title: ["only:It is there already.\nOVERSEER_NEXT: DONE"] for title in there}
+        self.go(always=True)
+        self.all_done(PIER, *there, stage)
+        self.assertEqual(begun, ["doing"], self.h.notices())
+        self.assertIn(f"“{BELL}” needed no change", self.h.notices())
+        self.assertEqual(len(self.github.pulls), 2)
 
     def test_a_conflict_with_what_is_merged_goes_to_an_agent(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

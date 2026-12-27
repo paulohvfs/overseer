@@ -15,14 +15,16 @@ then: it puts what they built one on top of the other, has that checked, and mer
 from __future__ import annotations
 
 import contextlib
+import os
+import pathlib
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-from . import copy_checks
+from . import both_sides, copy_checks
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
 from .copy_checks import CheckRun, CopyChecks, CopyProblem
-from .decisions import _question_digest
+from .decisions import _question_digest, items_in
 from .elsewhere import ALL, Chosen, computer_named, computers, this_computer
 from .forge import ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
@@ -108,9 +110,9 @@ class StoryTurns:
     def title(self) -> str:
         return str(self._story()[1]["title"])
 
-    def goal(self, *, review: bool = False) -> str:
+    def goal(self, *, review: bool = False, fix: bool = False) -> str:
         data, story = self._story()
-        return goal_of(story, epic_of(data, story), self.extra, titles={s["id"]: s["title"] for s in data["stories"]}, review=review, others=with_others(data, self.number, review=review))
+        return goal_of(story, epic_of(data, story), self.extra, titles={s["id"]: s["title"] for s in data["stories"]}, review=review, fix=fix, others=with_others(data, self.number, review=review))
 
     def settles(self) -> List[str]:
         return settled_by(self._story()[1])
@@ -206,6 +208,7 @@ class StoryLoop:
         self.by_pull = self._merges = False
         self._outcomes: List["TurnOutcome"] = []
         self._seen = self.book.stamp(), 0  # the stories and the answers as this run last looked at them
+        self._put: List[str] = []  # the files with the changes of both that the last merge needed no agent for
         self._unwritten: List[int] = []  # epics that could not be written out in this run
         self._guide_done = False  # so the planner looks for what comes next by itself
         self._line = Line(self._look_at)  # the stories that CI has while the next one is built
@@ -584,8 +587,9 @@ class StoryLoop:
                 if not self._wait_for_hands():
                     return
                 continue
-            taken_up = self._line.stuck or next(iter([] if self._may_begin(story) or self._holds_up(story) else self._line.open), None)
-            if not (story or taken_up) and self._line.all:
+            write = o._goes_on() and bool(self._to_write_out())  # which goes before the waiting, as another story does
+            taken_up = self._line.stuck or next(iter([] if write or self._may_begin(story) or self._holds_up(story) else self._line.open), None)
+            if not (story or taken_up or write) and self._line.all:
                 continue  # the last one was merged just now, and what comes next begins from there
             if taken_up and not unfinished:
                 with self._hands_go_on(taken_up.story):
@@ -608,6 +612,8 @@ class StoryLoop:
                     if not self._rest(f"{MAX_ASIDE} stories in a row need you", "stories"):
                         break
                 continue
+            if write and self._line.all:
+                continue  # nothing is planned before that is merged
             if not self._home():
                 return
             proposed = [s for s in stories if s["status"] == "proposed"]
@@ -928,8 +934,8 @@ class StoryLoop:
                         turns.extra = ci_problem(failed.name, log, (self._read(story["id"])["pr"] or {"url": ""})["url"])
                         self._tell(f"CI does not pass: {failed.name}. It goes back to an agent", "warn", about="back")
                     else:
-                        self._tell(f"The pull request has a conflict with {self._base}. It goes back to an agent", "warn", about="back")
-                opened = set(map(_question_digest, o.decisions.load_items()))
+                        self._tell(f"The pull request has a conflict with {self._base}", "warn", about="back")
+                opened = self._there_before()
                 story = self._read(story["id"])
                 if self.by_pull and story["upon"]:
                     if not self.book.goes_before(story["id"]) and not o._dirty_agent_paths():
@@ -942,7 +948,10 @@ class StoryLoop:
                     both = self._bring_in(story) or both
                     if not both and only_its_review(story, at) and o.head_sha() != at:  # what came in is no work for an agent
                         self.book.misses_only_review(story["id"], o.head_sha())
+                    elif not both and story["built"] == at and o.head_sha() != at and not turns.extra:  # nor is it for another review
+                        story = self._goes_on_as(story, o.head_sha())
                     turns.extra = conflict_with(self._base, both) if both else turns.extra
+                opened |= self._there_before()  # what came in with the work of others is not asked by this one
                 in_copy = bool(back and back.said is not None)
                 back = None
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
@@ -986,8 +995,10 @@ class StoryLoop:
                 self._drop_landed()
                 if story["upon"] and not self.book.goes_before(story["id"]):
                     continue  # what was under it is merged, or out of the way
+                if not story["upon"] and o._is_settled(story["built"], self._there):  # nothing changed, so it waits for no other one
+                    return self._deliver(story, turns.comments, fixes)[0]
                 story = self._on_top_of_the_last(self._beside_what_is_merged(story))
-                if story["beside"]:
+                if story["beside"] or self._clashes(story):
                     story, both, title = self._join(story)
                     if both:
                         turns.extra = conflict_beside(title, both) if title else conflict_with(self._base, both)
@@ -1030,15 +1041,72 @@ class StoryLoop:
         self._tell(f"{story['branch']} has what was merged into {self._base} since" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
         return both
 
+    def _there_before(self) -> Set[str]:
+        """The decisions that are open before an agent begins. While the file has the markers of a conflict, those of both sides."""
+        o = self.o
+        found = {_question_digest(item) for item in o.decisions.load_items()}
+        name = self._in_repo(o.decisions.items_path)
+        if not found and name and self._still_marked([name]):
+            found = {_question_digest(item) for side in ("HEAD^1", "HEAD^2") for item in items_in(o._git("show", f"{side}:{name}")[1]) or []}
+        return found
+
+    def _in_repo(self, path: pathlib.Path) -> str:
+        name = pathlib.Path(os.path.relpath(path, self.o.repo_root.resolve())).as_posix()
+        return "" if name.startswith("../") or pathlib.PurePath(name).is_absolute() else name
+
+    def _goes_on_as(self, story: Story, made: str, **what: Any) -> Story:
+        """Its branch has the work of others too since it was approved, and no agent had to bring that together. So its review holds, and
+        its checks run on what it is now."""
+        o = self.o
+        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
+        other = not self._same_files(story["built"], made)
+        if self._copies and other:
+            self._copies.forget(story["id"])
+        return self.book.update(story["id"], **what, built=made, unchecked=made if story["unchecked"] or (other and o.checks_here) else "")
+
+    def _put_together(self, name: str) -> bool:
+        """Whether what both changed in this file is there now, without an agent. See `both_sides`."""
+        o, stages = self.o, {}
+        for line in o._git("--literal-pathspecs", "ls-files", "-u", "-z", "--", name)[1].split("\0"):
+            mode, sha, stage = (line.partition("\t")[0].split() + ["", "", ""])[:3]
+            stages[stage] = mode, sha
+        if not {"2", "3"}.issubset(stages) or stages["2"][0] != stages["3"][0] or not stages["2"][0].startswith("100"):
+            return False  # one of them took it away, or it is no file
+        try:
+            base, ours, theirs = (o._git_bytes("cat-file", "blob", stages[n][1]).stdout.decode("utf-8") if n in stages else "" for n in "123")
+        except UnicodeDecodeError:
+            return False
+        if name in map(self._in_repo, (o.decisions.items_path, o.decisions.answers_path)):
+            made = both_sides.entries(base, ours, theirs)
+        elif name.lower().endswith(both_sides.NOTES):
+            made = both_sides.notes(base, ours, theirs, self._merge_files)
+        else:
+            return False
+        if made is None:
+            return False
+        try:
+            (o.repo_root / name).write_bytes(made.encode("utf-8"))
+        except OSError:
+            return False
+        return True
+
+    def _merge_files(self, *args: str) -> Tuple[int, str]:
+        ran = self.o._git_bytes(*args)
+        return ran.returncode, ran.stdout.decode("utf-8", "replace")
+
     def _merge_into(self, story: Story, what: str, *how: str) -> Tuple[List[str], str]:
-        """The files with conflicts, which are committed too, and why git did not merge at all."""
-        o, said = self.o, f"Merge {self._base} into {story['branch']}"
+        """The files with conflicts that are for an agent, which are committed too, and why git did not merge at all."""
+        o, said, self._put = self.o, f"Merge {self._base} into {story['branch']}", []
         rc, _, err = o._git("merge", "--no-edit", *how, "-m", said, what)
         if rc == 0:
             return [], ""
         both = [name for name in o._git("diff", "--name-only", "--diff-filter=U", "-z")[1].split("\0") if name]
-        if both and o._git("--literal-pathspecs", "add", "--", *both)[0] == 0 and o._git("commit", "--no-verify", "-m", f"{said}, with conflicts to resolve")[0] == 0:
-            return both, ""
+        left = [name for name in both if not self._put_together(name)]
+        if both and o._git("--literal-pathspecs", "add", "--", *both)[0] == 0 and o._git("commit", "--no-verify", "-m", said + (", with conflicts to resolve" if left else ""))[0] == 0:
+            self._put = [name for name in both if name not in left]
+            if self._put:
+                self._tell(f"Both added something to {listed(self._put)}, and it has all of that now", about="push")
+            return left, ""
         o._git("merge", "--abort")
         return [], plain_line(err) or "git did not merge it"
 
@@ -1065,7 +1133,7 @@ class StoryLoop:
         more = story["upon"]["made"]  # GitHub has this on its branch besides, with the same files
         if more and o._git("fetch", "--no-tags", self._remote, story["branch"], timeout=600)[0] == 0 and o._git("merge", "--ff-only", more)[0] == 0:
             work = more
-        both, problem, made, pull = [], "", work, story["pr"] if self._github else None
+        both, problem, made, pull, self._put = [], "", work, story["pr"] if self._github else None, []
         if o._is_settled(old, base):  # it was merged as it is, so git knows what both have
             if not o._is_settled(base, work):
                 both, problem = self._merge_into(story, base)
@@ -1091,6 +1159,8 @@ class StoryLoop:
         good = approved and merged and not both
         o._work_is_now(made, base, waits=not good, authors=story["built_by"])
         self.book.update(story["id"], upon=None, built=made if good else "", stage="")
+        if good and self._put:
+            self._goes_on_as(story, made)
         if merged:
             turns.extra = conflict_with(self._base, both) if both else turns.extra
             self._tell(f"“{title}” is merged, and {story['branch']} goes on from there" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
@@ -1180,6 +1250,14 @@ class StoryLoop:
             return story
         return self._takes(story, made, {"story": last.story, "sha": last.sha, "made": ""}, f"the work of “{self._read(last.story)['title']}” too, so CI can have both at the same time", push=push)
 
+    def _clashes(self, story: Story) -> bool:
+        """Whether it changed the same places as what goes before it, although no other one was built at the same time: its branch waited
+        for an answer, or somebody else merged something. GitHub would only find that out once it has a pull request."""
+        o, line = self.o, self._line.open
+        if not (self._merges and self._github) or o.hand or story["upon"] or story["pr"] or self._holds_up(story) or not (line or self._fetch()):
+            return False
+        return o._git("merge-tree", "--write-tree", "--no-messages", story["built"], line[-1].sha if line else self._there)[0] == 1
+
     def _join(self, story: Story) -> Tuple[Story, List[str], str]:
         """It was built at the same time as others, so it does not have what is merged since, nor what goes before it now. Git
         brings that together, or an agent when both changed the same places: then these files are returned, and the title of the
@@ -1201,13 +1279,12 @@ class StoryLoop:
             return story, [], ""
         self._moved()
         made = o.head_sha()
-        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
         self._tell(f"{story['branch']} has {f'the work of “{title}”' if title else f'what was merged into {self._base} since'} too" + (f". Both changed {listed(both)}, so an agent brings that together" if both else ""), "warn" if both else "info", about="push")
-        story = self.book.update(
-            story["id"], beside=False, upon={"story": last.story, "sha": last.sha, "made": ""} if last else None,
-            **({"built": "", "stage": ""} if both else {"built": made, **({"unchecked": made} if story["unchecked"] else {})}),
-        )  # fmt: skip
-        return story, both, title if last else ""
+        now = {"beside": False, "upon": {"story": last.story, "sha": last.sha, "made": ""} if last else None}
+        if not both:
+            return self._goes_on_as(story, made, **now), [], ""
+        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
+        return self.book.update(story["id"], **now, built="", stage=""), both, title
 
     def _takes(self, story: Story, made: str, upon: Dict[str, Any], what: str, *, push: bool) -> Story:
         """The branch of the story goes on to the commit `made`, which it is part of. It stays as it was when git does not do that."""
@@ -1343,7 +1420,7 @@ class StoryLoop:
     def _done(self, story: Story, pull: Optional[Pull]) -> None:
         joined = together_with(self.book.read(), story["id"])
         end = {"status": "done", "ended": time.time(), "sha": (pull.merged_as if pull else "") or story["built"]}
-        self.book.update(story["id"], **end, stage="", why="", upon=None, built=story["built"])
+        self.book.update(story["id"], **end, stage="", why="", upon=None, beside=False, unchecked="", built=story["built"])
         for other in joined:
             self.book.update(other["id"], **end, began=story["began"], **{name: self._read(story["id"])[name] for name in ("pr", "built_by", "reviewed_by")})
             self._tell(f"“{other['title']}” is done with it", "ok", about="story")
@@ -1401,7 +1478,7 @@ class StoryLoop:
 
     def _may_begin(self, story: Optional[Story]) -> bool:
         """Whether something can be done for this one while CI has another: it is built, or goes to CI too."""
-        return bool(story and self.o._goes_on() and not self._to_write_out())
+        return bool(story and self.o._goes_on())
 
     def _holds_up(self, story: Optional[Story]) -> bool:
         """Whether what CI has can only be merged after this one."""
@@ -1439,7 +1516,7 @@ class StoryLoop:
             self.o.live.tell(ci=self.ci_is_there)
         watch = PullWatch(
             self._github, 0 if checks else story["pr"]["number"], story["built"], story=story["id"], upon=story["upon"]["story"] if story["upon"] else 0,
-            has_ci=self.ci_is_there, needs_ci=self._merges, commented=lambda: bool(comments.waiting()), told=lambda: None, checks=checks,
+            has_ci=self.ci_is_there, needs_ci=self._merges, had_none=self._told_no_ci, commented=lambda: bool(comments.waiting()), told=lambda: None, checks=checks,
         )
 
         def told() -> None:
@@ -1748,7 +1825,7 @@ class StoryLoop:
             return False
         self._seen = now
         self._settle()  # an answer becomes a story
-        return self._may_begin(self._next(*watch))
+        return bool(self._to_write_out()) or self._may_begin(self._next(*watch))
 
     def _judge(self, story: Story, watch: PullWatch) -> Tuple[str, Optional[Verdict]]:
         """Waits until CI has judged it, or there is something else to build, and does what comes of that. With the verdict,
