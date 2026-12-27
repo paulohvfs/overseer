@@ -169,7 +169,7 @@ const timer = (since) => (since ? h('span', { class: 'num', 'data-since': String
 setInterval(() => { for (const node of document.querySelectorAll('[data-since]')) node.textContent = span(now() - Number(node.dataset.since)); }, 1000);
 
 function toast(text, bad = false) {
-  const node = h('div', { class: `toast${bad ? ' bad' : ''}` }, text);
+  const node = h('div', { class: `toast${bad ? ' bad' : ''}` }, typeof text === 'string' ? inline(text) : text);
   const box = document.getElementById('toasts');
   box.append(node);
   // Shown again, it comes over a window that was opened since
@@ -381,7 +381,7 @@ function drawTrouble(error) {
   if (!lost && error.message !== 'gone') { toast(error.message, true); return; }
   shown = '';
   paint(view, [error.message], () => h('section', { class: 'card' }, h('div', { class: 'stack' }, mascot('antigravity', { state: 'resting' }), h('h1', {}, lost ? 'This browser isn’t connected yet' : 'The panel doesn’t answer'),
-    h('p', { class: 'soft' }, lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working, and this page goes on by itself once the panel answers. If it is closed, run `overseer panel` in a terminal. On another device, look at its connection too.'))));
+    h('p', { class: 'soft' }, inline(lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working, and this page goes on by itself once the panel answers. If it is closed, run `overseer panel` in a terminal. On another device, look at its connection too.')))));
   view.firstChild.querySelector('.mascot').style.width = '190px';
 }
 

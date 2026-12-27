@@ -2,6 +2,12 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
+## [Unreleased]
+
+### Fixed
+
+- The page that says that the panel does not answer, and a few short notices, showed the quote marks around a command instead of the command as code.
+
 ## [0.17.0] - 2026-12-27
 
 A quieter panel, a live conversation with each agent, and several agents that build at the same time while the checks run elsewhere. OpenCode joins Claude, Codex and Antigravity.
