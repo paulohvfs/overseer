@@ -25,7 +25,7 @@ ACCOUNTS_NAME = "accounts.json"
 # What a CLI says may be a payment that is late by a day: then it is asked again. What the user says holds.
 RETRY_SECONDS = 6 * 3600.0
 # How each CLI logs in, and what says where it keeps the login.
-_LOGINS = {"claude": ("claude", "auth login", "CLAUDE_CONFIG_DIR", ".claude"), "codex": ("codex", "login", "CODEX_HOME", ".codex"), "antigravity": ("agy", "login", "HOME", "")}
+_LOGINS = {"claude": ("claude", "auth login", "CLAUDE_CONFIG_DIR", ".claude"), "codex": ("codex", "login", "CODEX_HOME", ".codex"), "antigravity": ("agy", "login", "HOME", ""), "opencode": ("opencode", "auth login opencode", "HOME", "")}
 
 
 @dataclasses.dataclass(frozen=True)

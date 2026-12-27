@@ -81,7 +81,7 @@ The agents are told how to write one, so you do not have to ask for it.
 
 ## Steer
 
-**The conversation.** The page of an agent opens on what it says and does, as it happens, after its last turns in short. Write in the field below it. Claude and Codex read a message while they work, as soon as the command that they are in ends. They answer it there and go on, without losing what they did. Antigravity cannot, so its messages wait for the next step.
+**The conversation.** The page of an agent opens on what it says and does, as it happens, after its last turns in short. Write in the field below it. Claude and Codex read a message while they work, as soon as the command that they are in ends. They answer it there and go on, without losing what they did. Antigravity and OpenCode cannot, so their messages wait for the next step.
 
 "Interrupt now" is for when you do not want to wait for that: the agent stops, keeps the changes that it made, and begins again with your message. When an agent does not work, choose the role that it should take, and the message goes to the next step. When nothing runs, it starts one turn, which commits nothing.
 
@@ -97,7 +97,7 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 **Model and effort,** per agent and role. A change applies from the next turn of that agent.
 
-`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT` and `OVERSEER_AGY_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Team card, for that run.
+`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT`, `OVERSEER_AGY_MODEL` and `OVERSEER_OPENCODE_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Team card, for that run.
 
 ## Connect a service
 
@@ -105,9 +105,9 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 **Connect.** Choose a service that is known, or give the address of another one, or the command that starts it, and which agents get it. If it wants a key, open "It needs a key, not a login" and write it as the service tells you: Overseer gives it to the CLI and keeps nothing.
 
-**Log in.** Each agent logs in by itself, as the account that you choose on the page of the service. On another device, such as a phone, the last page of the login does not open, because it is on the computer of Overseer: copy its address and paste it into the page. Antigravity logs in only on its own screen: open `agy` in the project, type `/mcp`, choose the service, and then Authenticate.
+**Log in.** Each agent logs in by itself, as the account that you choose on the page of the service. On another device, such as a phone, the last page of the login does not open, because it is on the computer of Overseer: copy its address and paste it into the page. Antigravity logs in only on its own screen: open `agy` in the project, type `/mcp`, choose the service, and then Authenticate. OpenCode logs in with `opencode mcp auth <name>`, in the project.
 
-**Whom it counts for.** With Claude a service is for you in this project only. Codex and Antigravity keep one list for each account, so what you connect there is in every project that uses that account. [An account for this project](configuration.md#another-account-for-this-repository) keeps them apart.
+**Whom it counts for.** With Claude a service is for you in this project only. Codex, Antigravity and OpenCode keep one list for each account, so what you connect there is in every project that uses that account. [An account for this project](configuration.md#another-account-for-this-repository) keeps them apart.
 
 **Without asking.** What you connect here is used without a question to you, because in the middle of a run nobody is there to answer. A service that you gave to Codex yourself may say "Asks before each use", and then a run cannot use it until you press "Allow". Think of what the service lets an agent do before you connect it: [What Overseer does on your machine](safety.md#agents-run-without-permission-prompts).
 

@@ -22,17 +22,21 @@ import time
 import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from . import opencode
 from .config import OverseerConfig
+from .live import read_json
 from .preflight import inspection_binary, inspection_env
 from .providers import start_process, stop_process_tree
 from .quotas import CODEX_HELLO
 from .ui import BOLD, FG_GRAY, FG_GREEN, FG_YELLOW, fit, fold, format_notice, plain_line, style
 from .words import name_of, plural, sentence
 
-PROVIDERS = ("claude", "codex", "antigravity")
+PROVIDERS = ("claude", "codex", "antigravity", "opencode")
 # What says which account it is
-_ACCOUNT = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": "HOME"}
-LOGS_IN = ("claude", "codex")  # Antigravity only does it on its own screen
+_ACCOUNT = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": "HOME", "opencode": "HOME"}
+LOGS_IN = ("claude", "codex")
+# The others open the browser of this computer by themselves, or only log in on their own screen
+_BY_HAND = {"antigravity": "on its own screen: open `agy` in this project, type /mcp, choose {name}, and then Authenticate", "opencode": "with `opencode mcp auth {name}`, in this project and on this computer"}
 MAX_KEYS, MAX_WHERE = 20, 2000
 ASK_SECONDS = 20.0
 SETTLE_SECONDS = 12.0  # for a service that takes long to answer
@@ -145,7 +149,7 @@ def _last_words(text: str) -> str:
 
 def services(cli: Cli) -> List[Service]:
     """What the agent has in this project, as a turn would find it."""
-    return sorted({"claude": _of_claude, "codex": _of_codex, "antigravity": _of_antigravity}[cli.provider](cli), key=lambda s: (s.fixed, s.name.casefold()))
+    return sorted({"claude": _of_claude, "codex": _of_codex, "antigravity": _of_antigravity, "opencode": _of_opencode}[cli.provider](cli), key=lambda s: (s.fixed, s.name.casefold()))
 
 
 def _of_claude(cli: Cli) -> List[Service]:
@@ -193,11 +197,38 @@ def _of_antigravity(cli: Cli) -> List[Service]:
     return rows
 
 
+def _of_opencode(cli: Cli) -> List[Service]:
+    states = {"connected": "ready", "needs_auth": "login", "disabled": "off"}
+    kept = _kept_by_opencode(cli)
+    try:
+        with opencode.serving(cli.binary, cli.env, cli.root) as ask:
+            found = opencode.settled(ask, "/api/mcp", busy=lambda rows: any((row.get("status") or {}).get("status") == "pending" for row in rows))
+    except opencode.NoAnswer as exc:
+        raise NotConnected("it did not answer") from exc
+    rows = []
+    for row in found:
+        name, told = str(row.get("name")), row.get("status") if isinstance(row.get("status"), dict) else {}
+        state = states.get(str(told.get("status")), "failed")
+        why = str(told.get("error") or ("It takes long to answer" if told.get("status") == "pending" else "")) if state == "failed" else ""
+        rows.append(Service(name, _where(kept.get(name)), state, why[:400], fixed=name not in kept))
+    return rows
+
+
+def _kept_by_opencode(cli: Cli) -> Dict[str, Any]:
+    """Those in the user's own file. A project may have others in a file of its own."""
+    told = read_json(opencode.config_file(cli.env))
+    for key in ("mcp", "servers"):
+        told = told.get(key) if isinstance(told, dict) else None
+    return told if isinstance(told, dict) else {}
+
+
 def _where(config: Any) -> str:
     """Its address or its command, without the headers and variables that hold its keys."""
     if not isinstance(config, dict):
         return ""
     command, args = config.get("command"), config.get("args")
+    if isinstance(command, list):  # OpenCode has all of it in one
+        return shlex.join(map(str, command))
     return str(config.get("url") or "") or (shlex.join([str(command), *map(str, args if isinstance(args, list) else [])]) if command else "")
 
 
@@ -296,6 +327,11 @@ def connect(cli: Cli, service: Wanted) -> None:
             told = {"url": service.url, **({"http_headers": keys} if keys else {})} if service.url else {"command": service.command[0], "args": list(service.command[1:]), **({"env": keys} if keys else {})}
             # Nobody is there to answer when it asks in the middle of a run, and then it is refused
             ask("config/value/write", {"keyPath": f"mcp_servers.{service.name}", "mergeStrategy": "replace", "value": {**told, "default_tools_approval_mode": "approve"}})
+    elif cli.provider == "opencode":
+        if service.name in _kept_by_opencode(cli):
+            raise taken
+        given = [word for name, value in service.keys for word in ("--header" if service.url else "--env", f"{name}={value}")]
+        _run(cli, "mcp", "add", "--global", *given, *(["--url", service.url, service.name] if service.url else [service.name, "--", *service.command]))
     else:
         if any(s.name == service.name for s in _of_antigravity(cli)):  # it would be written over
             raise taken
@@ -319,6 +355,13 @@ def disconnect(cli: Cli, name: str) -> None:
     if cli.provider == "codex":
         with contextlib.suppress(NotConnected):  # there may be no login
             _run(cli, "mcp", "logout", name)
+    if cli.provider == "opencode":
+        try:
+            if not opencode.forget_service(cli.env, name):
+                raise NotConnected(f"OpenCode has no {name} of yours")
+        except opencode.NoAnswer as exc:
+            raise NotConnected(str(exc)) from exc
+        return
     _run(cli, "mcp", "remove", name)
 
 
@@ -331,7 +374,7 @@ class Login:
 
     def __init__(self, cli: Cli, name: str) -> None:
         if cli.provider not in LOGS_IN:
-            raise NotConnected(f"{name_of(cli.provider)} logs in on its own screen: open `agy` in this project, type /mcp, choose {name}, and then Authenticate")
+            raise NotConnected(f"{name_of(cli.provider)} logs in {_BY_HAND[cli.provider].format(name=name)}")
         if name.startswith("-") or not name.strip():
             raise NotConnected("say which one")
         self.provider, self.name, self.link, self.why = cli.provider, name, "", ""
@@ -484,7 +527,7 @@ def in_terminal(clis: List[Cli], argument: str, *, say: Callable[[str], None], c
 def _log_in_here(cli: Cli, name: str, say: Callable[[str], None], color: bool) -> bool:
     """The CLI has the terminal until it is done, as when the user starts it by hand."""
     if cli.provider not in LOGS_IN or name.startswith("-"):
-        say(format_notice(f"Antigravity logs in on its own screen: open `agy` in this project, type /mcp, choose {plain_line(name)}, and then Authenticate", kind="info", color=color))
+        say(format_notice(f"{name_of(cli.provider)} logs in {_BY_HAND.get(cli.provider, 'by its name').format(name=plain_line(name))}", kind="info", color=color))
         return False
     say(format_notice(f"{name_of(cli.provider)} logs in to {plain_line(name)}. Ctrl+C leaves it out", kind="info", color=color))
     try:

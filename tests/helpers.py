@@ -33,6 +33,7 @@ from overseer.providers import ProviderAdapter, ProviderResult
 NOW = 1_800_000_000.0
 REVIEW_ROLES = ("review", "re_review", "final_review")
 AGENT_NAMES = ("claude", "codex", "agy")
+EXTRA_NAMES = ("opencode",)  # not there unless a test puts it there
 
 # (role, prompt path, answer path, id of the session to resume) -> result
 Handler = Callable[[str, pathlib.Path, pathlib.Path, Optional[str]], ProviderResult]
@@ -491,7 +492,7 @@ else:
 
 def system_path() -> str:
     """The system directories (git, sh) without any agent CLI in them."""
-    dirs = [d for d in ("/usr/bin", "/bin") if os.path.isdir(d) and not any(os.path.exists(os.path.join(d, n)) for n in AGENT_NAMES)]
+    dirs = [d for d in ("/usr/bin", "/bin") if os.path.isdir(d) and not any(os.path.exists(os.path.join(d, n)) for n in (*AGENT_NAMES, *EXTRA_NAMES))]
     return os.pathsep.join(dirs)
 
 

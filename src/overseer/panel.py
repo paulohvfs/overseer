@@ -40,7 +40,7 @@ from .media import Gallery, Source, has_media, packed_file
 from .messages import ANSWERED, HANDED, TAKEN, WAITS, MessageGone, Messages
 from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
 from .pace import even_use, pace
-from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
+from .quotas import FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
 from .preflight import build_provider_env, find_executable
 from .router import held_until, select_provider
@@ -330,7 +330,7 @@ class Project:
 
     def stuck(self, live: Dict[str, Any], turns: List[Dict[str, Any]], step: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """A sign that this run needs somebody to look at it, or None. Only a sign: the agent may still be fine."""
-        now, who = time.time(), str(live.get("provider") or "").capitalize()
+        now, who = time.time(), name_of(str(live.get("provider") or ""))
         if live["phase"] == "turn":
             doing = (step or {}).get("now")
             if doing:
@@ -394,7 +394,7 @@ class Project:
         turn = next((t for t in turns if t["log"] == live.get("log")), None)
         entries = self._entries_of(turn) if turn else []  # it has just begun
         story = summarize(entries, running=True)
-        story["headline"] = headline(str(live["provider"]).capitalize(), str(live.get("role") or ""), gate=str(live.get("gate") or ""), authors=live.get("authors") or [], step=live.get("step"))
+        story["headline"] = headline(name_of(str(live["provider"])), str(live.get("role") or ""), gate=str(live.get("gate") or ""), authors=live.get("authors") or [], step=live.get("step"))
         return {**story, "recent": [e for e in entries if e["kind"] not in ("you", "reply")][-14:]}
 
     def guide(self, changes: Dict[str, Any]) -> Dict[str, Any]:
@@ -482,7 +482,7 @@ class Project:
         for entry in entries if not running else ():
             entry.pop("running", None)  # the turn was stopped in the middle of it
         story = summarize(entries, running=running, answer=answer)
-        who = provider.capitalize()
+        who = name_of(provider)
         story["headline"] = headline(who, turn["role"], gate=turn.get("gate") or "", authors=turn.get("authors") or [], step=turn.get("step"), done=not running)
         prompt = next((p for p in (out.with_suffix(".role-prompt.md"), out.with_name(out.name.replace("-out.md", "-prompt.md"))) if p.is_file()), None)
         if prompt:
@@ -621,7 +621,7 @@ class Project:
             "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(usage["problems"] if usage else []),
             "running": self.running(), "live": live, "agents": agents, "now": step, "turns": turns[:14], "decisions": self._decisions(store), "unread": store.unread_warning(),
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
-            "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct},
+            "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct, "monthly": config.weekly_limit_pct},
             "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
@@ -679,7 +679,7 @@ class Project:
     @staticmethod
     def _quota(quota: ProviderQuota, now: float, account: str) -> Dict[str, Any]:
         told = quota.to_dict(now)
-        for name, label, minutes, limit in (("five_hour", "5h", FIVE_HOUR_MINUTES, quota.five_hour_limit_pct), ("weekly", "wk", WEEKLY_MINUTES, quota.weekly_limit_pct)):
+        for name, label, minutes, limit in (("five_hour", "5h", FIVE_HOUR_MINUTES, quota.five_hour_limit_pct), ("weekly", "wk", WEEKLY_MINUTES, quota.weekly_limit_pct), ("monthly", "mo", MONTHLY_MINUTES, quota.weekly_limit_pct)):
             window = getattr(quota, name)
             if window is not None:
                 length = (window.window_minutes or minutes) * 60.0
@@ -781,7 +781,7 @@ class Project:
     def _refuse_if_gone(self, provider: str) -> None:
         usage = self._usage.get()
         if usage and provider in ended_plans(self.config(), usage["env"]):
-            raise Refused(f"{provider.capitalize()} is retired. Bring it back first.", 409)
+            raise Refused(f"{name_of(provider)} is retired. Bring it back first.", 409)
 
     def pay(self, provider: str, paid: bool) -> None:
         """Whether the user pays for this agent. It holds for every project that uses the same account."""
@@ -879,7 +879,7 @@ class Project:
                 send_request(self.root, "steer" if now else "prompt", text=text, **({} if now else {"to": provider, "role": role}))
             return "steered" if now else "queued"
         if usage and not usage["quotas"][provider].eligible:
-            raise Refused(f"{provider.capitalize()} cannot work now: {usage['quotas'][provider].reason}", 409)
+            raise Refused(f"{name_of(provider)} cannot work now: {usage['quotas'][provider].reason}", 409)
         tell.start(self.root, provider, role, text, message=Messages(self.root).add(text, to=provider, role=role, first=True).id if of_user else "")
         return "started"
 

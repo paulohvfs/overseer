@@ -22,7 +22,7 @@ from overseer.config import OverseerConfig
 from overseer.decisions import DecisionStore
 from overseer.orchestrator import Overseer
 from overseer.providers import ProviderResult
-from overseer.quotas import read_antigravity_quota
+from overseer.quotas import read_asked_quota
 from overseer.session import SessionStore
 from overseer.state import OverseerStore
 from tests.helpers import LoopCase, result
@@ -149,7 +149,7 @@ class TestModes(unittest.TestCase):
             DecisionStore(root, decisions_dir="custom").answer("a", "x")
 
         def quotas(root: pathlib.Path) -> None:
-            read_antigravity_quota(env={}, runner=lambda _env: (0, "{}"), cache_path=root / ".overseer" / "cache.json")
+            read_asked_quota("antigravity", env={}, runner=lambda _env: (0, "{}"), cache_path=root / ".overseer" / "cache.json")
 
         return {
             "state": lambda root: OverseerStore(root).set_cooldown("codex", 4e9),

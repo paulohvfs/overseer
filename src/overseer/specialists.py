@@ -17,6 +17,20 @@ def split_agy_model(model: str) -> Tuple[str, str]:
     return (family, effort) if family and effort in EFFORTS else (model, "")
 
 
+def plain_model(model: str) -> str:
+    """As its maker writes it: `opencode-go/kimi-k3.1-pro` is Kimi K3.1 Pro, and `glm-5.4` is GLM-5.4."""
+    first, _, rest = model.rpartition("/")[2].partition("-")
+    if first in ("glm", "gpt"):
+        return "-".join(filter(None, (first.upper(), rest.replace("-", " ").title())))
+    return " ".join(word[:1].upper() + word[1:] for word in (first, *rest.split("-")) if word)
+
+
+def split_opencode_model(model: str) -> Tuple[str, str]:
+    """OpenCode has it there too, after a sign: `opencode-go/glm-5.4#high`."""
+    family, _, effort = model.partition("#")
+    return family, effort
+
+
 @dataclasses.dataclass(frozen=True)
 class SpecialistProfile:
     role: str
@@ -26,6 +40,7 @@ class SpecialistProfile:
     codex_effort: str
     codex_sandbox: str
     agy_model: str
+    opencode_model: str
     requires_vision: bool = False
     requires_cross_review: bool = False
     write_access: bool = True
@@ -38,6 +53,8 @@ class SpecialistProfile:
             return self.codex_model, self.codex_effort
         if provider == "antigravity":
             return split_agy_model(self.agy_model)
+        if provider == "opencode":
+            return split_opencode_model(self.opencode_model)
         return "", ""
 
     def tuned_for(self, provider: str, choice: Mapping[str, str]) -> "SpecialistProfile":
@@ -50,6 +67,8 @@ class SpecialistProfile:
             return dataclasses.replace(self, codex_model=model, codex_effort=effort)
         if provider == "antigravity":
             return dataclasses.replace(self, agy_model=f"{model}-{effort}" if effort else model)
+        if provider == "opencode":
+            return dataclasses.replace(self, opencode_model=f"{model}#{effort}" if effort else model)
         return self
 
     def describe_for(self, provider: str) -> str:
@@ -59,6 +78,9 @@ class SpecialistProfile:
             return f"{self.codex_model}/{self.codex_effort}" if self.codex_model else f"effort={self.codex_effort}"
         if provider == "antigravity":
             return self.agy_model
+        if provider == "opencode":
+            model, effort = self.model_and_effort(provider)
+            return "/".join(filter(None, (plain_model(model), effort)))
         return self.role
 
 
@@ -71,6 +93,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="medium",
         codex_sandbox="workspace-write",
         agy_model="gemini-4-neon-medium",
+        opencode_model="opencode-go/glm-5.4#low",
         write_access=True,
     ),
     "implement": SpecialistProfile(
@@ -81,6 +104,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="medium",
         codex_sandbox="workspace-write",
         agy_model="gemini-4-carbon-medium",
+        opencode_model="opencode-go/glm-5.4#high",
         write_access=True,
     ),
     "implement_strong": SpecialistProfile(
@@ -91,6 +115,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="high",
         codex_sandbox="workspace-write",
         agy_model="gemini-4-neon-high",
+        opencode_model="opencode-go/glm-5.4#max",
         write_access=True,
     ),
     "review": SpecialistProfile(
@@ -101,6 +126,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="high",
         codex_sandbox="read-only",
         agy_model="gemini-4-neon-high",
+        opencode_model="opencode-go/glm-5.4#high",
         requires_cross_review=True,
         write_access=False,
     ),
@@ -112,6 +138,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="medium",
         codex_sandbox="read-only",
         agy_model="gemini-4-neon-medium",
+        opencode_model="opencode-go/glm-5.4#high",
         requires_cross_review=True,
         write_access=False,
     ),
@@ -123,6 +150,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="high",
         codex_sandbox="read-only",
         agy_model="gemini-4-neon-high",
+        opencode_model="opencode-go/glm-5.4#high",
         requires_cross_review=True,
         write_access=False,
     ),
@@ -134,6 +162,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="medium",
         codex_sandbox="workspace-write",
         agy_model="gemini-4-neon-medium",
+        opencode_model="opencode-go/glm-5.4#high",
         requires_vision=True,
         write_access=True,
     ),
@@ -145,6 +174,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="low",
         codex_sandbox="read-only",
         agy_model="gemini-4-hydrogen-medium",
+        opencode_model="opencode-go/glm-5.3-flash#high",
         write_access=False,
     ),
     "plan": SpecialistProfile(
@@ -155,6 +185,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="high",
         codex_sandbox="read-only",
         agy_model="gemini-4-neon-high",
+        opencode_model="opencode-go/glm-5.4#high",
         write_access=False,
     ),
     "investigate": SpecialistProfile(
@@ -165,6 +196,7 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         codex_effort="high",
         codex_sandbox="workspace-write",
         agy_model="gemini-4-neon-high",
+        opencode_model="opencode-go/glm-5.4#max",
         write_access=True,
     ),
 }

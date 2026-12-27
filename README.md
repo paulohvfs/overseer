@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Your AI coding subscriptions, working as one team.</strong><br>
-  Overseer runs <strong>Claude Code</strong>, <strong>OpenAI Codex</strong> and <strong>Google Antigravity</strong> on your repository.<br>
+  Overseer runs <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Google Antigravity</strong> and <strong>OpenCode</strong> on your repository.<br>
   One writes, another reviews, and when one runs out of quota the next takes over.
 </p>
 
@@ -32,7 +32,7 @@
 
 ## Install
 
-You need Python 3.10 or newer, and at least one of `claude`, `codex` and `agy`, logged in.
+You need Python 3.10 or newer, and at least one of `claude`, `codex`, `agy` and `opencode`, logged in. OpenCode needs the plan [OpenCode Go](docs/configuration.md#opencode).
 
 ```bash
 git clone https://github.com/paulohvfs/overseer && cd overseer
@@ -104,6 +104,6 @@ The tests use fake agents only, and ignore your Git configuration and your accou
 
 ---
 
-Claude, Codex and Antigravity are names and marks of Anthropic, OpenAI and Google. Overseer is an independent project, not connected with these companies. Its characters are its own drawings, inspired by theirs.
+Claude, Codex, Antigravity and OpenCode are names and marks of Anthropic, OpenAI, Google and the makers of OpenCode. Overseer is an independent project, not connected with these companies. Its characters are its own drawings, inspired by theirs.
 
 [What changed in each version](CHANGELOG.md) · [MIT license](LICENSE)

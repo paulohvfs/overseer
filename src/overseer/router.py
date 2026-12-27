@@ -10,7 +10,7 @@ from .quotas import ProviderQuota
 from .specialists import get_specialist
 from .words import name_of
 
-VISION_CAPABLE_PROVIDERS = ("claude", "antigravity")
+VISION_CAPABLE_PROVIDERS = ("claude", "antigravity", "opencode")
 
 
 @dataclasses.dataclass
@@ -69,7 +69,8 @@ def _quota_brief(q: ProviderQuota, job: str, now: float) -> str:
     headroom = f"{q.headroom_per_hour(now):.2f}%/h" if q.weekly is not None else "?"
     cost = q.costs.get(job)
     takes = f", {job}={cost.weekly:.2g}% of wk" if cost and cost.weekly else ""
-    return f"5h={p5}, wk={pw}, headroom={headroom}{takes}"
+    month = f", month={q.monthly.used_pct:.0f}%" if q.monthly is not None else ""
+    return f"5h={p5}, wk={pw}{month}, headroom={headroom}{takes}"
 
 
 def select_provider(

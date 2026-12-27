@@ -2,7 +2,7 @@
 meanwhile.
 
 Claude Code and Codex can take in a message in the middle of a turn, between two steps: Claude as a line on its stdin, and
-Codex through its app server. So Overseer keeps that way open for as long as the turn runs."""
+Codex through its app server. So Overseer keeps that way open for as long as the turn runs. OpenCode only prints."""
 
 from __future__ import annotations
 
@@ -311,6 +311,83 @@ class EventStream(_Events):
                 self._said = ""
         self.close()
         return [*notes, *self._say(""), *(f"error: {' '.join(str(error).split())}" for error in (errors if isinstance(errors, list) else ()))]
+
+
+class OpenCodeEvents(_Events):
+    """OpenCode, with `run --format json`. It prints a step when the step is over, with when it began."""
+
+    # Its tools do the same as those of Claude Code, under other names.
+    _TOOLS = {
+        "shell": "Bash", "bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "patch": "Edit", "apply_patch": "Edit",
+        "grep": "Grep", "glob": "Glob", "webfetch": "WebFetch", "websearch": "WebSearch", "task": "Agent", "agent": "Agent", "skill": "Skill",
+    }
+    _ARGUMENTS = {"path": "file_path", "filePath": "file_path", "name": "skill"}
+    # What the kind of an error means, for who reads the reason of a failure: see `providers.classify_output`.
+    _LIMITS = ("provider.go-limit", "provider.free-limit", "provider.rate-limit", "provider.quota", "provider.budget-limit", "provider.model-budget-limit")
+    _MEANS = {**{kind: "usage limit reached" for kind in _LIMITS}, "provider.auth": "authentication failed", "provider.go-access": "OpenCode Go is not part of this account"}
+
+    def __init__(self, printed: TextIO, log_path: pathlib.Path, hooks: Optional[Hooks] = None) -> None:
+        super().__init__(printed, log_path, hooks)
+        self._plain: List[str] = []
+        self._message = ""  # the last one that it began, and what it said there
+        self._texts: List[str] = []
+
+    def answer(self) -> str:
+        """What it said in its last message. What came before told of the work."""
+        return "\n\n".join(self._texts) or "\n".join(self._plain)
+
+    def _ending(self) -> List[str]:
+        if self._said and self._said in " ".join(self.answer().split()):
+            self._said = ""
+        return self._say("")
+
+    def notes_of(self, line: str) -> List[str]:
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            event = None
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            self._plain.append(line)
+            return []
+        notes: List[str] = []
+        session = event.get("sessionID")
+        if isinstance(session, str) and session and session != self._session:
+            self._session = session
+            notes.append(f"session id: {session}")
+        part = event.get("part") if isinstance(event.get("part"), dict) else {}
+        if event["type"] == "error":
+            notes += self._failed(event.get("error"))
+        elif event["type"] == "tool_use":
+            notes += self._used(part)
+        elif event["type"] == "text" and isinstance(part.get("text"), str) and part["text"].strip():
+            if part.get("messageID") != self._message:
+                self._message, self._texts = str(part.get("messageID")), []
+            self._texts.append(part["text"])
+            notes += self._speaks(part["text"], _iso(event.get("timestamp")))
+        return notes
+
+    def _used(self, part: Mapping[str, Any]) -> List[str]:
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        name = str(part.get("tool") or "a tool")
+        given = state.get("input") if isinstance(state.get("input"), dict) else {}
+        tool, arguments = self._TOOLS.get(name, name), {self._ARGUMENTS.get(key, key): value for key, value in given.items()}
+        span = state.get("time") if isinstance(state.get("time"), dict) else {}
+        about = state.get("metadata")
+        inner = about.get("metadata") if isinstance(about, dict) else None
+        code = inner.get("exit") if isinstance(inner, dict) else None  # of a command, which is over in any case
+        return [
+            *self._say(""),
+            f"{TOOL_MARK}{_tool_label(tool, arguments)}",
+            _step_note(id=part.get("id"), at=_iso(span.get("start")), **_step_details(tool, arguments)),
+            _step_note(id=part.get("id"), at=_iso(span.get("end")), ok=state.get("status") != "error" and code in (None, 0), exit=code or None),
+        ]
+
+    def _failed(self, error: object) -> List[str]:
+        told = error if isinstance(error, dict) else {}
+        kind, said = str(told.get("type") or ""), " ".join(str(told.get("message") or "it stopped without a reason").split())
+        means = self._MEANS.get(kind, "usage limit reached" if told.get("status") == 429 else "")
+        self.error = f"{means}: {said}" if means else said
+        return [*self._say(""), f"error: {said}"]
 
 
 class CodexEvents(_Events):

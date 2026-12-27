@@ -19,7 +19,7 @@ from unittest import mock
 from overseer import quotas
 from overseer.config import OverseerConfig
 from overseer.orchestrator import Overseer
-from overseer.quotas import ProviderQuota, collect_all_quotas, read_antigravity_quota, read_claude_quota
+from overseer.quotas import ProviderQuota, collect_all_quotas, read_asked_quota, read_claude_quota
 
 from tests.helpers import NOW, LoopHarness, RecordingAdapter, agy_json, init_repo, is_running, wait_for
 
@@ -134,7 +134,7 @@ class TestAgyUsageCache(unittest.TestCase):
                 raise answer
             return answer  # type: ignore[return-value]
 
-        return read_antigravity_quota(env={"HOME": home}, cache_path=self.cache, now=now, runner=runner, **options)  # type: ignore[arg-type]
+        return read_asked_quota("antigravity", env={"HOME": home}, cache_path=self.cache, now=now, runner=runner, **options)  # type: ignore[arg-type]
 
     def test_a_failed_query_is_not_repeated_for_a_minute(self) -> None:
         for n, failure in enumerate((subprocess.TimeoutExpired("agy", 20), (1, ""))):
@@ -164,7 +164,7 @@ class TestAgyUsageCache(unittest.TestCase):
             return 0, agy_json(50.0, 10.0)
 
         def turn(now: float) -> ProviderQuota:
-            return read_antigravity_quota(env={"HOME": "/home/me"}, cache_path=self.cache, now=now, runner=slow, wait=False)
+            return read_asked_quota("antigravity", env={"HOME": "/home/me"}, cache_path=self.cache, now=now, runner=slow, wait=False)
 
         self.assertEqual([(self.used(q), q.stale) for q in (turn(NOW + 300), turn(NOW + 301))], [(5, False)] * 2)
         answer.set()
@@ -190,7 +190,7 @@ class TestAgyUsageCache(unittest.TestCase):
             raise subprocess.TimeoutExpired("agy", 20)
 
         for age in (70, 140):
-            quota = read_antigravity_quota(env={"HOME": "/home/me"}, cache_path=self.cache, now=NOW + age, runner=hangs, wait=False)
+            quota = read_asked_quota("antigravity", env={"HOME": "/home/me"}, cache_path=self.cache, now=NOW + age, runner=hangs, wait=False)
             self.assertEqual((quota.status, answer.is_set()), ("no_data", False))
         answer.set()
         self.renewed()
@@ -229,8 +229,8 @@ class TestAgyUsageCache(unittest.TestCase):
         entry = self.cache.read_text(encoding="utf-8")
         script = f"""
 import os, pathlib, time
-from overseer.quotas import read_antigravity_quota
-q = read_antigravity_quota(env={{"HOME": "/home/me", "PATH": os.environ["PATH"]}}, cache_path=pathlib.Path({str(self.cache)!r}), now={NOW + 300}, binary={str(agy)!r}, wait=False)
+from overseer.quotas import read_asked_quota
+q = read_asked_quota("antigravity", env={{"HOME": "/home/me", "PATH": os.environ["PATH"]}}, cache_path=pathlib.Path({str(self.cache)!r}), now={NOW + 300}, binary={str(agy)!r}, wait=False)
 told = pathlib.Path({str(told)!r})
 while not told.exists():
     time.sleep(0.01)
@@ -252,9 +252,9 @@ print(q.status, os.getpgid(pid) == pid)
         self.read(NOW, (0, agy_json(5.0, 10.0)))
         script = f"""
 import os, pathlib, signal, time
-from overseer.quotas import read_antigravity_quota
+from overseer.quotas import read_asked_quota
 signal.signal(signal.SIGINT, signal.default_int_handler)  # ignored in what a shell runs in the background
-read_antigravity_quota(env={{"HOME": "/home/me", "PATH": os.environ["PATH"]}}, cache_path=pathlib.Path({str(self.cache)!r}), now={NOW + 300}, binary={str(agy)!r}, wait=False)
+read_asked_quota("antigravity", env={{"HOME": "/home/me", "PATH": os.environ["PATH"]}}, cache_path=pathlib.Path({str(self.cache)!r}), now={NOW + 300}, binary={str(agy)!r}, wait=False)
 while not pathlib.Path({str(told)!r}).exists():
     time.sleep(0.01)
 """
@@ -278,7 +278,7 @@ while not pathlib.Path({str(told)!r}).exists():
             answer.wait(30)
             raise subprocess.TimeoutExpired("agy", 20)
 
-        read_antigravity_quota(env={"HOME": "/home/me"}, cache_path=self.cache, now=now, runner=hangs, wait=False)
+        read_asked_quota("antigravity", env={"HOME": "/home/me"}, cache_path=self.cache, now=now, runner=hangs, wait=False)
         self.assertEqual(self.used(self.read(now + 5, (0, agy_json(95.0, 10.0)))), 95)
         answer.set()
         self.renewed()

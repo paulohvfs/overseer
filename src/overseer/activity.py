@@ -18,7 +18,7 @@ from .commands import PATCHED_RE, TOOL_KINDS, kind_of, label_of, unwrap_command
 from .events import LIVE_LINE
 from .providers import SAID_MARK, STEP_MARK, STORY_LINE_RE, TOOL_MARK, EventStream, parse_control_signal
 from .ui import _LogTail, _unquote_arg, strip_control
-from .words import listed, plural
+from .words import listed, name_of, plural
 
 READ_LIMIT = 8 * 1024 * 1024
 MAX_ENTRIES = 1500
@@ -315,7 +315,7 @@ def _times(number: int) -> str:
 def headline(who: str, role: str, *, gate: str = "", authors: Iterable[str] = (), step: Optional[int] = None, done: bool = False) -> str:
     """One sentence on what the turn is for."""
     names = [a for a in authors if a.lower() != who.lower()]
-    whose = f"{listed([n.capitalize() for n in names])}'s" if names else "the"
+    whose = f"{listed([name_of(n) for n in names])}'s" if names else "the"
     be = "was" if done else "is"
     what = {
         "chat": "talking with you",

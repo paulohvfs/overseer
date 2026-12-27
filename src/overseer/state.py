@@ -30,6 +30,8 @@ STATE_FILES = (
     ".gitignore",
     "agy_usage_cache.json",
     "agy_usage_cache.tmp",
+    "opencode_usage_cache.json",
+    "opencode_usage_cache.tmp",
     "answers.json",
     "answers.lock",
     "live.json",

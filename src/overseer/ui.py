@@ -56,12 +56,14 @@ PROVIDER_COLORS = {
     "claude": FG_ORANGE,
     "codex": FG_BLUE,
     "antigravity": FG_GREEN,
+    "opencode": FG_WHITE,
 }
 
 PROVIDER_ICONS = {
     "claude": "✦",
     "codex": "◈",
     "antigravity": "❖",
+    "opencode": "▣",
 }
 
 MAX_RULE_COLUMNS = 100

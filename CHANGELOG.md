@@ -6,6 +6,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Added
 
+- OpenCode, as a fourth agent, with the models of the plan OpenCode Go. It appears by itself when it is installed and logged in, with its limits of 5 hours, week and month. At first it only reviews: turn on "Builds" on the Team card when you trust its model with that. You choose the model and the effort of each role on its page. What you wrote for Claude Code is kept from it, and the free models, which may be trained with your code, are left out. [OpenCode](docs/configuration.md#opencode)
 - A live conversation with each agent. Its page shows what it says and does as it happens, after its last turns in short, with a field for your message below. Claude and Codex read a message while they work, as soon as the command that they are in ends, answer it there, and go on. Antigravity reads it when its step ends.
 - Each message says where it is, in the conversation and under "Your messages" on the overview: it waits, an agent has it, or it has an answer. The agent answers in a few sentences what it does about it, and you can open all that it did.
 - You can edit a message, or take it back, until an agent has it. In the terminal: `/queue edit <number> <text>` and `/queue remove <number>`.
@@ -33,6 +34,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- A phone that slept or changed networks could go on showing the panel as it was before, with stories that were merged long ago still in CI. The page asks again as soon as you come back to it, and says so when the panel does not answer.
+- A story that is merged says so on its card and in its window, with the sign of a merge. Until now it had the sign of an open pull request.
 - A clip that is only there to watch, and not to choose, did not open when you pressed it.
 - When a story was merged while another one was built two places further up, GitHub saw a conflict in that one and ran no CI on it until those before it were merged. CI begins at once now.
 - A message that waited was lost when the run ended, or began again with a new version. It stays for the next run now.

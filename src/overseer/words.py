@@ -21,7 +21,7 @@ _WHY: Tuple[Tuple[str, str], ...] = (
 
 
 def name_of(provider: str) -> str:
-    return provider[:1].upper() + provider[1:]
+    return "OpenCode" if provider == "opencode" else provider[:1].upper() + provider[1:]
 
 
 def plural(number: int, one: str, many: str = "") -> str:

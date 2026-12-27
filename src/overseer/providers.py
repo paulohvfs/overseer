@@ -1,4 +1,4 @@
-"""Pluggable CLI provider adapters (Claude Code, Codex, Antigravity, plus custom registry)."""
+"""Pluggable CLI provider adapters (Claude Code, Codex, Antigravity, OpenCode, plus custom registry)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
 
-from .events import SAID_MARK, STEP_MARK, TOOL_MARK, CodexEvents, EventStream, Hooks, append_private as _append_private
+from .events import SAID_MARK, STEP_MARK, TOOL_MARK, CodexEvents, EventStream, Hooks, OpenCodeEvents, append_private as _append_private
 from .specialists import ROLE_ALIASES, SpecialistProfile, get_specialist
 from .state import atomic_write_text
 
@@ -41,6 +41,7 @@ AUTH_BANNERS = (
 PLAN_BANNERS = (
     r"claude code can['’]t use your claude subscription\b",
     r"to use codex with your chatgpt plan, upgrade to\b",
+    r"opencode go is not part of this account\b",
 )
 
 # Technical wording, also common in code and prose: only looked for in a provider's own error message.
@@ -1025,10 +1026,55 @@ class AntigravityAdapter(ProviderAdapter):
         return cmd
 
 
+class OpenCodeAdapter(ProviderAdapter):
+    """With a server of its own for each turn: the one that OpenCode shares between its windows may be of another version,
+    and what listens on its port may be another program."""
+
+    name = "opencode"
+    binary = "opencode"
+    prints_events = True
+
+    def build_env_for_role(self, role: str) -> Dict[str, str]:
+        # By itself it also reads the instructions and the skills that the user wrote for Claude Code, those for every
+        # project too. They are for another agent, and maybe for other work. An update waits until no turn runs.
+        return {"OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1", **super().build_env_for_role(role)}
+
+    def follow(self, role: str, printed: TextIO, log_path: pathlib.Path, hooks: Hooks) -> OpenCodeEvents:  # type: ignore[override]
+        return OpenCodeEvents(printed, log_path, hooks)
+
+    def build_command(
+        self,
+        role: str,
+        prompt_path: pathlib.Path,
+        out_path: pathlib.Path,
+        log_path: pathlib.Path,
+        resume_id: Optional[str] = None,
+    ) -> List[str]:
+        profile = self.profile_for(role)
+        model, effort = profile.model_and_effort(self.name)
+        model = self.env.get("OVERSEER_OPENCODE_MODEL", f"{model}#{effort}" if effort else model)
+        return [
+            self.binary,
+            "run",
+            "--standalone",
+            "--auto",
+            "--format",
+            "json",
+            "--model",
+            model,
+            "--agent",
+            "build" if profile.write_access else "plan",
+            *(["--session", resume_id] if resume_id else ["--title", f"Overseer · {profile.label}", "--archived"]),
+            "--",
+            prompt_path.read_text(encoding="utf-8"),
+        ]
+
+
 ADAPTER_REGISTRY: Dict[str, Type[ProviderAdapter]] = {
     "claude": ClaudeAdapter,
     "codex": CodexAdapter,
     "antigravity": AntigravityAdapter,
+    "opencode": OpenCodeAdapter,
 }
 
 

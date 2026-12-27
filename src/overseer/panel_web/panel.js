@@ -1,7 +1,7 @@
 // The panel. What agents write is only ever put in the page as text, never as markup.
 
 const POLL_MS = 1500;
-const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
 const ROLES = {
   chat: 'Assistant', implement: 'Builder', implement_strong: 'Senior builder', review: 'Reviewer', re_review: 'Fix reviewer',
   final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner',
@@ -72,7 +72,7 @@ function showLooks() {
     sheet.querySelector('[aria-checked="true"]').focus();
   };
   openSheet('Look', h('div', { class: 'stack' }, h('p', { class: 'soft' }, 'Only for this browser. The page says and does the same in both.'), h('div', { class: 'looks', role: 'radiogroup', 'aria-label': 'Look', onkeydown: turn }, Object.entries(LOOKS).map(([name, l]) =>
-    h('button', { class: name, role: 'radio', 'aria-checked': String(name === look), tabindex: name === look ? '0' : '-1', 'data-k': `look-${name}`, onclick: () => pick(name) }, h('span', { class: 'trio' }, Object.keys(AGENTS).map((agent) => mascot(agent, { still: true, as: name }))), h('b', {}, l.name), h('span', { class: 'soft small' }, l.about))))));
+    h('button', { class: name, role: 'radio', 'aria-checked': String(name === look), tabindex: name === look ? '0' : '-1', 'data-k': `look-${name}`, onclick: () => pick(name) }, h('span', { class: 'trio' }, Object.keys(AGENTS).slice(0, 3).map((agent) => mascot(agent, { still: true, as: name }))), h('b', {}, l.name), h('span', { class: 'soft small' }, l.about))))));
 }
 
 // When somebody last did something here. While they are at the panel, no alert goes to their phone.
@@ -84,12 +84,12 @@ for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchmove
   if (kind === 'pointermove') pointer = at;
   touched = Date.now();
 }, { passive: true, capture: true });
-async function call(path, body) {
-  const options = { headers: { 'X-Overseer-Token': token, ...(document.hidden ? {} : { 'X-Overseer-Touched': String(Math.max(0, Math.round((Date.now() - touched) / 1000))) }) } };
+async function call(path, body, signal) {
+  const options = { signal, headers: { 'X-Overseer-Token': token, ...(document.hidden ? {} : { 'X-Overseer-Touched': String(Math.max(0, Math.round((Date.now() - touched) / 1000))) }) } };
   if (body) Object.assign(options, { method: 'POST', body: JSON.stringify(body), headers: { ...options.headers, 'Content-Type': 'application/json' } });
   const reply = await fetch(path, options).catch(() => null);
-  if (!reply) throw new Error('gone');
-  const data = await reply.json().catch(() => ({}));
+  if (!reply || [502, 503, 504].includes(reply.status)) throw new Error('gone'); // what stands between them answers for a panel that is closed
+  const data = await reply.json().catch(() => { if (signal?.aborted) throw new Error('gone'); return {}; });
   if (!reply.ok) throw new Error(data.error || `error ${reply.status}`);
   return data;
 }
@@ -211,7 +211,7 @@ function paintList(node, items) {
 // --- The characters, one for each agent. In the playful look what it wears and holds is its role.
 const art = {};
 async function loadArt() {
-  const names = ['claude', 'codex', 'antigravity', 'other', 'overseer', 'gear', 'icons', 'scene'];
+  const names = ['claude', 'codex', 'antigravity', 'opencode', 'other', 'overseer', 'gear', 'icons', 'scene'];
   await Promise.all(names.map(async (name) => {
     const text = await (await fetch(`/art/${name}.svg`)).text();
     art[name] = document.importNode(new DOMParser().parseFromString(text, 'image/svg+xml').documentElement, true);
@@ -312,13 +312,20 @@ const opened = new Set();
 let ticks = 0;
 let busy = false;
 let late = false; // something was pressed after the panel was asked: what comes back may be from before that
+// A device that slept or changed networks may never get the answer that it waits for. The page gives such a question up
+// when somebody comes back to it, or after a while, and asks again: what it shows is never old without saying so.
+const SLOW_MS = 20000;
+let asking = new AbortController();
 
 async function refresh(must) {
   if (busy) { late ||= must === true; return; }
   busy = true;
   late = false;
+  const { signal } = asking = new AbortController();
+  const ask = (path) => call(path, null, signal);
+  const slow = setTimeout(() => asking.abort('slow'), SLOW_MS);
   try {
-    if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await call('/api/projects')); renew(); drawUpdate(); }
+    if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await ask('/api/projects')); renew(); drawUpdate(); }
     ticks += 1;
     if (!data.projects.some((p) => p.id === route.project)) route.project = '';
     const asked = { ...route, agent: ofAgent() };
@@ -328,24 +335,26 @@ async function refresh(must) {
       if (!data.found) { data.found = (await call('/api/found')).found; Object.assign(data, await call('/api/projects')); draw(); }
       return;
     }
-    const wants = [call(query('/api/overview', { project: asked.project }))];
-    if (route.agent === STORIES && asked.tab === EPIC) wants.push(call(query('/api/epic', { project: asked.project, id: asked.log })));
+    const wants = [ask(query('/api/overview', { project: asked.project }))];
+    if (route.agent === STORIES && asked.tab === EPIC) wants.push(ask(query('/api/epic', { project: asked.project, id: asked.log })));
     const ofTurn = asked.agent && !['roles', 'skills', 'instructions'].includes(asked.tab);
-    if (asked.agent) wants.push(call(query('/api/turn', { project: asked.project, agent: asked.agent, log: ofTurn ? asked.log : '' })));
+    if (asked.agent) wants.push(ask(query('/api/turn', { project: asked.project, agent: asked.agent, log: ofTurn ? asked.log : '' })));
     if (asked.agent && (!ofTurn && (ticks % 4 === 0 || data.about?.provider !== asked.agent || data.about?.project !== asked.project))) {
-      wants.push(call(query('/api/about', { project: asked.project, agent: asked.agent })).then((about) => { data.about = { ...about, project: asked.project }; }));
+      wants.push(ask(query('/api/about', { project: asked.project, agent: asked.agent })).then((about) => { data.about = { ...about, project: asked.project }; }));
     }
-    if (reading?.project === asked.project) wants.push(askComments());
+    if (reading?.project === asked.project) wants.push(askComments(ask));
     const [overview, turn] = await Promise.all(wants);
     if (JSON.stringify({ ...asked, agent: asked.agent || (ofAgent() ? '' : route.agent) }) !== JSON.stringify(route)) return;
     data.overview = overview;
-    if (!document.hidden) await comeBack(asked.project);
+    if (!document.hidden) await comeBack(asked.project, ask);
     data.epic = !asked.agent && turn ? { ...turn, project: asked.project } : null;
     data.turn = asked.agent ? { ...turn, agent: asked.agent, project: asked.project } : null;
     draw();
   } catch (error) {
-    drawTrouble(error);
+    if (signal.reason === 'back') late = true;
+    else drawTrouble(error);
   } finally {
+    clearTimeout(slow);
     busy = false;
     if (late) refresh(true);
   }
@@ -353,7 +362,7 @@ async function refresh(must) {
 // What happened since this browser last showed the project
 const AWAY = 20 * 60;
 const away = new Map();
-async function comeBack(project) {
+async function comeBack(project, ask) {
   const key = `overseer-seen-${project}`;
   const before = Number(remembered(key));
   remembered(key, String(Math.round(now())));
@@ -361,7 +370,7 @@ async function comeBack(project) {
   const unread = `overseer-away-${project}`;
   if (before && now() - before > AWAY && !Number(remembered(unread))) remembered(unread, String(before));
   const from = Number(remembered(unread));
-  if (from && (!away.has(project) || now() - before > AWAY)) away.set(project, await call(query('/api/since', { project, at: String(from) })).catch(() => null));
+  if (from && (!away.has(project) || now() - before > AWAY)) away.set(project, await ask(query('/api/since', { project, at: String(from) })).catch((error) => { if (error.message === 'gone') throw error; return null; }));
 }
 function drawTrouble(error) {
   if (Date.now() - updating < 60000 && error.message === 'gone') return;
@@ -369,8 +378,8 @@ function drawTrouble(error) {
   const view = document.getElementById('view');
   if (!lost && error.message !== 'gone') { toast(error.message, true); return; }
   shown = '';
-  paint(view, [error.message], () => h('section', { class: 'card' }, h('div', { class: 'stack' }, mascot('antigravity', { state: 'resting' }), h('h1', {}, lost ? 'This browser isn’t connected yet' : 'The panel is closed'),
-    h('p', { class: 'soft' }, lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working. Run `overseer panel` in a terminal to open it again.'))));
+  paint(view, [error.message], () => h('section', { class: 'card' }, h('div', { class: 'stack' }, mascot('antigravity', { state: 'resting' }), h('h1', {}, lost ? 'This browser isn’t connected yet' : 'The panel doesn’t answer'),
+    h('p', { class: 'soft' }, lost ? 'Run `overseer panel` in a terminal and open the link it prints. After that, this address is enough.' : 'Your agents keep working, and this page goes on by itself once the panel answers. If it is closed, run `overseer panel` in a terminal. On another device, look at its connection too.'))));
   view.firstChild.querySelector('.mascot').style.width = '190px';
 }
 
@@ -430,6 +439,7 @@ function drawRail() {
   const t = overview?.stories;
   const far = !t ? '' : overview.live.role === 'plan' ? 'Being planned' : t.total || t.past.length ? [['working', 'working'], ['todo', 'to do'], ['planned', 'planned']].map(([key, words]) => [t.stories.filter((s) => s.column === key).length, words]).filter(([n]) => n).slice(0, 2).map(([n, words]) => `${n} ${words}`).join(' · ') || 'All done' : t.proposed.length ? `${t.proposed.length} to approve` : 'None yet';
   const linked = overview ? linksInWords(overview) : '';
+  document.getElementById('rail').classList.toggle('many', agents.length > 3); // on a phone the pages and the agents have a row each
   paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, waiting, far, t?.needs, linked, alerts.on], () => {
     const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => GONE[look].rail, ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
     const elsewhere = data.projects.reduce((n, p) => n + (p.id === route.project ? 0 : p.waiting || 0), 0);
@@ -441,6 +451,7 @@ function drawRail() {
       overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
       overview && h('a', { class: 'go of-overseer', href: link(route.project, STORIES), 'aria-current': route.agent === STORIES && 'page', 'data-k': STORIES }, h('span', { class: 'face of-overseer' }, icon('i-board')), h('span', {}, h('b', {}, 'Plan'), h('span', { class: 'small' }, t.needs ? `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` : far)), t.needs ? h('span', { class: 'badge', title: `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` }, String(t.needs)) : ''),
       overview && h('a', { class: 'go of-overseer', href: link(route.project, LINKS), 'aria-current': route.agent === LINKS && 'page', 'data-k': LINKS }, h('span', { class: 'face of-overseer' }, icon('i-plug')), h('span', {}, h('b', {}, 'Connections'), h('span', { class: 'small' }, linked))),
+      h('i', { class: 'fold' }),
       agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
         face(a[0], { role: a[1] === 'working' ? a[2] : '', state: stateOf(a[1], a[5]) }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
       h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
@@ -1223,7 +1234,7 @@ function opens(o, s, row) {
 const doneWhen = (s) => s.done_when.split('\n').filter(Boolean);
 // What stands at the foot of a card: its number, its pull request, and who works or worked on it
 function footOf(o, s, agents, ...more) {
-  const pull = /^https?:/.test(s.pr?.url || '') && s.pr.number ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer', title: `Pull request ${s.pr.number}` }, icon('i-pull'), `PR ${s.pr.number}`) : '';
+  const pull = /^https?:/.test(s.pr?.url || '') && s.pr.number ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer', title: `Pull request ${s.pr.number}${s.status === 'done' ? ', merged' : ''}` }, icon(s.status === 'done' ? 'i-merge' : 'i-pull'), `PR ${s.pr.number}`) : '';
   return h('div', { class: 'foot' }, h('span', { class: 'num' }, `#${s.id}`), pull, more, s.by === 'user' ? h('span', {}, 'Yours') : '', s.tasks?.length ? h('span', { title: s.tasks.map((task) => task.title).join('\n') }, plural(s.tasks.length, 'task')) : '', s.comments ? h('span', { class: 'talked', title: plural(s.comments, 'comment') }, icon('i-note'), h('span', { class: 'num' }, String(s.comments))) : '', agents.length ? h('span', { class: 'by' }, agents.map(([agent, says]) => h('span', { title: says }, face(agent, { tiny: true })))) : '');
 }
 // Of a story in the list that an agent has worked on
@@ -1259,7 +1270,7 @@ function storyCard(o, s, tagged) {
   }
   if (s.with) return card(h('p', {}, `Goes with “${s.with.title}”`));
   if (s.status === 'todo') return card(s.next || s.branch ? h('p', { class: 'flags' }, s.next ? chip('next', 'Next') : '', s.branch ? chip('working', 'Started') : '') : '', s.branch ? h('p', {}, goesOn(s)) : '', s.after.length ? h('p', {}, `After ${listed(s.after.map((title) => `“${title}”`))}`) : '');
-  if (s.status === 'done') return make(builders(s), [h('span', { class: 'num' }, clock(s.ended)), s.pr?.number || !s.sha ? '' : h('code', {}, s.sha.slice(0, 7))]);
+  if (s.status === 'done') return make(builders(s), [h('span', { class: 'num' }, `${s.pr?.number ? 'Merged ' : ''}${clock(s.ended)}`), s.pr?.number || !s.sha ? '' : h('code', {}, s.sha.slice(0, 7))]);
   // It is being built, or was when the run ended
   const { mine, step, says } = goingOf(o, s);
   const steps = [['write', 'Writing'], o.gates.verify && ['verify', 'Checks'], o.gates.review && ['review', 'Review'], ...(o.stories.deliver === 'pr' ? [['ci', 'CI'], ['merge', 'Merge']] : [o.gates.push && ['push', 'Push']])].filter(Boolean);
@@ -1298,7 +1309,7 @@ function readStory(o, s) {
   const status = proposed ? 'proposed' : s.status;
   const after = proposed ? s.after.map((n) => o.stories.proposed[n - 1]?.title).filter(Boolean) : s.after;
   const d = status === 'waiting' && heldBy(o, s);
-  const says = { proposed: 'Waits for your approval', waiting: 'Needs you', ready: 'Waits for you to merge it', doing: goingOf(o, s).says || 'Being built', todo: s.with ? 'Done together with another story' : after.length ? 'Waits for another story' : s.branch ? `Started. ${goesOn(s)}.` : s.next ? 'Next' : 'Can start now', idea: 'An idea, until you add it', done: `Done ${clock(s.ended)}` }[status];
+  const says = { proposed: 'Waits for your approval', waiting: 'Needs you', ready: 'Waits for you to merge it', doing: goingOf(o, s).says || 'Being built', todo: s.with ? 'Done together with another story' : after.length ? 'Waits for another story' : s.branch ? `Started. ${goesOn(s)}.` : s.next ? 'Next' : 'Can start now', idea: 'An idea, until you add it', done: `${s.pr?.number ? 'Merged' : 'Done'} ${clock(s.ended)}` }[status];
   const by = status === 'idea' ? '' : s.by === 'user' ? 'Written by you' : s.by ? `Written by ${nameOf(s.by)}` : '';
   const epic = proposed ? epicOf(o, o.stories.epic) : epicOf(o, s.epic);
   const lane = laneOf(proposed ? 'planned' : s.column || 'backlog');
@@ -1323,7 +1334,7 @@ function readStory(o, s) {
 // --- What is said about a story, at the end of its window: by the user, by the agents that reviewed it, and by those that
 // built another one. It goes on while the window is open.
 let reading = null; // whose comments the window shows
-const askComments = () => { const it = reading; return call(query('/api/comments', { project: it.project, id: it.id })).then((got) => { it.said = got.comments; }); };
+const askComments = (ask = call) => { const it = reading; return ask(query('/api/comments', { project: it.project, id: it.id })).then((got) => { it.said = got.comments; }); };
 const storyNow = (o, id) => [...o.stories.stories, ...o.stories.past, ...(data.epic?.stories || [])].find((s) => s.id === id);
 function commentsOf(o, s) {
   const key = `${o.id}/comment-${s.id}`;
@@ -1635,13 +1646,13 @@ function bury(o, a) {
 function revive(o, a) {
   return h('button', { class: 'btn coin', title: `Bring ${nameOf(a.name)} back`, 'data-k': `${a.name}-revive`, onclick: () => act(() => call('/api/plan', { project: o.id, agent: a.name, paid: true }), GONE[look].back(nameOf(a.name))) }, look === 'pro' ? icon('i-again') : h('i'), GONE[look].button);
 }
-const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.' };
+const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.', opencode: 'It reached the end of the file.' };
 const GONE = {
   pro: { sign: 'Retired', rail: 'Retired', all: 'Every agent is retired. Bring one back to go on.', button: 'Bring back', bye: (name) => `${name} is retired`, back: (name) => `${name} is back`, words: (name) => `${nameOf(name)} is retired.` },
   playful: { sign: 'R.I.P.', rail: 'Rest in peace', all: 'Everyone is dead. Insert a coin to bring one back.', button: 'Insert coin', bye: (name) => `Rest in peace, ${name}`, back: (name) => `${name} is back from the dead`, words: (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}` },
 };
 // The bars tell when each window begins again. Only a pause that no bar shows needs its time told apart.
-const backAt = ({ back_at: at, five_hour: hours, weekly }, words) => (at && ![hours, weekly].some((w) => w && Math.abs(w.resets_at - at) < 60) ? `${words} ${clock(at)}` : '');
+const backAt = ({ back_at: at, five_hour: hours, weekly, monthly }, words) => (at && ![hours, weekly, monthly].some((w) => w && Math.abs(w.resets_at - at) < 60) ? `${words} ${clock(at)}` : '');
 const obituary = (a) => (a.plan.by_user ? `Retired ${new Date(a.plan.since * 1000).toDateString() === new Date().toDateString() ? 'today' : `on ${new Date(a.plan.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`}.` : `Its CLI says the plan ended. Next check at ${clock(a.plan.again)}.`);
 // Two accounts of the same CLI look the same but for this
 const accountOf = (a) => a.email || `the account in ${a.account}`;
@@ -1684,13 +1695,13 @@ function loginOf(o, a) {
     h('button', { class: 'btn', title: 'Overseer gives it work again', 'data-k': `${a.name}-login`, onclick: () => act(() => call('/api/login', { project: o.id, agent: a.name }), `${nameOf(a.name)} gets work again`) }, 'I logged in'));
 }
 function gauges(quota, limits) {
-  const rows = [['five_hour', limits.five_hour, 'The 5-hour window'], ['weekly', limits.weekly, 'The week']].filter(([key]) => quota[key]);
+  const rows = [['five_hour', limits.five_hour, 'The 5-hour window'], ['weekly', limits.weekly, 'The week'], ['monthly', limits.monthly, 'The month']].filter(([key]) => quota[key]);
   if (!rows.length) return h('p', { class: 'soft small' }, quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
   return rows.map(([key, limit, title], i) => {
     const w = quota[key];
     const used = Math.min(100, Math.max(0, w.used));
     const even = evenness(w, limit);
-    return h('div', { class: 'gauge', title: `${title}: ${w.used.toFixed(0)}% used. At ${limit}%, the thin line on the bar, it gets no more work.${i === 1 && quota.eligible ? ` It can use ${quota.headroom_pct_per_h.toFixed(2)}% per hour until the reset. The agent with the most room goes first.` : ''}` }, h('span', { class: 'soft' }, w.label === 'wk' ? 'Week' : w.label === '5h' ? '5 hours' : w.label),
+    return h('div', { class: 'gauge', title: `${title}: ${w.used.toFixed(0)}% used. At ${limit}%, the thin line on the bar, it gets no more work.${i === 1 && quota.eligible ? ` It can use ${quota.headroom_pct_per_h.toFixed(2)}% per hour until the reset. The agent with the most room goes first.` : ''}` }, h('span', { class: 'soft' }, { '5h': '5 hours', wk: 'Week', mo: 'Month' }[w.label] || w.label),
       h('span', { class: 'bar' }, h('i', { class: used >= limit ? 'full' : used >= limit - 10 ? 'high' : '', vars: { width: `${used}%` } }), h('u', { vars: { left: `${limit}%` } }), even ? h('s', { class: even.over ? 'over' : '', title: even.title, vars: { left: `${Math.min(100, w.even)}%` } }) : ''), h('b', { class: 'num' }, `${w.used.toFixed(0)}% used`),
       h('span', { class: 'when' }, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`, quota.stale && i === 0 ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '', outlook(w, limit, even)));
   });
@@ -1765,7 +1776,7 @@ function drawAgent(o) {
     return [face(agent.name, { role: working ? agent.role : agent.next && o.running ? agent.next : '', state: stateOf(agent.state, agent.login) }),
       h('div', { class: 'names' }, h('div', { class: 'row' }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
         h('p', { class: gone ? '' : 'soft' }, gone ? `${GONE[look].words(agent.name)} ${obituary(agent)}` : does ? `${does[0].toUpperCase()}${does.slice(1)}` : idleOf(o, agent)),
-        h('p', { class: 'soft small whose' }, gone ? `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.` : [working && agent.detail ? `${effortOf(agent.detail)} · ` : '', agent.quota.status === 'unavailable' ? '' : h('span', {}, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : '')])),
+        h('p', { class: 'soft small whose' }, gone ? `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.` : [working && agent.detail ? h('span', {}, effortOf(agent.detail)) : '', agent.quota.status === 'unavailable' ? '' : h('span', {}, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : '')])),
       gone ? revive(o, agent) : agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), gone ? '' : freeReset(o, agent)];
   });
   const tabs = TABS.filter(([key]) => key !== 'roles' || !agent.plan);
@@ -2451,4 +2462,4 @@ lookAtAlerts().then(draw).catch(() => {});
 if (!document.hidden) clearAlerts().catch(() => {});
 let beat = 0; // a tab in the background keeps its title and its sign up to date, at a slower pace
 setInterval(() => { beat += 1; if (!document.hidden || beat % 6 === 0) refresh(); }, POLL_MS);
-document.addEventListener('visibilitychange', () => { if (document.hidden) return; touched = Date.now(); clearAlerts().catch(() => {}); refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; touched = Date.now(); clearAlerts().catch(() => {}); if (busy) asking.abort('back'); refresh(); });

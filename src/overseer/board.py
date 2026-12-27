@@ -8,7 +8,7 @@ import shutil
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from .pace import even_use, pace
-from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, WindowQuota, window_tag
+from .quotas import FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, WindowQuota, window_tag
 from .ui import (
     APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, in_gray, pad, plain_line, provider_badge, provider_color, style, visible_len,
 )
@@ -65,7 +65,7 @@ def _gap(used: float, even: Optional[float], *, color: bool) -> str:
 
 def _window_rows(q: ProviderQuota, now: float, width: int, *, gaps: bool = True, tails: bool, color: bool) -> List[str]:
     rows = []
-    windows = (("five_hour", "5h", FIVE_HOUR_MINUTES, q.five_hour, q.five_hour_limit_pct), ("weekly", "wk", WEEKLY_MINUTES, q.weekly, q.weekly_limit_pct))
+    windows = (("five_hour", "5h", FIVE_HOUR_MINUTES, q.five_hour, q.five_hour_limit_pct), ("weekly", "wk", WEEKLY_MINUTES, q.weekly, q.weekly_limit_pct), ("monthly", "mo", MONTHLY_MINUTES, q.monthly, q.weekly_limit_pct))
     for name, label, minutes, window, limit in windows:
         if window is None:
             continue
@@ -110,7 +110,7 @@ def _more(q: ProviderQuota, at: Standing, now: float, *, wide: bool, detail: boo
     back = q.back_at(now)
     if not q.eligible and q.status not in ("limit_reached", "cooldown"):
         said.append(soft(f"{plain_line(q.reason)[:1].upper()}{plain_line(q.reason)[1:]}"))
-    elif back and not any(w and abs(w.resets_at - back) < 60 for w in (q.five_hour, q.weekly)):
+    elif back and not any(w and abs(w.resets_at - back) < 60 for w in (q.five_hour, q.weekly, q.monthly)):
         said.append(style(f"Back {when(back, now)}", FG_YELLOW, enabled=color))
     elif q.status == "no_data" and not (q.five_hour or q.weekly):
         said.append(soft(f"Its usage is not known{f': {plain_line(q.reason)}' if detail and q.reason else ''}"))

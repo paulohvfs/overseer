@@ -1,8 +1,9 @@
-"""Unified 5-hour + weekly quota collection across Claude Code, Codex, and Antigravity."""
+"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, and OpenCode, which has a month too."""
 
 from __future__ import annotations
 
 import atexit
+import calendar
 import contextlib
 import dataclasses
 import datetime
@@ -16,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from .accounts import keep_told, keep_usage, told_usage
 from .config import OverseerConfig
@@ -35,9 +36,12 @@ ASK_TIMEOUT_SECONDS = 20
 FRESH_WINDOW_PCT = 10.0  # up to here a build is started whatever it takes: one that takes a whole window has to run in some
 ASK_AGAIN_SECONDS = 300.0  # between two questions to Claude or Codex about a quota that is out
 MOST_RESETS = 20
+OPENCODE_GO = "opencode-go/"  # how the models of its subscription begin
 FIVE_HOUR_MINUTES = 300
 WEEKLY_MINUTES = 10080
 DAY_MINUTES = 1440
+MONTHLY_MINUTES = 30 * DAY_MINUTES
+WEEKS_OF_A_MONTH = 2.0  # OpenCode Go lets a week take half of what the month has
 
 
 @dataclasses.dataclass
@@ -55,6 +59,7 @@ class ProviderQuota:
     status: str  # available | limit_reached | cooldown | login_failed | left_out | unpaid | unavailable | no_data
     five_hour: Optional[WindowQuota] = None
     weekly: Optional[WindowQuota] = None
+    monthly: Optional[WindowQuota] = None  # up to the same limit as the week
     stale: bool = False
     cooldown_until: Optional[float] = None
     reason: str = ""
@@ -66,7 +71,7 @@ class ProviderQuota:
 
     def windows(self) -> Dict[str, Tuple[float, float]]:
         """By name, those that are known: the percentage used, and when it begins again."""
-        return {name: (w.used_pct, w.resets_at) for name, w in (("five_hour", self.five_hour), ("weekly", self.weekly)) if w is not None}
+        return {name: (w.used_pct, w.resets_at) for name, w in (("five_hour", self.five_hour), ("weekly", self.weekly), ("monthly", self.monthly)) if w is not None}
 
     def reviews_only_until(self) -> Optional[float]:
         """When a build fits again, if one usually takes more than what is left up to a limit. It would go past the limit, or
@@ -82,17 +87,22 @@ class ProviderQuota:
         return max(ends) if ends else None
 
     def headroom_per_hour(self, now: Optional[float] = None) -> float:
-        """Remaining weekly budget divided by hours left until weekly reset."""
+        """Remaining weekly budget divided by hours left until weekly reset. With a month that has less left than that, it
+        is what the month has for each hour, in percent of a week."""
         if self.weekly is None:
             return -1.0
         ts = time.time() if now is None else now
-        hours_left = (self.weekly.resets_at - ts) / 3600.0
-        if hours_left <= 0.0:
-            # The window reset after this reading, so nothing is known about the new one except its
-            # length. Counting the past reset as "about to reset" would give the most outdated
-            # reading the best score of all.
-            hours_left = (self.weekly.window_minutes or WEEKLY_MINUTES) / 60.0
-        return (100.0 - self.weekly.used_pct) / max(hours_left, 1.0)
+
+        def left(window: WindowQuota) -> float:
+            hours = (window.resets_at - ts) / 3600.0
+            if hours <= 0.0:
+                # The window reset after this reading, so nothing is known about the new one except its
+                # length. Counting the past reset as "about to reset" would give the most outdated
+                # reading the best score of all.
+                hours = (window.window_minutes or WEEKLY_MINUTES) / 60.0
+            return (100.0 - window.used_pct) / max(hours, 1.0)
+
+        return min(left(self.weekly), WEEKS_OF_A_MONTH * left(self.monthly) if self.monthly else float("inf"))
 
     def balance_score(self, now: Optional[float] = None) -> float:
         """Composite score balancing weekly headroom and 5-hour window headroom."""
@@ -120,6 +130,8 @@ class ProviderQuota:
             candidates.append(self.five_hour.resets_at)
         if self.weekly and self.weekly.used_pct >= self.weekly_limit_pct and self.weekly.resets_at > ts:
             candidates.append(self.weekly.resets_at)
+        if self.monthly and self.monthly.used_pct >= self.weekly_limit_pct and self.monthly.resets_at > ts:
+            candidates.append(self.monthly.resets_at)
         return max(candidates) if candidates else None
 
     def to_dict(self, now: Optional[float] = None) -> Dict[str, object]:
@@ -132,6 +144,7 @@ class ProviderQuota:
             "balance_score": round(self.balance_score(now), 3) if self.weekly else None,
             "five_hour": dataclasses.asdict(self.five_hour) if self.five_hour else None,
             "weekly": dataclasses.asdict(self.weekly) if self.weekly else None,
+            **({"monthly": dataclasses.asdict(self.monthly)} if self.monthly else {}),
             "cooldown_until": self.cooldown_until,
             "costs": {job: dataclasses.asdict(cost) for job, cost in sorted(self.costs.items())},
             "reviews_only_until": self.reviews_only_until(),
@@ -153,7 +166,7 @@ def _normalize_window(
 
 def _window_label(window: WindowQuota, default: str) -> str:
     minutes = window.window_minutes
-    if not minutes or minutes in (FIVE_HOUR_MINUTES, WEEKLY_MINUTES):
+    if not minutes or minutes in (FIVE_HOUR_MINUTES, WEEKLY_MINUTES) or default in ("monthly", "mo"):
         return default
     return f"{minutes / DAY_MINUTES:g}-day" if minutes >= DAY_MINUTES else f"{minutes / 60:g}h"
 
@@ -186,11 +199,13 @@ def _classify(
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
     read_at: Optional[float] = None,
+    monthly: Optional[WindowQuota] = None,
 ) -> ProviderQuota:
     common: Dict[str, Any] = dict(
         read_at=read_at,
         five_hour=five_hour,
         weekly=weekly,
+        monthly=monthly,
         stale=stale,
         cooldown_until=cooldown_until,
         five_hour_limit_pct=five_hour_limit_pct,
@@ -206,6 +221,7 @@ def _classify(
     for window, default_label, limit_pct in (
         (five_hour, "5h", five_hour_limit_pct),
         (weekly, "weekly", weekly_limit_pct),
+        (monthly, "monthly", weekly_limit_pct),
     ):
         if window is None:
             continue
@@ -215,7 +231,7 @@ def _classify(
                 provider=provider, status="limit_reached", reason=f"{usage} (>= {limit_pct:.0f}%)", **common
             )
         reported.append(usage)
-    reason = "available" if len(reported) == 2 else f"{reported[0]}, the only window reported"
+    reason = "available" if len(reported) >= 2 else f"{reported[0]}, the only window reported"
     return ProviderQuota(provider=provider, status="available", reason=reason, **common)
 
 
@@ -357,7 +373,8 @@ def read_codex_quota(
     )
 
 
-AgyRunner = Callable[[Dict[str, str]], Tuple[int, str]]
+UsageRunner = Callable[[Dict[str, str]], Tuple[int, str]]
+Windows = Tuple[Optional[WindowQuota], Optional[WindowQuota], Optional[WindowQuota]]  # of 5 hours, of a week and of a month
 
 _asking_lock = threading.Lock()  # for the three below, and for writing the cache
 _asking: Set["subprocess.Popen[Any]"] = set()
@@ -378,13 +395,9 @@ def _end_queries() -> None:
             stop_process_tree(proc)
 
 
-def _default_agy_usage_runner(env: Dict[str, str], binary: str) -> Tuple[int, str]:
-    return ask_cli(env, binary, "usage", "--json")
-
-
 def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:
-    """What agy answers to a command that only reads."""
-    # A file, not a pipe: a process that agy leaves in the background would keep a pipe open.
+    """What agy or opencode answers to a command that only reads."""
+    # A file, not a pipe: a process that it leaves in the background would keep a pipe open.
     with tempfile.TemporaryFile() as out:
         with _asking_lock:
             if _leaving:
@@ -565,7 +578,49 @@ def parse_agy_usage_json(raw_json: str, now: float) -> Tuple[Optional[WindowQuot
     return five_hour, weekly
 
 
-def _cached_agy_usage(path: pathlib.Path, account: str, now: float) -> Dict[str, Any]:
+class NoPlan(Exception):
+    """The CLI answered, and its account has nothing to work with. The words are for the user."""
+
+
+def _month_before(at: float) -> float:
+    end = datetime.datetime.fromtimestamp(at, datetime.timezone.utc)
+    year, month = (end.year, end.month - 1) if end.month > 1 else (end.year - 1, 12)
+    return end.replace(year=year, month=month, day=min(end.day, calendar.monthrange(year, month)[1])).timestamp()
+
+
+def parse_opencode_usage(raw_json: str, now: float) -> Windows:
+    data = json.loads(raw_json)["data"]
+    if data is None:
+        raise NoPlan("it is not logged in: run `opencode auth login opencode`")
+    if not data.get("go"):
+        raise NoPlan("its account has no OpenCode Go plan, which is what it works with here")
+    found: List[Optional[WindowQuota]] = []
+    for name in ("rolling", "weekly", "monthly"):
+        meter = data["go"].get(name) or {}
+        used, ends = finite_number(meter.get("percent")), finite_number(meter.get("resetsAt"))
+        if used is None or ends is None:
+            found.append(None)
+            continue
+        ends /= 1000.0
+        found.append(_normalize_window(100.0 if meter.get("limited") else used, ends, now, round((ends - _month_before(ends)) / 60.0) if name == "monthly" else None))
+    return found[0], found[1], found[2]
+
+
+class Asked(NamedTuple):
+    """A CLI that tells its usage when it is asked, and not in its turns."""
+
+    called: str
+    words: Tuple[str, ...]
+    parse: Callable[[str, float], Windows]
+
+
+_ASKED = {
+    "antigravity": Asked("agy", ("usage", "--json"), lambda raw, now: (*parse_agy_usage_json(raw, now), None)),
+    "opencode": Asked("opencode", ("api", "--standalone", "get", "/api/experimental/usage/limits"), parse_opencode_usage),
+}
+
+
+def _cached_usage(path: pathlib.Path, account: str, now: float) -> Dict[str, Any]:
     """What the last query for this account left, or {}: `error` when it failed, and the last reading in `raw`,
     of `raw_at`. A negative age means that the clock went back since it was written."""
     try:
@@ -580,28 +635,29 @@ def _cached_agy_usage(path: pathlib.Path, account: str, now: float) -> Dict[str,
         return {}
 
 
-def _query_agy_usage(
-    env: Dict[str, str], binary: str, runner: Optional[AgyRunner], cache_path: Optional[pathlib.Path], now: float, last: Dict[str, Any]
+def _query_usage(
+    asked: Asked, env: Dict[str, str], binary: str, runner: Optional[UsageRunner], cache_path: Optional[pathlib.Path], now: float, last: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Asks agy for the usage and returns the new cache entry. A failure is one too: a query that hangs would
+    """Asks the CLI for the usage and returns the new cache entry. A failure is one too: a query that hangs would
     hold up every turn, whoever takes it. It keeps the reading of the `last` entry."""
     entry = {"fetched_at": now, "home": env.get("HOME", ""), "raw": last.get("raw", ""), "raw_at": last.get("raw_at", now), "error": ""}
     try:
-        rc, out = runner(env) if runner else _default_agy_usage_runner(env, binary)
+        rc, out = runner(env) if runner else ask_cli(env, binary, *asked.words)
         if rc != 0 or not out.strip():
-            entry["error"] = f"agy usage returned exit {rc}"
+            entry["error"] = f"{asked.called} usage returned exit {rc}"
     except Exception as exc:
-        entry["error"] = f"failed to query agy usage: {exc}"
+        entry["error"] = f"failed to query {asked.called} usage: {exc}"
     if not entry["error"]:
         try:
-            parse_agy_usage_json(out, now)
+            with contextlib.suppress(NoPlan):
+                asked.parse(out, now)
             entry.update(raw=out, raw_at=now)
         except Exception as exc:
-            entry["error"] = f"failed to parse agy usage: {exc}"
+            entry["error"] = f"failed to parse {asked.called} usage: {exc}"
     if cache_path:
         with _asking_lock, contextlib.suppress(OSError, ValueError):
             # One that began later may have been faster: this one says less of the usage of now.
-            latest = _cached_agy_usage(cache_path, entry["home"], max(time.time(), now + ASK_TIMEOUT_SECONDS))
+            latest = _cached_usage(cache_path, entry["home"], max(time.time(), now + ASK_TIMEOUT_SECONDS))
             if not _leaving and latest.get("fetched_at", now) <= now:
                 make_state_dir(cache_path.parent)
                 tmp = cache_path.with_suffix(".tmp")
@@ -625,7 +681,8 @@ def _in_background(kept_in: pathlib.Path, query: Callable[[], object]) -> None:
                 _refreshes[kept_in].start()
 
 
-def read_antigravity_quota(
+def read_asked_quota(
+    provider: str,
     *,
     env: Optional[Dict[str, str]] = None,
     cache_path: Optional[pathlib.Path] = None,
@@ -635,43 +692,43 @@ def read_antigravity_quota(
     preflight_reason: str = "",
     five_hour_limit_pct: float = DEFAULT_FIVE_HOUR_LIMIT_PCT,
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
-    runner: Optional[AgyRunner] = None,
-    binary: str = "agy",
+    runner: Optional[UsageRunner] = None,
+    binary: str = "",
     unreadable: str = "",
     wait: bool = True,
 ) -> ProviderQuota:
-    """`unreadable` is why the usage may not be asked for, when it may not. Without `wait`, a reading of up to
+    """Of a CLI that is in `_ASKED`. `unreadable` is why the usage may not be asked for, when it may not. Without `wait`, a reading of up to
     AGY_LAST_READING_SECONDS serves, and one older than AGY_CACHE_TTL_SECONDS is renewed in the background."""
     ts = time.time() if now is None else now
+    asked = _ASKED[provider]
 
     def classify(
-        five_hour: Optional[WindowQuota] = None, weekly: Optional[WindowQuota] = None, **details: Any
+        five_hour: Optional[WindowQuota] = None, weekly: Optional[WindowQuota] = None, monthly: Optional[WindowQuota] = None, **details: Any
     ) -> ProviderQuota:
         # Every path goes through _classify, failed readings included: a provider in cooldown
         # stays in cooldown when its telemetry cannot be read.
         return _classify(
-            "antigravity",
+            provider,
             five_hour,
             weekly,
             ts,
+            monthly=monthly,
             cooldown_until=cooldown_until,
-            preflight_ok=preflight_ok,
-            preflight_reason=preflight_reason,
             five_hour_limit_pct=five_hour_limit_pct,
             weekly_limit_pct=weekly_limit_pct,
             **details,
         )
 
     if not preflight_ok:
-        return classify()
+        return classify(preflight_ok=False, preflight_reason=preflight_reason)
     if unreadable:
         return classify(no_data_reason=unreadable)
 
     run_env = dict(os.environ if env is None else env)
-    entry = _cached_agy_usage(cache_path, run_env.get("HOME", ""), ts) if cache_path else {}
+    entry = _cached_usage(cache_path, run_env.get("HOME", ""), ts) if cache_path else {}
     age = ts - entry["fetched_at"] if entry else float("inf")
     if age > AGY_CACHE_TTL_SECONDS:
-        query = functools.partial(_query_agy_usage, run_env, binary, runner, cache_path, ts, entry)
+        query = functools.partial(_query_usage, asked, run_env, binary or asked.called, runner, cache_path, ts, entry)
         if cache_path and not wait and age <= AGY_LAST_READING_SECONDS:
             _in_background(cache_path, query)
         else:
@@ -680,10 +737,12 @@ def read_antigravity_quota(
     if failed and not (entry.get("raw") and 0.0 <= ts - entry["raw_at"] <= AGY_LAST_READING_SECONDS):
         return classify(no_data_reason=failed)
     try:
-        five_hour, weekly = parse_agy_usage_json(str(entry.get("raw", "")), ts)
+        windows = asked.parse(str(entry.get("raw", "")), ts)
+    except NoPlan as exc:
+        return classify(preflight_ok=False, preflight_reason=str(exc))
     except Exception as exc:  # the cache is a file, which anything may have written
-        return classify(no_data_reason=f"failed to parse agy usage: {exc}")
-    return classify(five_hour, weekly, stale=bool(failed), read_at=entry["raw_at"])
+        return classify(no_data_reason=f"failed to parse {asked.called} usage: {exc}")
+    return classify(*windows, stale=bool(failed), read_at=entry["raw_at"])
 
 
 def collect_all_quotas(
@@ -695,10 +754,11 @@ def collect_all_quotas(
     preflight_status: Optional[Dict[str, Tuple[bool, str]]] = None,
     provider_envs: Optional[Dict[str, Dict[str, str]]] = None,
     now: Optional[float] = None,
-    agy_runner: Optional[AgyRunner] = None,
+    agy_runner: Optional[UsageRunner] = None,
+    opencode_runner: Optional[UsageRunner] = None,
     wait: bool = True,
 ) -> Dict[str, ProviderQuota]:
-    """`wait` is for the answers of the CLIs, which may take ASK_TIMEOUT_SECONDS: see `read_antigravity_quota` and
+    """`wait` is for the answers of the CLIs, which may take ASK_TIMEOUT_SECONDS: see `read_asked_quota` and
     `ask_limits`."""
     ts = time.time() if now is None else now
     cd = cooldowns or {}
@@ -707,16 +767,33 @@ def collect_all_quotas(
 
     c_ok, c_reason = pf.get("claude", (True, ""))
     x_ok, x_reason = pf.get("codex", (True, ""))
-    a_ok, a_reason = pf.get("antigravity", (True, ""))
 
-    agy_cache = (cache_dir / "agy_usage_cache.json") if cache_dir else None
-    agy_env = inspection_env("antigravity", config, envs.get("antigravity") or build_provider_env("antigravity", config))
-    agy_binary = inspection_binary("antigravity", config, agy_env)
-    agy_home, unreadable = agy_env.get("HOME", ""), ""
-    if agy_home and inside_repo(os.path.join(agy_home, "file"), config.repo_root):
-        unreadable = "its HOME is inside the repository, and a file there could choose what `agy usage` runs"
-    elif not agy_binary and agy_runner is None:
-        unreadable = "the usage is asked only of an agy in your PATH, not of one inside the repository or in the PATH of extra_env"
+    def asked(name: str, runner: Optional[UsageRunner]) -> ProviderQuota:
+        called, (ok, reason) = _ASKED[name].called, pf.get(name, (True, ""))
+        env = inspection_env(name, config, envs.get(name) or build_provider_env(name, config))
+        binary, home, unreadable = inspection_binary(name, config, env), env.get("HOME", ""), ""
+        if home and inside_repo(os.path.join(home, "file"), config.repo_root):
+            unreadable = f"its HOME is inside the repository, and a file there could choose what `{called} usage` runs"
+        elif not binary and runner is None:
+            unreadable = f"the usage is asked only of an {called} in your PATH, not of one inside the repository or in the PATH of extra_env"
+        elif name == "opencode" and not env.get("OVERSEER_OPENCODE_MODEL", OPENCODE_GO).startswith(OPENCODE_GO):
+            unreadable = "the model that you chose for it is not one of OpenCode Go"
+        return read_asked_quota(
+            name,
+            env=env,
+            cache_path=(cache_dir / f"{called}_usage_cache.json") if cache_dir else None,
+            now=ts,
+            cooldown_until=cd.get(name),
+            preflight_ok=ok,
+            preflight_reason=reason,
+            five_hour_limit_pct=config.five_hour_limit_pct,
+            weekly_limit_pct=config.weekly_limit_pct,
+            runner=runner,
+            binary=binary,
+            unreadable=unreadable,
+            wait=wait,
+        )
+
     claude_dir, codex_home = config.claude_config_dir(home_dir=home_dir, env=envs.get("claude")), config.codex_home_dir(home_dir=home_dir, env=envs.get("codex"))
     told = {
         "claude": lambda: read_claude_quota(
@@ -743,22 +820,9 @@ def collect_all_quotas(
         if quotas[name].status == "limit_reached" and envs.get(name):
             ask_limits(name, config, envs[name], str(account), now=ts, wait=wait)
             quotas[name] = told[name]()
-    quotas.update(
-        antigravity=read_antigravity_quota(
-            env=agy_env,
-            cache_path=agy_cache,
-            now=ts,
-            cooldown_until=cd.get("antigravity"),
-            preflight_ok=a_ok,
-            preflight_reason=a_reason,
-            five_hour_limit_pct=config.five_hour_limit_pct,
-            weekly_limit_pct=config.weekly_limit_pct,
-            runner=agy_runner,
-            binary=agy_binary,
-            unreadable=unreadable,
-            wait=wait,
-        )
-    )
+    quotas["antigravity"] = asked("antigravity", agy_runner)
+    if "opencode" in envs or "opencode" in pf:  # the preflight leaves it out where it is not installed
+        quotas["opencode"] = asked("opencode", opencode_runner)
     # Registered custom providers reach this point through the preflight report. Overseer has no
     # way to read their usage, so they are routable without telemetry.
     for name in (*envs, *pf):

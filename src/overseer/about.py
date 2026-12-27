@@ -9,6 +9,7 @@ import re
 import subprocess
 from typing import Any, Dict, Iterator, List, Tuple
 
+from . import opencode
 from .config import OverseerConfig
 from .live import read_json
 from .preflight import inside_repo, inspection_binary, inspection_env
@@ -90,6 +91,8 @@ def _account(provider: str, config: OverseerConfig, env: Dict[str, str]) -> path
         return config.claude_config_dir(env=env)
     if provider == "codex":
         return config.codex_home_dir(env=env)
+    if provider == "opencode":
+        return opencode.config_file(env).parent
     return pathlib.Path(env.get("HOME") or pathlib.Path.home()) / ".gemini"
 
 
@@ -113,6 +116,11 @@ def skills_of(provider: str, config: OverseerConfig, env: Dict[str, str]) -> Lis
         found += _skills_in(account / "antigravity-cli" / "skills", "Yours")
         found += _skills_in(shared, "Shared by your agents")
         found += _skills_in(account / "antigravity-cli" / "builtin" / "skills", "Came with Antigravity")
+    elif provider == "opencode":  # those of Claude Code are kept from it: see `OpenCodeAdapter`
+        found += _skills_in(root / ".opencode" / "skills", "This project")
+        found += _skills_in(root / ".agents" / "skills", "This project")
+        found += _skills_in(account / "skills", "Yours")
+        found += _skills_in(shared, "Shared by your agents")
     return found
 
 
@@ -123,6 +131,7 @@ def instructions_of(provider: str, config: OverseerConfig, env: Dict[str, str]) 
         "claude": [(account / "CLAUDE.md", "For every project"), (root / "CLAUDE.md", "This project"), (root / ".claude" / "CLAUDE.md", "This project"), (root / "CLAUDE.local.md", "This project")],
         "codex": [(account / "AGENTS.override.md", "For every project"), (account / "AGENTS.md", "For every project"), (root / "AGENTS.override.md", "This project"), (root / "AGENTS.md", "This project")],
         "antigravity": [(account / "GEMINI.md", "For every project"), (root / "GEMINI.md", "This project"), (root / "AGENTS.md", "This project"), *((p, "This project") for p in sorted((root / ".agents" / "rules").glob("*.md")))],
+        "opencode": [(account / "AGENTS.md", "For every project"), (root / "AGENTS.md", "This project")],
     }.get(provider, [])
     found = [Text(path.name, path, group) for path, group in places if path.is_file()]
     for role, relative in config.agent_files.items():
@@ -159,6 +168,17 @@ def models_of(provider: str, config: OverseerConfig, env: Dict[str, str]) -> Mod
         return [{"id": "", "label": f"{own['label']} (from Codex's settings)" if own else "Codex's own choice", "efforts": list(efforts)}, *models]
     if provider == "antigravity":
         return _agy_models(config, env)
+    return _opencode_models(config, env) if provider == "opencode" else []
+
+
+def _opencode_models(config: OverseerConfig, env: Dict[str, str]) -> Models:
+    safe = inspection_env("opencode", config, env)
+    binary = inspection_binary("opencode", config, safe)
+    if binary and not inside_repo(os.path.join(safe.get("HOME", "/"), "file"), config.repo_root):
+        try:
+            return opencode.models(binary, safe)
+        except opencode.NoAnswer:
+            pass
     return []
 
 

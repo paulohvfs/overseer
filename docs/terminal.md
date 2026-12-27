@@ -52,7 +52,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/connections [command]` | Show what the agents reach through MCP. `add <address or command>` connects a service to all of them, and `codex add <address>` only to one. `login <name>`, `allow <name>` and `remove <name>` do the rest |
 | `/reset [codex]` | Show the free resets of the quota, or use the one that expires first |
 | `/roles` / `/role [name\|auto]` | List or pin specialist profiles (`chat`, `implement`, `implement_strong`, `review`, `re_review`, `final_review`, `visual`, `explore`, `investigate`) |
-| `/switch [<provider>\|auto]` | Pin a preferred provider (`claude`, `codex`, `antigravity`, or a registered one) or return to automatic balancing. Pinning a provider whose login failed also tries it again at once |
+| `/switch [<provider>\|auto]` | Pin a preferred provider (`claude`, `codex`, `antigravity`, `opencode`, or a registered one) or return to automatic balancing. Pinning a provider whose login failed also tries it again at once |
 | `/decisions` / `/answer <id> <option> [note]` | View or answer pending human decisions in `.overseer/decisions.json`. An option of several words needs no quotes |
 | `/steer <msg>` / `!<msg>` | Redirect the active worker immediately mid-turn (cancels current run, preserves partial work, pivots right away) |
 | `/pause` / `/resume` / `/stop` | Pause after the current step, cancel the pause, or stop the active turn and the loop now |
@@ -88,7 +88,7 @@ A text pasted at the prompt or while an agent works is one prompt, whatever numb
 
 ## While an agent works
 
-While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt. Claude and Codex read it while they work, as soon as the command that they are in ends, and answer it. With Antigravity, or when it is for another agent, it waits for the next step.
+While a worker runs, type `/steer <msg>` (or `!<msg>`) to **redirect immediately mid-turn** (cancels the running worker, snapshots any partial work, and restarts with your new direction at highest priority), or type a normal prompt. Claude and Codex read it while they work, as soon as the command that they are in ends, and answer it. With Antigravity or OpenCode, or when it is for another agent, it waits for the next step.
 
 Live commands (`/steer`, `/pause`, `/resume`, `/stop`, `/status`, `/quotas`, `/queue`, `/switch`, `/decisions`, `/answer`, `/stories`, `/help`) work while an agent runs.
 

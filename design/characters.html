@@ -52,7 +52,14 @@ vec2 other(vec3 p){
   return un(r,vec2(e,4.));}
 float lift(){return who==0?0.:.16;}
 vec3 pose(vec3 p){ p.y-=st==3?(who==0?0.:who==1?-.17:who==2?-.12:-.31):lift(); p.xz=rot(yaw)*p.xz; return p;}
-vec2 map(vec3 p){ p=pose(p); return who==0?claude(p):who==1?codex(p):who==2?agy(p):other(p);}
+vec2 opencode(vec3 p){ // its sign: a tall frame, and a block that fills it up to two thirds
+  vec3 q=p-vec3(0.,.02,0.); float d=rbox(q,vec3(.80,1.0,.44),.06);
+  vec3 v=q-vec3(0.,0.,.44); d=max(d,-extr(rbox2(v.xy,vec2(.415,.615),.035),v.z,.20,.008));
+  vec2 r=vec2(d,1.); r=un(r,vec2(extr(rbox2(v.xy,vec2(.40,.60),.03),v.z+.20,.05,.012),2.));
+  r=un(r,vec2(rbox(v-vec3(0.,-.205,-.13),vec3(.40,.395,.10),.03),6.));
+  vec3 a=q; a.x=abs(a.x); r=un(r,vec2(rbox(a-vec3(.86,-.10,0.),vec3(.085,.17,.17),.04),4.));
+  return r;}
+vec2 map(vec3 p){ p=pose(p); return who==0?claude(p):who==1?codex(p):who==2?agy(p):who==3?opencode(p):other(p);}
 float FLOOR(){return -1.045;}
 vec3 nor(vec3 p){vec2 e=vec2(.0012,0.);return normalize(vec3(map(p+e.xyy).x-map(p-e.xyy).x,map(p+e.yxy).x-map(p-e.yxy).x,map(p+e.yyx).x-map(p-e.yyx).x));}
 float ao(vec3 p,vec3 n){float o=0.,s=1.;for(int i=1;i<=6;i++){float h=.045*float(i);o+=(h-map(p+n*h).x)*s;s*=.72;}return clamp(1.-1.9*o,0.,1.);}
@@ -62,7 +69,8 @@ const vec3 KEY=vec3(-.50,.70,.55), RIM=vec3(.75,.38,-.62), RIM2=vec3(-.85,.18,-.
 vec3 env(vec3 d,float r){ vec3 c=mix(vec3(.018,.020,.024),vec3(.060,.066,.078),smoothstep(-.4,1.,d.y));
   c+=vec3(1.,.97,.93)*2.1*soft(d,normalize(KEY),vec2(.55,.34),r); c+=vec3(.80,.90,1.)*2.6*soft(d,normalize(RIM),vec2(.22,.95),r); c+=vec3(.86,.92,1.)*1.5*soft(d,normalize(RIM2),vec2(.16,.9),r); c+=vec3(1.,.98,.95)*.35*soft(d,normalize(FILL),vec2(.5,.5),r); return c;}
 vec3 bodycol(vec3 q){ if(who==0)return vec3(.50,.125,.052); if(who==1){float t=clamp((q.y+.85)/1.7,0.,1.);return t<.5?mix(vec3(.040,.045,.50),vec3(.085,.15,.72),t*2.):mix(vec3(.085,.15,.72),vec3(.24,.22,.76),t*2.-1.);}
-  if(who==3){float t=clamp((q.y+.75)/1.6,0.,1.);return mix(vec3(.13,.045,.46),vec3(.36,.20,.74),t);}
+  if(who==3)return vec3(.70,.69,.68);
+  if(who==4){float t=clamp((q.y+.75)/1.6,0.,1.);return mix(vec3(.13,.045,.46),vec3(.36,.20,.74),t);}
   vec3 blue=vec3(.030,.18,.86),c=blue; vec2 u=q.xy;
   c=mix(c,vec3(.012,.42,.13),smoothstep(.62,.05,length(u-vec2(-.52,.02)))); c=mix(c,vec3(.86,.055,.045),smoothstep(.66,.06,length(u-vec2(.46,.42)))); c=mix(c,vec3(.92,.45,.012),smoothstep(.62,.10,length(u-vec2(-.04,1.02)))); return c;}
 vec3 lamp(){return who==0?vec3(1.,.66,.38):who==1?vec3(.80,.88,1.):who==2?vec3(.86,.94,1.):vec3(.92,.86,1.);}
@@ -70,13 +78,15 @@ float glyph(vec3 q,out float halo){ // the lit part of a display
   float d=1e9; float on=st<=1?1.:st==2?.35:0.;
   if(who==1){ vec2 u=q.xy-vec2(0.,.10); if(st==2){d=min(seg(u,vec2(-.27,0.),vec2(-.11,0.)),seg(u,vec2(.09,0.),vec2(.27,0.)))-.020;} else {d=min(min(seg(u,vec2(-.28,.135),vec2(-.13,0.)),seg(u,vec2(-.13,0.),vec2(-.28,-.135))),lk>.5?1e9:seg(u,vec2(.04,-.135),vec2(.27,-.135)))-.034;} }
   if(who==2){ vec2 u=q.xy-vec2(lk*.062,.66); u.x=abs(u.x); d=st==2?seg(u,vec2(.075,0.),vec2(.165,0.))-.015:seg(u,vec2(.120,-.034),vec2(.120,.034))-.037; }
-  if(who==3){ vec2 u=q.xy-vec2(lk*.10,.16); u.x=abs(u.x); d=st==2?seg(u,vec2(.13,0.),vec2(.27,0.))-.020:seg(u,vec2(.20,-.055),vec2(.20,.055))-.048; }
+  if(who==3){ vec2 u=q.xy-vec2(lk*.075,.425); u.x=abs(u.x); d=st==2?seg(u,vec2(.09,0.),vec2(.20,0.))-.018:seg(u,vec2(.145,-.045),vec2(.145,.045))-.040; }
+  if(who==4){ vec2 u=q.xy-vec2(lk*.10,.16); u.x=abs(u.x); d=st==2?seg(u,vec2(.13,0.),vec2(.27,0.))-.020:seg(u,vec2(.20,-.055),vec2(.20,.055))-.048; }
   halo=exp(-max(d,0.)*11.)*on; return smoothstep(.006,-.006,d)*on;}
 vec3 shade(vec3 p,vec3 rd,float m){ vec3 n=nor(p),v=-rd,q=pose(p); float A=ao(p,n); vec3 alb=bodycol(q); float rough=.42,f0=.045,coat=.0,metal=0.; vec3 em=vec3(0.);
-  if(who==0){rough=.55;coat=.25;} if(who==1){rough=.38;coat=.55;} if(who==2){rough=.32;metal=.45;coat=.6;} if(who==3){rough=.40;coat=.5;}
-  if(m==4.){alb*=.62;} if(m==3.){alb=vec3(.10);rough=.3;metal=.9;coat=0.;}
+  if(who==0){rough=.55;coat=.25;} if(who==1){rough=.38;coat=.55;} if(who==2){rough=.32;metal=.45;coat=.6;} if(who==3){rough=.46;coat=.35;} if(who==4){rough=.40;coat=.5;}
+  if(m==4.){alb*=.62;} if(m==6.){alb=vec3(.115,.110,.110);rough=.5;coat=.2;} if(m==3.){alb=vec3(.10);rough=.3;metal=.9;coat=0.;}
   if(m==2.){alb=vec3(.004,.005,.007);rough=.04;coat=1.;metal=0.;float h;float g=glyph(q,h);em=lamp()*(g*2.6+h*.20);}
   if(m==5.){vec2 u=q.xy-vec2(sign(q.x)*.42+lk*.055,.22); alb=vec3(.012,.008,.006);rough=.18;coat=.6; float on=st<=1?1.:st==2?.55:0.; float w=st==2?smoothstep(.016,.004,abs(u.y+.03))*smoothstep(.085,.06,abs(u.x)):smoothstep(.085,.045,abs(u.x))*smoothstep(.185,.13,abs(u.y)); em=lamp()*w*on*(st==2?1.2:1.75);}
+  if(who==3&&st>=3)alb*=.42; // white would still shine
   if(st==3){float g=dot(alb,vec3(.3,.55,.15));alb=mix(alb,vec3(g),.88)*.55;coat*=.35;rough=mix(rough,.8,.6);}
   vec3 kl=normalize(KEY),rl=normalize(RIM),fl=normalize(FILL),r2=normalize(RIM2);
   float ks=shadow(p+n*.004,kl,7.); vec3 di=vec3(1.,.97,.93)*1.12*max(dot(n,kl),0.)*ks+vec3(.8,.9,1.)*.75*max(dot(n,rl),0.)*shadow(p+n*.004,rl,9.)+vec3(.86,.92,1.)*.40*max(dot(n,r2),0.)+vec3(1.,.98,.95)*.13*max(dot(n,fl),0.)+mix(vec3(.018),vec3(.085,.092,.105),n.y*.5+.5)*A;
@@ -97,7 +107,7 @@ const P=gl.createProgram();gl.attachShader(P,sh(gl.VERTEX_SHADER,'#version 300 e
 const U=(n)=>gl.getUniformLocation(P,n);
 const draw=(who,st,yaw,w,h,lk=0)=>{const T=128;cv.width=w;cv.height=h;gl.enable(gl.SCISSOR_TEST);gl.uniform2f(U('res'),w,h);gl.uniform2f(U('full'),w,h);gl.uniform2f(U('off'),0,0);gl.uniform1i(U('who'),who);gl.uniform1i(U('st'),st);gl.uniform1f(U('yaw'),yaw);gl.uniform1f(U('lk'),lk);gl.viewport(0,0,w,h);
  for(let y=0;y<h;y+=T)for(let x=0;x<w;x+=T){gl.scissor(x,y,T,T);gl.drawArrays(gl.TRIANGLES,0,3);gl.finish();} return window.err||cv.toDataURL('image/webp', .9)};
-const AGENTS = { claude: 0.42, codex: 0.34, antigravity: 0.34, other: 0.34 }; // how far each turns to the side
+const AGENTS = { claude: 0.42, codex: 0.34, antigravity: 0.34, opencode: 0.34, other: 0.34 }; // how far each turns to the side
 const STATES = { on: [0, 0], 'on-1': [0, -1], 'on-2': [0, 1], rest: [2, 0], gone: [3, 0], off: [4, 0] };
 window.pictures = Object.entries(AGENTS).flatMap(([agent, turn], who) => Object.entries(STATES).map(([state, [st, lk]]) => {
   if (agent === 'codex' && state === 'on-1') return null; // its cursor is either there or not

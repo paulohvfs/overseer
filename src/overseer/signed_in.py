@@ -12,7 +12,7 @@ import os
 import pathlib
 import re
 import subprocess
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .config import OverseerConfig
 from .live import read_json
@@ -25,18 +25,22 @@ _KEYS = {
     "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"),
     "codex": ("CODEX_API_KEY",),
     "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "opencode": ("OPENCODE_API_KEY",),
 }
+
+# How it is asked, and how the line that tells begins
+_ASKED = {"antigravity": (("login", "--status"), ""), "opencode": (("auth", "list", "--standalone"), "OpenCode ")}
 
 
 def signed_in_as(provider: str, config: OverseerConfig, env: Mapping[str, str]) -> str:
-    """`env` is the one that the agent gets. Asking agy takes a second or two, and the others only a file."""
+    """`env` is the one that the agent gets. Asking agy or opencode takes a second or two, and the others only a file."""
     if any(env.get(key, "").strip() for key in _KEYS.get(provider, ())):
         return ""
     if provider == "claude":
         return _of_claude(env)
     if provider == "codex":
         return _of_codex(config.codex_home_dir(env=dict(env)))
-    return _of_agy(config, dict(env)) if provider == "antigravity" else ""
+    return _told_by(provider, *_ASKED[provider], config, dict(env)) if provider in _ASKED else ""
 
 
 def _address(value: Any) -> str:
@@ -65,13 +69,13 @@ def _of_codex(home: pathlib.Path) -> str:
         return ""
 
 
-def _of_agy(config: OverseerConfig, env: Mapping[str, str]) -> str:
-    asked = inspection_env("antigravity", config, dict(env))
-    binary, home = inspection_binary("antigravity", config, asked), asked.get("HOME", "")
+def _told_by(provider: str, words: Sequence[str], begins: str, config: OverseerConfig, env: Mapping[str, str]) -> str:
+    asked = inspection_env(provider, config, dict(env))
+    binary, home = inspection_binary(provider, config, asked), asked.get("HOME", "")
     if not binary or (home and inside_repo(os.path.join(home, "file"), config.repo_root)):
         return ""
     try:
-        code, said = ask_cli(asked, binary, "login", "--status")
+        code, said = ask_cli(asked, binary, *words)
     except (OSError, subprocess.SubprocessError):
         return ""
-    return _address(said) if code == 0 else ""
+    return _address(next((line for line in said.splitlines() if line.startswith(begins) and _address(line)), "")) if code == 0 else ""

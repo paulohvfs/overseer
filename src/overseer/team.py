@@ -12,8 +12,12 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional
 from .live import keep_json, project_dir, read_json
 from .quotas import ProviderQuota
 from .specialists import get_specialist
+from .words import name_of
 
 JOBS = ("build", "review")
+# What an agent does not get until the user says so. OpenCode runs the models of many makers, and a wrong review costs less
+# than a wrong build.
+AT_FIRST: Mapping[str, FrozenSet[str]] = {"opencode": frozenset({"build"})}
 TEAM_NAME = "team.json"
 
 
@@ -27,23 +31,23 @@ class Team:
     spared: Mapping[str, FrozenSet[str]] = dataclasses.field(default_factory=dict)  # agent -> the jobs it does not get
 
     def takes(self, provider: str, job: str) -> bool:
-        return job not in self.spared.get(provider, ())
+        return job not in self.spared.get(provider, AT_FIRST.get(provider, ()))
 
     def quotas_for(self, role: str, quotas: Dict[str, ProviderQuota]) -> Dict[str, ProviderQuota]:
         """The quotas as the router has to see them for this role: an agent that does not get the job has none."""
         job = job_of(role)
         return {
-            name: quota if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}")
+            name: quota if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}" if name in self.spared else f"it does not {job} until you say so in the panel")
             for name, quota in quotas.items()
         }
 
     def with_choices(self, *, review: object = "", jobs: Mapping[str, Mapping[str, bool]] = {}) -> "Team":
         """`review` is None to follow overseer.json again, and "" to leave it as it is."""
-        spared = {name: set(given) for name, given in self.spared.items()}
+        spared = {name: set(given) for name, given in {**AT_FIRST, **self.spared}.items() if name in self.spared or name in jobs}
         for name, given in jobs.items():
             for job, takes in given.items():
                 (spared.setdefault(name, set()).discard if takes else spared.setdefault(name, set()).add)(job)
-        return Team(self.review if review == "" else review, {name: frozenset(given) for name, given in spared.items() if given})  # type: ignore[arg-type]
+        return Team(self.review if review == "" else review, {name: frozenset(given) for name, given in spared.items() if given != AT_FIRST.get(name, set())})  # type: ignore[arg-type]
 
     def in_words(self, providers: Iterable[str], *, review: bool, verify: bool, push: bool) -> str:
         """What these choices amount to, for the user."""
@@ -71,7 +75,7 @@ class Team:
 
 
 def _named(names: List[str]) -> str:
-    shown = [name.capitalize() for name in names]
+    shown = [name_of(name) for name in names]
     return " and ".join(filter(None, (", ".join(shown[:-1]), *shown[-1:])))
 
 
@@ -82,7 +86,7 @@ def load_team(repo_root: pathlib.Path) -> Team:
         return Team()
     raw, review = data.get("spared"), data.get("review")
     spared = {name: frozenset(job for job in JOBS if job in given) for name, given in (raw.items() if isinstance(raw, dict) else ()) if isinstance(given, list)}
-    return Team(review if isinstance(review, bool) else None, {name: given for name, given in spared.items() if given})
+    return Team(review if isinstance(review, bool) else None, {name: given for name, given in spared.items() if given or name in AT_FIRST})
 
 
 def save_team(repo_root: pathlib.Path, team: Team) -> None:

@@ -13,7 +13,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from .config import OverseerConfig, ProviderSettings
 from .providers import ADAPTER_REGISTRY
 
-NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
+NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode"}
+# Nobody hears of these while they are not installed, unless overseer.json names them.
+EXTRA = ("opencode",)
 
 
 @dataclasses.dataclass
@@ -280,6 +282,9 @@ def run_preflight(
     binaries: Dict[str, str] = {}
     for prov in names:
         check, path = _check_binary(prov, config, user_env)
+        if prov in EXTRA and not check.ok and not (prov in config.providers and config.providers[prov].enabled):
+            del envs[prov]
+            continue
         checks.append(check)
         if check.ok:
             ready.append(prov)
@@ -289,7 +294,7 @@ def run_preflight(
         CheckResult(
             "any_provider",
             bool(ready),
-            "at least one agent CLI available" if ready else "no agent CLI found in PATH (install claude, codex, or agy)",
+            "at least one agent CLI available" if ready else "no agent CLI found in PATH (install claude, codex, agy, or opencode)",
             fatal=True,
         )
     )

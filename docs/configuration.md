@@ -29,7 +29,19 @@ They win over the provider's `extra_env`, which wins over `CLAUDE_CONFIG_DIR` / 
 
 `"config_dir": "~/.claude"` is the default account of Claude Code, also when the shell names another one.
 
-For Antigravity, set `HOME` in its `extra_env`; when that directory is inside the repository, its quota is not read.
+For Antigravity and OpenCode, set `HOME` in their `extra_env`; when that directory is inside the repository, their quota is not read.
+
+## OpenCode
+
+Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencode auth login opencode`, and start Overseer again: it comes by itself. To leave it out, write `"opencode": { "enabled": false }` under `providers`.
+
+**It only reviews at first.** Its models are many and not alike, so whether one of them builds is up to you: turn on "Builds" on the Team card.
+
+**The model.** Each role has one, with its effort, and you choose others on its page under "Roles and effort". At first it is GLM-5.4, and GLM-5.3-Flash to explore. The list has the models of your plan that take an effort. The free ones are left out, because they may be trained with what is sent to them. `OVERSEER_OPENCODE_MODEL`, such as `opencode-go/glm-5.4#high`, wins over every choice.
+
+**Where your code goes.** To the company that runs the model that you choose, and each keeps what it gets for another time. OpenCode says how long in [its documentation](https://opencode.ai/docs/go/), and your account there may block some of them.
+
+**What it reads.** `AGENTS.md`, as the others do. By itself OpenCode also reads the instructions and skills that you wrote for Claude Code. Overseer switches that off, since they are for another agent, and maybe for other work.
 
 ## Checks
 
