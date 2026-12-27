@@ -6,6 +6,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.
 - When you choose more agents at the same time, the next one begins at once. It waited until the story that was being built was done.
 - While the run has a story itself, such as one that goes back to an agent because of a conflict, an agent that ends its own story gets the next one. It had nothing to do until then.
 - The page that says that the panel does not answer, and a few short notices, showed the quote marks around a command instead of the command as code.

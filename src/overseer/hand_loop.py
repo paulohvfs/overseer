@@ -32,9 +32,9 @@ FETCH_AGAIN_SECONDS = 3.0
 class HandLoop(StoryLoop):
     """Its base is not checked out here but in the project, so between two stories HEAD is on no branch."""
 
-    def __init__(self, overseer: "Overseer", *, story: int, base: str, remote: str) -> None:
+    def __init__(self, overseer: "Overseer", *, story: int, base: str, remote: str, project: DecisionStore) -> None:
         super().__init__(overseer)
-        self._number, self._base, self._remote = story, base, remote
+        self._number, self._base, self._remote, self._project = story, base, remote, project
         self.by_pull = self._merges = True
 
     def run(self, *, draw_header: bool, auto_cross_review: Optional[bool]) -> List["TurnOutcome"]:
@@ -73,6 +73,12 @@ class HandLoop(StoryLoop):
         self._tell(f"“{story['title']}” is built, and goes to the others that wait for their checks", "ok", about="story")
         return ("later" if self._home() else "stopped"), None
 
+    def _open_at_home(self) -> List[Dict[str, Any]]:
+        """HEAD stays on the commit of the story, so what is open here says nothing of the project: a question that only the
+        story has would lose its choices, and the story would go on without an answer."""
+        given_back = _is_ignored(self.o, self.o.decisions.items_path)  # at the end, see `work`
+        return self._open() if given_back else self._project.open_and_answered()[0]
+
     # --- Its branch
 
     def _home(self, *, update: bool = False) -> bool:
@@ -105,12 +111,12 @@ def work(overseer: "Overseer", told: Dict[str, Any]) -> int:
     overseer.hand = int(told["hand"])
     overseer.others = lambda: at_work(project, worktree)
     overseer.session.keep_turns_in(project / STATE_DIR_NAME / "runs", TURNS_NAME.format(overseer.hand))
-    overseer.story_loop = lambda o: HandLoop(o, story=int(told["story"]), base=str(told["base"]), remote=str(told["remote"]))
     for name, until in (told.get("cooldowns") or {}).items():
         overseer.store.set_cooldown(name, float(until))
     if told.get("pinned"):
         overseer.session.set_pinned_provider(str(told["pinned"]))
     decisions, theirs = overseer.decisions, DecisionStore(project, decisions_dir=overseer.config.decisions_dir)
+    overseer.story_loop = lambda o: HandLoop(o, story=int(told["story"]), base=str(told["base"]), remote=str(told["remote"]), project=theirs)
     decisions.take_from(theirs, items=_is_ignored(overseer, decisions.items_path), answers=_is_ignored(overseer, decisions.answers_path))
     try:
         overseer.run_autonomous_loop(always=True, stories=True, draw_header=False)

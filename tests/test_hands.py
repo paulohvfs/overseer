@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import sys
@@ -11,13 +12,16 @@ from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
 from overseer import hand_loop, hands, history, live, panel
+from overseer.decisions import DecisionStore
 from overseer.providers import ProviderResult
 from overseer.state import _pid_alive
+from overseer.stories import questions_of
 
 from .helpers import Harness, git, system_path, wait_for
 from .test_story_run import StoryCase, a_plan, title_in
 
 PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
+BEAM = {"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}, {"id": "amber", "text": "Amber"}]}
 
 
 class InProcess:
@@ -26,7 +30,7 @@ class InProcess:
     def __init__(self, case: "HandCase", root: pathlib.Path, told: Dict[str, Any]) -> None:
         self.h = case.h.in_worktree(root)
         self.h.calls, self.h.prompts = case.h.calls, case.h.prompts
-        self.h.new_overseer(case.builds, verify_command=case.command)
+        self.h.new_overseer(case.builds, verify_command=case.command, **case.settings)
         self.code: Optional[int] = None
         self._thread = threading.Thread(target=self._run, args=(told,), daemon=True)
         case.programs.append(self)
@@ -49,6 +53,7 @@ class HandCase(StoryCase):
     def setUp(self) -> None:
         super().setUp()
         self.programs: List[InProcess] = []
+        self.settings: Dict[str, Any] = {}
         self.when: Dict[str, Callable[[Harness, str], object]] = {}  # by title: what happens while an agent builds it
         self.who: Dict[str, List[str]] = {}
         turn = self.turn
@@ -73,7 +78,7 @@ class HandCase(StoryCase):
 
     def checks(self, command: str = "true") -> None:
         self.command = command
-        self.h.new_overseer(self.builds, verify_command=command)
+        self.h.new_overseer(self.builds, verify_command=command, **self.settings)
         self.book.tried_in_copy(command, True)
 
     def together(self, *titles: str) -> List[str]:
@@ -310,6 +315,46 @@ class TestHands(HandCase):
         self.book.reply(story["id"], "Red")
         run.join(40)
         self.all_done(PIER, BELL, LAMP)
+
+    def asks_for_a_beam(self) -> None:
+        """The questions of this project come with its commits. The agent that lights the pier asks one, until it is told."""
+        self.settings = {"decisions_dir": "questions"}
+        self.checks()
+        self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: choose in `beam`"]}
+
+        def asks(h: Harness, prompt: str) -> None:
+            path = h.repo / "questions" / "decisions.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps([] if "White" in prompt else [BEAM]), encoding="utf-8")
+
+        self.when[PIER] = asks
+
+    def test_a_question_that_only_its_worktree_has_keeps_its_choices(self) -> None:
+        self.asks_for_a_beam()
+        self.plans = [a_plan(PIER, BELL)]
+        run = self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 40), f"{self.status()}\n{self.h.notices()}")
+        [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
+        self.assertEqual((story["decisions"], [[o["id"] for o in q["options"]] for q in questions_of(story)]), ([], [["white", "amber"]]))
+        self.assertEqual(len(self.who[PIER]), 1)  # nobody builds it again before there is an answer
+        self.book.reply(story["id"], "white")
+        run.join(40)
+        self.all_done(PIER, BELL)
+        self.assertEqual(len(self.who[PIER]), 2)
+
+    def test_a_question_that_the_project_has_too_is_answered_there(self) -> None:
+        self.asks_for_a_beam()
+        store = DecisionStore(self.h.repo, decisions_dir="questions")
+        store.items_path.parent.mkdir()
+        store.items_path.write_text(json.dumps([BEAM]), encoding="utf-8")
+        git(self.h.repo, "add", "questions")
+        git(self.h.repo, "commit", "-q", "-m", "a question")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        self.plans = [a_plan(PIER, BELL)]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 40), f"{self.status()}\n{self.h.notices()}")
+        [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
+        self.assertEqual((story["decisions"], story["questions"]), (["beam"], []))
 
     def test_a_message_reaches_the_agent_where_it_works(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

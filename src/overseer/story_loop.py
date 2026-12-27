@@ -1220,6 +1220,10 @@ class StoryLoop:
     def _open(self) -> List[Dict[str, Any]]:
         return self.o.decisions.open_and_answered()[0]
 
+    def _open_at_home(self) -> List[Dict[str, Any]]:
+        """The decisions that the user finds without the branch of a story."""
+        return self._open()
+
     def _asked(self, story: Story, turns: StoryTurns, opened: Set[str]) -> List[Dict[str, Any]]:
         """The open decisions that a story waits for: those that it asked, or asks again, or names. `opened` are those from
         before it. One that failed waits for a decision only when it names it."""
@@ -1269,7 +1273,7 @@ class StoryLoop:
         if not self._home():
             return False
         if story["questions"]:
-            self.book.found_at_home(story["id"], {_question_digest(item): str(item.get("id")) for item in self._open()})
+            self.book.found_at_home(story["id"], {_question_digest(item): str(item.get("id")) for item in self._open_at_home()})
         return True
 
     def _hold(self, story: Story, why: str, asked: List[Dict[str, Any]], *, about: str = "") -> Story:
