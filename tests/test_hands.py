@@ -147,6 +147,70 @@ class TestHands(HandCase):
         self.assertEqual(git(self.h.origin, "show", "main:NOTES.md").splitlines(), [PIER, BELL])
         self.assertEqual(len(self.h.review_prompts()), 3)
 
+    def test_more_agents_begin_while_the_only_one_works(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.book.choose(agents=1)
+        begun: List[bool] = []
+
+        def alone(h: Harness, _prompt: str) -> None:
+            self.assertEqual((h.repo, self.programs), (self.h.repo, []))
+            self.book.choose(agents=2)
+            begun.append(wait_for(lambda: {BELL, LAMP}.issubset(self.built()), 30))  # one after the other in the hand
+
+        self.when[PIER] = alone
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((begun, len(self.programs)), ([True], 2), self.h.notices())
+        self.assertNotEqual(self.who[PIER], self.who[BELL])
+        self.assertEqual(len(self.h.review_prompts()), 3)  # what the others committed meanwhile is not taken for a part of its work
+        self.assertNotIn("in another worktree", self.h.notices())
+
+    def test_what_one_that_began_meanwhile_commits_is_its_own(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.book.choose(agents=1)
+        made: List[str] = []
+        of_the_run: List[str] = []
+        holds = self.h.ov._hold_new_commits
+
+        def after_a_turn(*asked: Any, **more: Any) -> str:
+            head = holds(*asked, **more)
+            of_the_run.extend(self.h.ov.store.get_agent_commits())
+            return head
+
+        def commits(h: Harness, _prompt: str) -> None:
+            (h.repo / "bell.txt").write_text("It rings\n", encoding="utf-8")
+            git(h.repo, "add", "bell.txt")
+            git(h.repo, "commit", "--quiet", "-m", "Hang the bell")
+            made.append(git(h.repo, "rev-parse", "HEAD"))
+            self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 30), self.h.notices())
+
+        def alone(_h: Harness, _prompt: str) -> None:
+            self.book.choose(agents=2)
+            self.assertTrue(wait_for(lambda: bool(made), 30))
+
+        self.when = {PIER: alone, BELL: commits}
+        with mock.patch.object(self.h.ov, "_hold_new_commits", after_a_turn):
+            self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertTrue(of_the_run)
+        self.assertNotIn(made[0], of_the_run)
+
+    def test_the_story_of_the_run_is_not_given_away_when_its_agent_leaves_the_branch(self) -> None:
+        self.plans = [a_plan(PIER)]
+        self.book.choose(agents=1)
+
+        def leaves(h: Harness, _prompt: str) -> None:
+            here = h.ov.current_branch()
+            git(h.repo, "switch", "--quiet", "--detach")
+            self.book.choose(agents=2)
+            wait_for(lambda: bool(self.programs), 1)
+            git(h.repo, "switch", "--quiet", here)
+
+        self.when[PIER] = leaves
+        self.go(always=True)
+        self.all_done(PIER)
+        self.assertEqual(self.programs, [])
+
     def test_what_is_ready_is_merged_while_an_agent_still_works(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         merged: List[bool] = []

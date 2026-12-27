@@ -15,8 +15,9 @@ then: it puts what they built one on top of the other, has that checked, and mer
 from __future__ import annotations
 
 import contextlib
+import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from . import copy_checks
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
@@ -206,6 +207,7 @@ class StoryLoop:
         self._held: Dict[int, object] = {}  # stories that are built, and what CI had when they could not go there
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
         self._hands = Hands(overseer.repo_root, overseer._git_bytes)
+        self._own = 0  # the story that the run builds itself
         self._told_alone = ""  # why one agent builds after the other all the same
         self._aside = 0  # stories in a row that need the user
 
@@ -570,13 +572,15 @@ class StoryLoop:
             if not (story or taken_up) and self._line.all:
                 continue  # the last one was merged just now, and what comes next begins from there
             if taken_up and not unfinished:
-                result = self._conclude(taken_up)
+                with self._hands_go_on(taken_up.story):
+                    result = self._conclude(taken_up)
             else:
                 if not (story and story["status"] == "doing"):
                     wanted = self._to_write_out()
                     if wanted and not (self._home() and self._write(wanted)):
                         return
-                result = self._build(story) if story else ""
+                with self._hands_go_on(story["id"]) if story else contextlib.nullcontext():
+                    result = self._build(story) if story else ""
             if result:
                 if result == "stopped":
                     return
@@ -649,7 +653,7 @@ class StoryLoop:
 
     def _for_a_hand(self, story: Story) -> bool:
         """Not what is built already, nor what is in the checkout or goes on top of another one."""
-        return story["status"] in ("todo", "doing") and not (story["built"] or story["pr"] or story["upon"]) and not (story["branch"] and story["branch"] == self.o.current_branch())
+        return story["id"] != self._own and story["status"] in ("todo", "doing") and not (story["built"] or story["pr"] or story["upon"]) and not (story["branch"] and story["branch"] == self.o.current_branch())
 
     def _to_hand_out(self) -> Optional[Tuple[int, Story]]:
         """The number of a hand that is free, and the story for it. What it has begun goes on there, also when the user wants
@@ -666,28 +670,63 @@ class StoryLoop:
         story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
         return (self._hands.free(), story) if story else None
 
-    def _hand_out(self, *, also: bool) -> None:
-        """Gives a story to a hand. With `also` the run has something to do itself, which may take an agent too."""
+    @contextlib.contextmanager
+    def _hands_go_on(self, number: int) -> Iterator[None]:
+        """While the run has this story itself. Its agent may take long, so meanwhile what the hands built is taken in the background, and
+        the next story is given out: when one of them is free, and as soon as the user wants more agents."""
+        over = threading.Event()
+
+        def look() -> None:
+            seen, ready_at = None, 0.0
+            while not over.wait(HANDS_LOOK_SECONDS):
+                if not self.o._turn_active or self._asked_to_end():
+                    continue  # the run is about to go on with what is in the checkout
+                try:
+                    self._pass_on_news()
+                    self._take_from_hands()
+                    now = self.book.stamp(), len(self._hands.busy), self._hands.starting()
+                    if now != seen and time.monotonic() >= ready_at:
+                        seen = now if self._hand_out(also=True, waits=False) else None
+                        ready_at = 0.0 if seen else time.monotonic() + SEND_AGAIN_SECONDS
+                except Exception:  # the run comes to it after this story, and says what is wrong
+                    return
+
+        self._own = number
+        thread = threading.Thread(target=look, name="overseer-hands", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            over.set()
+            thread.join()
+            self._own = 0
+
+    def _hand_out(self, *, also: bool, waits: bool = True) -> bool:
+        """Gives a story to a hand. With `also` the run has something to do itself, which may take an agent too. False when the remote
+        does not answer, which it only waits for with `waits`."""
         o = self.o
         found = self._to_hand_out() if len(self._hands.busy) + also < self.book.read()["agents"] and not self._asked_to_end() else None
         if not found:
-            return
+            return True
         number, story = found
         try:
-            while not self._fetch():
+            if not waits and o._git("fetch", "--no-tags", self._remote, self._base, timeout=60)[0] != 0:
+                return False
+            while waits and not self._fetch():
                 if not self._again_later(f"{self._remote} does not answer"):
-                    return
-            with o._spinner("", "A worktree for one more agent"):
+                    return False
+            with o._spinner("", "A worktree for one more agent") if waits else contextlib.nullcontext():
                 self._hands.begin(
                     number, story["id"], o._git("rev-parse", "--verify", f"{self._there}^{{commit}}")[1], of=self.book.read()["agents"], base=self._base, remote=self._remote, no_review=o.no_review, run_verify=o.config.run_verify,
                     cross_review=o.config.cross_review, cooldowns=o.store.get_cooldowns(o._now()), pinned=str(o.session.load().get("pinned_provider") or ""),
                 )  # fmt: skip
         except CopyProblem as exc:
             self._hands.problem = f"there is no worktree for another one: {plain_line(str(exc))}"
-            return
+            return True
         self.book.update(story["id"], status="doing", began=story["began"] or time.time(), why="", base=story["base"] or self._base, hand=number)
         self._tell_checks()
         self._show_hands()
+        return True
 
     def _show_hands(self) -> None:
         self.o.live.tell(hands=[{"hand": hand.number, "story": hand.story, "since": hand.begun_at} for hand in self._hands.busy] or None)

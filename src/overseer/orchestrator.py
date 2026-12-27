@@ -31,7 +31,7 @@ from .comments import to_answer
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
-from .hands import told_by
+from .hands import hand_roots, told_by
 from .history import Presence, done_since
 from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, take_requests
 from .messages import HOW_TO_REPLY, MessageGone, Messages, as_instruction, replies_in
@@ -55,7 +55,7 @@ from .quotas import ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
 from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
-from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start
+from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start, worktrees_at
 from .team import Team, job_of, load_team
 from .ui import (
     APP_SLUG,
@@ -1118,7 +1118,8 @@ class Overseer:
 
         With the `turn`, also what was committed on another of its `branches` meanwhile: it may work on one and
         come back, or make a worktree for it. Not on those that another worktree had checked out then (`elsewhere`;
-        an older version recorded no commit for them), nor what was committed in one of those `worktrees` since.
+        an older version recorded no commit for them), nor what was committed in one of those `worktrees` since, or in
+        that of a hand, which may have begun during the turn.
         """
         turn = turn or {}
         branches, elsewhere = turn.get("branches"), turn.get("elsewhere") or ()
@@ -1140,7 +1141,10 @@ class Overseer:
         known_records = [*records, *shared.get("pending_reviews", [])]
         waiting = {sha for record in known_records for sha in record["commits"]}
         made: Set[str] = set()
-        by_others = {*shared["recorded"], *(commits_made_in(self.repo_root, turn.get("worktrees") or ()) if moved.keys() - {here} else ())}
+        by_others = {*shared["recorded"]}
+        if moved.keys() - {here}:
+            of_hands = worktrees_at(self.repo_root, (root for root in hand_roots(self.repo_root).values() if root.resolve() != self.repo_root.resolve()))
+            by_others |= commits_made_in(self.repo_root, {*(turn.get("worktrees") or ()), *of_hands})
         for ref, (start, tip) in moved.items():
             # The Overseers of other worktrees know what they made, and git what the user did there.
             others = set() if ref == here else news[ref] & by_others

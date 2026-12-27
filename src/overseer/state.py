@@ -110,6 +110,14 @@ def _linked_worktrees(common: pathlib.Path) -> Dict[pathlib.Path, bool]:
     return found
 
 
+def worktrees_at(repo_root: pathlib.Path, roots: Iterable[pathlib.Path]) -> List[str]:
+    """The worktrees of the repository in these folders, named as in `other_worktrees`."""
+    directory = git_dir(repo_root)
+    common = _shared_file(directory).parent.parent.resolve() if directory else None
+    places = [place.resolve() for place in map(git_dir, roots) if place and common]
+    return sorted(place.relative_to(common).as_posix() for place in places if common and common in place.parents)
+
+
 def other_worktrees(repo_root: pathlib.Path) -> List[str]:
     """The other worktrees of the repository, each by its git directory under the common one ("." for the main one)."""
     directory = git_dir(repo_root)
