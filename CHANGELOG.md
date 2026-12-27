@@ -2,7 +2,7 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
-## [Unreleased]
+## [0.17.0] - 2026-12-27
 
 ### Added
 
@@ -45,19 +45,15 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
-- When an agent that builds next to another one ended early, the reason was sometimes a line of its summary. It is why it ended now.
 - A question could come back after you answered it, when the agent that asked was still working and changed what it was about, such as a drawing. The panel shows a question once the turn that asks it has ended.
 - Two stories could ask you for the same choice, when one was planned after the other. The later one waits for the first now, and goes on with what you chose there.
 - An epic whose stories are all done, with an idea of an agent left, looked as if it waited for a decision of yours. It says "Built, 1 idea left" now, and its page says that adding or dismissing the idea closes it.
 - A phone that slept or changed networks could go on showing the panel as it was before, with stories that were merged long ago still in CI. The page asks again as soon as you come back to it, and says so when the panel does not answer.
 - A story that is merged says so on its card and in its window, with the sign of a merge. Until now it had the sign of an open pull request.
 - A clip that is only there to watch, and not to choose, did not open when you pressed it.
-- When a story was merged while another one was built two places further up, GitHub saw a conflict in that one and ran no CI on it until those before it were merged. CI begins at once now.
 - A message that waited was lost when the run ended, or began again with a new version. It stays for the next run now.
 - A message was lost when nobody could work in the step that took it, or when the agent failed in it. The next step gets it.
 - A pull request that was merged just when the run ended is seen as merged by the next run, and not opened again.
-- On a computer with Windows, the checks did not find what is only in the `PATH` of the profile of Bash.
-- The line in the terminal that says what you chose in the panel left OpenCode out.
 - The text of a red notice was hard to read in the light colors.
 - The page stood still for up to a minute when an agent ran a command with a very long word in it, such as a line of thousands of dashes.
 - A script that an agent ran in a virtual environment, or with a flag of Python, has its name in the list of commands, and `make test` is no longer called a build.
@@ -499,6 +495,7 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.17.0]: https://github.com/paulohvfs/overseer/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/paulohvfs/overseer/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/paulohvfs/overseer/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/paulohvfs/overseer/compare/v0.14.1...v0.14.2
