@@ -33,6 +33,8 @@ STATE_FILES = (
     "agy_usage_cache.tmp",
     "opencode_usage_cache.json",
     "opencode_usage_cache.tmp",
+    "devin_usage_cache.json",
+    "devin_usage_cache.tmp",
     "answers.json",
     "answers.lock",
     "live.json",

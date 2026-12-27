@@ -31,12 +31,13 @@ from .quotas import CODEX_HELLO
 from .ui import BOLD, FG_GRAY, FG_GREEN, FG_YELLOW, fit, fold, format_notice, plain_line, style
 from .words import name_of, plural, sentence
 
-PROVIDERS = ("claude", "codex", "antigravity", "opencode")
+PROVIDERS = ("claude", "codex", "antigravity", "opencode", "devin")
 # What says which account it is
-_ACCOUNT = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": "HOME", "opencode": "HOME"}
+_ACCOUNT = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": "HOME", "opencode": "HOME", "devin": "HOME"}
 LOGS_IN = ("claude", "codex")
 # The others open the browser of this computer by themselves, or only log in on their own screen
-_BY_HAND = {"antigravity": "on its own screen: open `agy` in this project, type /mcp, choose {name}, and then Authenticate", "opencode": "with `opencode mcp auth {name}`, in this project and on this computer"}
+_BY_HAND = {"antigravity": "on its own screen: open `agy` in this project, type /mcp, choose {name}, and then Authenticate", "opencode": "with `opencode mcp auth {name}`, in this project and on this computer",
+            "devin": "with `devin mcp login {name}`, on this computer"}
 MAX_KEYS, MAX_WHERE = 20, 2000
 ASK_SECONDS = 20.0
 SETTLE_SECONDS = 12.0  # for a service that takes long to answer
@@ -149,7 +150,7 @@ def _last_words(text: str) -> str:
 
 def services(cli: Cli) -> List[Service]:
     """What the agent has in this project, as a turn would find it."""
-    return sorted({"claude": _of_claude, "codex": _of_codex, "antigravity": _of_antigravity, "opencode": _of_opencode}[cli.provider](cli), key=lambda s: (s.fixed, s.name.casefold()))
+    return sorted({"claude": _of_claude, "codex": _of_codex, "antigravity": _of_antigravity, "opencode": _of_opencode, "devin": _of_devin}[cli.provider](cli), key=lambda s: (s.fixed, s.name.casefold()))
 
 
 def _of_claude(cli: Cli) -> List[Service]:
@@ -195,6 +196,16 @@ def _of_antigravity(cli: Cli) -> List[Service]:
         if len(parts) == 4 and parts[2].lower() in ("enabled", "disabled"):
             rows.append(Service(parts[0], parts[3].strip(), "there" if parts[2].lower() == "enabled" else "off"))
     return rows
+
+
+def _of_devin(cli: Cli) -> List[Service]:
+    """It tells what it has and in which file, and not whether a service answers."""
+    try:
+        told = json.loads(_run(cli, "mcp", "list", "--json"))
+    except (ValueError, RecursionError) as exc:
+        raise NotConnected("it did not answer") from exc
+    rows = told if isinstance(told, list) else told.get("servers") if isinstance(told, dict) else None
+    return [Service(str(row.get("name")), _where(row), "off" if row.get("enabled") is False else "there", fixed="/.config/devin/" not in str(row.get("source"))) for row in rows or [] if isinstance(row, dict)]
 
 
 def _of_opencode(cli: Cli) -> List[Service]:
@@ -332,6 +343,11 @@ def connect(cli: Cli, service: Wanted) -> None:
             raise taken
         given = [word for name, value in service.keys for word in ("--header" if service.url else "--env", f"{name}={value}")]
         _run(cli, "mcp", "add", "--global", *given, *(["--url", service.url, service.name] if service.url else [service.name, "--", *service.command]))
+    elif cli.provider == "devin":
+        if any(s.name == service.name for s in _of_devin(cli)):  # it would be written over
+            raise taken
+        given = [word for name, value in service.keys for word in (("-H", f"{name}: {value}") if service.url else ("-e", f"{name}={value}"))]
+        _run(cli, "mcp", "add", "-s", "user", *given, service.name, *([service.url] if service.url else ["--", *service.command]))
     else:
         if any(s.name == service.name for s in _of_antigravity(cli)):  # it would be written over
             raise taken
@@ -362,7 +378,7 @@ def disconnect(cli: Cli, name: str) -> None:
         except opencode.NoAnswer as exc:
             raise NotConnected(str(exc)) from exc
         return
-    _run(cli, "mcp", "remove", name)
+    _run(cli, "mcp", "remove", *(["-s", "user"] if cli.provider == "devin" else []), name)
 
 
 # --- Logging in -----------------------------------------------------------------------------------------------------

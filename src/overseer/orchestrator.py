@@ -4056,7 +4056,7 @@ class Overseer:
                 continue
             if name == "/roles":
                 for p in SPECIALISTS.values():
-                    self._emit(f"  {p.role:<18s} claude={p.claude_model}/{p.claude_effort:<6s} codex={p.codex_effort:<6s} agy={p.agy_model:<24s} opencode={p.describe_for('opencode')}")
+                    self._emit(f"  {p.role:<18s} claude={p.claude_model}/{p.claude_effort:<6s} codex={p.codex_effort:<6s} agy={p.agy_model:<24s} opencode={p.describe_for('opencode'):<14s} devin={p.describe_for('devin')}")
                 continue
             if name == "/role":
                 target = argument.lower() or "auto"

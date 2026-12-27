@@ -26,14 +26,15 @@ _KEYS = {
     "codex": ("CODEX_API_KEY",),
     "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "opencode": ("OPENCODE_API_KEY",),
+    "devin": ("WINDSURF_API_KEY",),
 }
 
 # How it is asked, and how the line that tells begins
-_ASKED = {"antigravity": (("login", "--status"), ""), "opencode": (("auth", "list", "--standalone"), "OpenCode ")}
+_ASKED = {"antigravity": (("login", "--status"), ""), "opencode": (("auth", "list", "--standalone"), "OpenCode "), "devin": (("auth", "status"), "Email")}
 
 
 def signed_in_as(provider: str, config: OverseerConfig, env: Mapping[str, str]) -> str:
-    """`env` is the one that the agent gets. Asking agy or opencode takes a second or two, and the others only a file."""
+    """`env` is the one that the agent gets. Asking agy, opencode or devin takes a second or two, and the others only a file."""
     if any(env.get(key, "").strip() for key in _KEYS.get(provider, ())):
         return ""
     if provider == "claude":
@@ -88,4 +89,4 @@ def _told_by(provider: str, words: Sequence[str], begins: str, config: OverseerC
         code, said = ask_cli(asked, binary, *words)
     except (OSError, subprocess.SubprocessError):
         return ""
-    return _address(next((line for line in said.splitlines() if line.startswith(begins) and _address(line)), "")) if code == 0 else ""
+    return _address(next((line for line in said.splitlines() if line.strip().startswith(begins) and _address(line)), "")) if code == 0 else ""

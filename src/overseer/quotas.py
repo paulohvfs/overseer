@@ -1,4 +1,4 @@
-"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, and OpenCode, which has a month too."""
+"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, OpenCode, which has a month too, and Devin, which only tells what is free."""
 
 from __future__ import annotations
 
@@ -17,15 +17,17 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 
 from .accounts import keep_told, keep_usage, measured_as, told_usage
 from .config import OverseerConfig
 from .costs import Cost
-from .live import user_state_dir
+from .live import load_tuning, user_state_dir
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
 from .providers import signals_held, start_process, stop_process_tree
+from .specialists import SPECIALISTS
 from .state import finite_number, make_state_dir
+from .words import name_of
 
 DEFAULT_FIVE_HOUR_LIMIT_PCT = 80.0
 DEFAULT_WEEKLY_LIMIT_PCT = 90.0
@@ -69,6 +71,7 @@ class ProviderQuota:
     costs: Dict[str, Cost] = dataclasses.field(default_factory=dict)  # by job, once some turns were measured
     lately: Dict[str, List[float]] = dataclasses.field(default_factory=dict)  # by job, when its last turns ended
     account: str = ""  # where its CLI keeps the login
+    free: bool = False  # what it works with here takes nothing of a quota
 
     @property
     def measured_as(self) -> str:
@@ -148,6 +151,7 @@ class ProviderQuota:
             "headroom_pct_per_h": round(self.headroom_per_hour(now), 3) if self.weekly else None,
             "balance_score": round(self.balance_score(now), 3) if self.weekly else None,
             "five_hour": dataclasses.asdict(self.five_hour) if self.five_hour else None,
+            "free": self.free,
             "weekly": dataclasses.asdict(self.weekly) if self.weekly else None,
             **({"monthly": dataclasses.asdict(self.monthly)} if self.monthly else {}),
             "cooldown_until": self.cooldown_until,
@@ -205,6 +209,7 @@ def _classify(
     weekly_limit_pct: float = DEFAULT_WEEKLY_LIMIT_PCT,
     read_at: Optional[float] = None,
     monthly: Optional[WindowQuota] = None,
+    free: bool = False,
 ) -> ProviderQuota:
     common: Dict[str, Any] = dict(
         read_at=read_at,
@@ -215,11 +220,14 @@ def _classify(
         cooldown_until=cooldown_until,
         five_hour_limit_pct=five_hour_limit_pct,
         weekly_limit_pct=weekly_limit_pct,
+        free=free,
     )
     if not preflight_ok:
         return ProviderQuota(provider=provider, status="unavailable", reason=preflight_reason or "preflight failed", **common)
     if cooldown_until and cooldown_until > now:
         return ProviderQuota(provider=provider, status="cooldown", reason="in rate-limit cooldown", **common)
+    if free:
+        return ProviderQuota(provider=provider, status="available", reason="its model is free", **common)
     if five_hour is None and weekly is None:
         return ProviderQuota(provider=provider, status="no_data", reason=no_data_reason, **common)
     reported = []
@@ -611,6 +619,17 @@ def parse_opencode_usage(raw_json: str, now: float) -> Windows:
     return found[0], found[1], found[2]
 
 
+def parse_devin_models(raw_json: str, now: float) -> Windows:
+    """It has no way to ask for its usage. What it lists are its models, and which of them are free."""
+    free_models(raw_json)
+    return None, None, None
+
+
+def free_models(raw_json: str) -> FrozenSet[str]:
+    variants = [variant for family in json.loads(raw_json)["families"] for variant in family.get("variants") or ()]
+    return frozenset(str(v.get("model_uid")) for v in variants if str(v.get("cost_tier")).lower() == "free")
+
+
 class Asked(NamedTuple):
     """A CLI that tells its usage when it is asked, and not in its turns."""
 
@@ -622,6 +641,7 @@ class Asked(NamedTuple):
 _ASKED = {
     "antigravity": Asked("agy", ("usage", "--json"), lambda raw, now: (*parse_agy_usage_json(raw, now), None)),
     "opencode": Asked("opencode", ("api", "--standalone", "get", "/api/experimental/usage/limits"), parse_opencode_usage),
+    "devin": Asked("devin", ("models", "list", "--format", "json"), parse_devin_models),
 }
 
 
@@ -700,9 +720,11 @@ def read_asked_quota(
     runner: Optional[UsageRunner] = None,
     binary: str = "",
     unreadable: str = "",
+    models: Collection[str] = (),
     wait: bool = True,
 ) -> ProviderQuota:
-    """Of a CLI that is in `_ASKED`. `unreadable` is why the usage may not be asked for, when it may not. Without `wait`, a reading of up to
+    """Of a CLI that is in `_ASKED`. `unreadable` is why the usage may not be asked for, when it may not. `models` are those that it
+    works with, for one that tells which are free. Without `wait`, a reading of up to
     AGY_LAST_READING_SECONDS serves, and one older than AGY_CACHE_TTL_SECONDS is renewed in the background."""
     ts = time.time() if now is None else now
     asked = _ASKED[provider]
@@ -743,11 +765,20 @@ def read_asked_quota(
         return classify(no_data_reason=failed)
     try:
         windows = asked.parse(str(entry.get("raw", "")), ts)
+        free = bool(models) and set(models) <= free_models(str(entry.get("raw", "")))
     except NoPlan as exc:
         return classify(preflight_ok=False, preflight_reason=str(exc))
     except Exception as exc:  # the cache is a file, which anything may have written
         return classify(no_data_reason=f"failed to parse {asked.called} usage: {exc}")
-    return classify(*windows, stale=bool(failed), read_at=entry["raw_at"])
+    return classify(*windows, stale=bool(failed), read_at=entry["raw_at"], free=free, no_data_reason=f"{name_of(provider)} does not tell how much is left")
+
+
+def _devin_models(config: OverseerConfig, env: Dict[str, str]) -> FrozenSet[str]:
+    """All that it may work with here, whatever its next turn is."""
+    if chosen := env.get("OVERSEER_DEVIN_MODEL"):
+        return frozenset((chosen,))
+    tuning = load_tuning(config.repo_root).get("devin", {})
+    return frozenset(profile.tuned_for("devin", tuning.get(profile.role, {})).devin_model for profile in SPECIALISTS.values())
 
 
 def collect_all_quotas(
@@ -761,6 +792,7 @@ def collect_all_quotas(
     now: Optional[float] = None,
     agy_runner: Optional[UsageRunner] = None,
     opencode_runner: Optional[UsageRunner] = None,
+    devin_runner: Optional[UsageRunner] = None,
     wait: bool = True,
 ) -> Dict[str, ProviderQuota]:
     """`wait` is for the answers of the CLIs, which may take ASK_TIMEOUT_SECONDS: see `read_asked_quota` and
@@ -796,6 +828,7 @@ def collect_all_quotas(
             runner=runner,
             binary=binary,
             unreadable=unreadable,
+            models=_devin_models(config, env) if name == "devin" else (),
             wait=wait,
         )
 
@@ -828,6 +861,8 @@ def collect_all_quotas(
     quotas["antigravity"] = asked("antigravity", agy_runner)
     if "opencode" in envs or "opencode" in pf:  # the preflight leaves it out where it is not installed
         quotas["opencode"] = asked("opencode", opencode_runner)
+    if "devin" in envs or "devin" in pf:
+        quotas["devin"] = asked("devin", devin_runner)
     # Registered custom providers reach this point through the preflight report. Overseer has no
     # way to read their usage, so they are routable without telemetry.
     for name in (*envs, *pf):

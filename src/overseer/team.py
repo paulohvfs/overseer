@@ -15,9 +15,9 @@ from .specialists import get_specialist
 from .words import name_of
 
 JOBS = ("build", "review")
-# What an agent does not get until the user says so. OpenCode runs the models of many makers, and a wrong review costs less
-# than a wrong build.
-AT_FIRST: Mapping[str, FrozenSet[str]] = {"opencode": frozenset({"build"})}
+# What an agent does not get until the user says so. OpenCode runs the models of many makers, Devin one of its own that is new,
+# and a wrong review costs less than a wrong build.
+AT_FIRST: Mapping[str, FrozenSet[str]] = {"opencode": frozenset({"build"}), "devin": frozenset({"build"})}
 TEAM_NAME = "team.json"
 
 

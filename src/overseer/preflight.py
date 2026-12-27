@@ -13,9 +13,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from .config import OverseerConfig, ProviderSettings
 from .providers import ADAPTER_REGISTRY
 
-NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode"}
+NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode", "devin": "devin"}
 # Nobody hears of these while they are not installed, unless overseer.json names them.
-EXTRA = ("opencode",)
+EXTRA = ("opencode", "devin")
 
 
 @dataclasses.dataclass
@@ -294,7 +294,7 @@ def run_preflight(
         CheckResult(
             "any_provider",
             bool(ready),
-            "at least one agent CLI available" if ready else "no agent CLI found in PATH (install claude, codex, agy, or opencode)",
+            "at least one agent CLI available" if ready else "no agent CLI found in PATH (install claude, codex, agy, opencode, or devin)",
             fatal=True,
         )
     )

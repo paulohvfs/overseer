@@ -4,7 +4,7 @@ Read the first four parts before your first run. The rare cases are folded.
 
 ## Agents run without permission prompts
 
-Overseer starts `claude` with `--permission-mode bypassPermissions` for every role that may write (including a plain prompt), and `agy` with `--dangerously-skip-permissions` and `opencode` with `--auto` for every role, reviews included. A review of OpenCode runs as its agent `plan`, which can run commands and has no tools to write files.
+Overseer starts `claude` with `--permission-mode bypassPermissions` for every role that may write (including a plain prompt), and `agy` with `--dangerously-skip-permissions` `opencode` with `--auto` and `devin` in its mode `bypass` for every role, reviews included. A review of OpenCode runs as its agent `plan`, and one of Devin as its agent `review`. Both can run commands and have no tools to write files.
 
 `codex` runs in the sandbox of the role (`read-only` for reviews), unless you set `OVERSEER_CODEX_SANDBOX` in your environment, which applies to every role.
 
@@ -178,6 +178,6 @@ The device then asks the panel what happened, over your own network; when it can
 
 Alerts need the `openssl` command, which macOS and most Linux systems have.
 
-**The keys and logins of the services that you connect** are kept by each CLI, where it keeps them without Overseer. A key that you type in the panel goes to the CLI and is not kept. It goes in a way that other programs cannot see, except with Antigravity and OpenCode, whose commands take a key only on the command line, where the other programs of this computer can read it for a moment. For a login, Overseer starts the login of the CLI, shows you its link, and hands back the address that you paste to it, on this computer only.
+**The keys and logins of the services that you connect** are kept by each CLI, where it keeps them without Overseer. A key that you type in the panel goes to the CLI and is not kept. It goes in a way that other programs cannot see, except with Antigravity, OpenCode and Devin, whose commands take a key only on the command line, where the other programs of this computer can read it for a moment. For a login, Overseer starts the login of the CLI, shows you its link, and hands back the address that you paste to it, on this computer only.
 
-**The email address of each account** comes from the login file of `claude` and of `codex`, from `agy login --status`, and from `opencode auth list`. The panel shows it, and Overseer does not keep it or send it anywhere else.
+**The email address of each account** comes from the login file of `claude` and of `codex`, from `agy login --status`, from `opencode auth list`, and from `devin auth status`. The panel shows it, and Overseer does not keep it or send it anywhere else.

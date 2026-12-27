@@ -1,7 +1,7 @@
 // The panel. What agents write is only ever put in the page as text, never as markup.
 
 const POLL_MS = 1500;
-const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
+const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', devin: 'Devin' };
 const ROLES = {
   chat: 'Assistant', implement: 'Builder', implement_strong: 'Senior builder', review: 'Reviewer', re_review: 'Fix reviewer',
   final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner',
@@ -211,7 +211,7 @@ function paintList(node, items) {
 // --- The characters, one for each agent. In the playful look what it wears and holds is its role.
 const art = {};
 async function loadArt() {
-  const names = ['claude', 'codex', 'antigravity', 'opencode', 'other', 'overseer', 'gear', 'icons'];
+  const names = ['claude', 'codex', 'antigravity', 'opencode', 'devin', 'other', 'overseer', 'gear', 'icons'];
   await Promise.all(names.map(async (name) => {
     const text = await (await fetch(`/art/${name}.svg`)).text();
     art[name] = document.importNode(new DOMParser().parseFromString(text, 'image/svg+xml').documentElement, true);
@@ -1742,7 +1742,7 @@ function drawTeam(o) {
 // How much of each window is used, where even use would be by now, and when it ends. Only what is out of the usual gets words.
 function limitRows(quota, limits) {
   const all = WINDOWS.filter(([key]) => quota[key]);
-  if (!all.length) return h('p', { class: 'soft small' }, quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
+  if (!all.length) return h('p', { class: 'soft small' }, quota.free ? 'Its model is free, so it has no limit of 5 hours or week' : quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
   return all.map(([key, name], i) => {
     const w = quota[key], limit = limits[key], full = w.used >= limit, even = evenness(w, limit);
     const ends = !full && w.pace?.limit_at, step = ends && ends - now() < 12 * 3600 ? 300 : 3600;
@@ -1949,7 +1949,7 @@ function bury(o, a) {
 function revive(o, a) {
   return h('button', { class: 'btn coin', title: `Bring ${nameOf(a.name)} back`, 'data-k': `${a.name}-revive`, onclick: () => act(() => call('/api/plan', { project: o.id, agent: a.name, paid: true }), GONE[look].back(nameOf(a.name))) }, look === 'pro' ? icon('i-again') : h('i'), GONE[look].button);
 }
-const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.', opencode: 'It reached the end of the file.' };
+const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.', opencode: 'It reached the end of the file.', devin: 'It closed its last ticket.' };
 const GONE = {
   pro: { sign: 'Retired', rail: 'Retired', all: 'Every agent is retired. Bring one back to go on.', button: 'Bring back', bye: (name) => `${name} is retired`, back: (name) => `${name} is back`, words: (name) => `${nameOf(name)} is retired.` },
   playful: { sign: 'R.I.P.', rail: 'Rest in peace', all: 'Everyone is dead. Insert a coin to bring one back.', button: 'Insert coin', bye: (name) => `Rest in peace, ${name}`, back: (name) => `${name} is back from the dead`, words: (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}` },

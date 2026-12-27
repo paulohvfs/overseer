@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Your AI coding subscriptions, working as one team.</strong><br>
-  Overseer runs <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Google Antigravity</strong> and <strong>OpenCode</strong> on your repository.<br>
+  Overseer runs <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Google Antigravity</strong>, <strong>OpenCode</strong> and <strong>Devin</strong> on your repository.<br>
   One writes, another reviews, and when one runs out of quota the next takes over.
 </p>
 
@@ -32,7 +32,7 @@
 
 ## Install
 
-You need Python 3.10 or newer, and at least one of `claude`, `codex`, `agy` and `opencode`, logged in. OpenCode needs the plan [OpenCode Go](docs/configuration.md#opencode).
+You need Python 3.10 or newer, and at least one of `claude`, `codex`, `agy`, `opencode` and `devin`, logged in. OpenCode needs the plan [OpenCode Go](docs/configuration.md#opencode). Devin also reads what you wrote for other agents, [until you switch that off](docs/configuration.md#devin).
 
 ```bash
 git clone https://github.com/paulohvfs/overseer && cd overseer
@@ -106,6 +106,6 @@ The tests use fake agents only, and ignore your Git configuration and your accou
 
 ---
 
-Claude, Codex, Antigravity and OpenCode are names and marks of Anthropic, OpenAI, Google and the makers of OpenCode. Overseer is an independent project, not connected with these companies. Its characters are its own drawings, inspired by theirs.
+Claude, Codex, Antigravity, OpenCode and Devin are names and marks of Anthropic, OpenAI, Google, the makers of OpenCode, and Cognition. Overseer is an independent project, not connected with these companies. Its characters are its own drawings, inspired by theirs.
 
 [What changed in each version](CHANGELOG.md) · [MIT license](LICENSE)

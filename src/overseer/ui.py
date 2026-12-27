@@ -57,6 +57,7 @@ PROVIDER_COLORS = {
     "codex": FG_BLUE,
     "antigravity": FG_GREEN,
     "opencode": FG_WHITE,
+    "devin": "\033[38;5;39m",  # between the blue of Codex and the one of Overseer
 }
 
 PROVIDER_ICONS = {
@@ -64,6 +65,7 @@ PROVIDER_ICONS = {
     "codex": "◈",
     "antigravity": "❖",
     "opencode": "▣",
+    "devin": "⬢",
 }
 
 MAX_RULE_COLUMNS = 100

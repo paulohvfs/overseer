@@ -113,7 +113,7 @@ Under each story is what was said about it, by you and by the agents. A card on 
 **Yours.** Write one in the window of the story, or with `/stories comment 7 Keep the stars small`. What you ask for there is part of the story:
 
 - A story that nobody has begun: the agent that builds it reads your comment first.
-- One that an agent works on: Claude and Codex read it while they work, as soon as the command that they are in ends. Antigravity and OpenCode get it in the next step.
+- One that an agent works on: Claude and Codex read it while they work, as soon as the command that they are in ends. The others get it in the next step.
 - One that waits for CI or for the merge: an agent reads it before anything is merged, and what it changes is checked and reviewed again. If another story is being built just then, that one is finished first.
 - One that is done: the comment only stays there. To have something changed, add a story.
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import json
 import os
 import pathlib
 import re
@@ -14,7 +16,7 @@ from .config import OverseerConfig
 from .live import read_json
 from .preflight import inside_repo, inspection_binary, inspection_env
 from .providers import ACCOUNT
-from .specialists import EFFORTS, SPECIALISTS, split_agy_model
+from .specialists import EFFORTS, SPECIALISTS, plain_model, split_agy_model
 
 MAX_TEXT_BYTES = 400_000
 MODELS_TIMEOUT_SECONDS = 20
@@ -115,6 +117,8 @@ def _account(provider: str, config: OverseerConfig, env: Dict[str, str]) -> path
         return config.codex_home_dir(env=env)
     if provider == "opencode":
         return opencode.config_file(env).parent
+    if provider == "devin":
+        return pathlib.Path(env.get("HOME") or pathlib.Path.home()) / ".config" / "devin"
     return pathlib.Path(env.get("HOME") or pathlib.Path.home()) / ".gemini"
 
 
@@ -143,7 +147,22 @@ def skills_of(provider: str, config: OverseerConfig, env: Dict[str, str], withou
         found += _skills_in(root / ".agents" / "skills", "This project")
         found += _skills_in(account / "skills", "Yours")
         found += _skills_in(shared, "Shared by your agents")
+    elif provider == "devin":
+        found += _skills_in(root / ".devin" / "skills", "This project")
+        found += _skills_in(root / ".agents" / "skills", "This project")
+        found += _skills_in(account / "skills", "Yours")
+        found += _skills_in(shared, "Shared by your agents")
     return found
+
+
+def _of_claude_for_devin(root: pathlib.Path, account: pathlib.Path, env: Dict[str, str]) -> List[Tuple[pathlib.Path, str]]:
+    """Devin reads those of Claude Code too, until its own settings say that it does not."""
+    chosen = read_json(account / "config.json")
+    others = chosen.get("read_config_from") if isinstance(chosen, dict) else None
+    if isinstance(others, dict) and others.get("claude") is False:
+        return []
+    home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
+    return [(home / ".claude" / "CLAUDE.md", "For every project"), (root / "CLAUDE.md", "This project")]
 
 
 def instructions_of(provider: str, config: OverseerConfig, env: Dict[str, str]) -> List[Text]:
@@ -154,6 +173,7 @@ def instructions_of(provider: str, config: OverseerConfig, env: Dict[str, str]) 
         "codex": [(account / "AGENTS.override.md", "For every project"), (account / "AGENTS.md", "For every project"), (root / "AGENTS.override.md", "This project"), (root / "AGENTS.md", "This project")],
         "antigravity": [(account / "GEMINI.md", "For every project"), (root / "GEMINI.md", "This project"), (root / "AGENTS.md", "This project"), *((p, "This project") for p in sorted((root / ".agents" / "rules").glob("*.md")))],
         "opencode": [(account / "AGENTS.md", "For every project"), (root / "AGENTS.md", "This project")],
+        "devin": [(account / "AGENTS.md", "For every project"), (root / "AGENTS.md", "This project"), *((p, "This project") for p in sorted((root / ".devin" / "rules").glob("*.md"))), *_of_claude_for_devin(root, account, env)],
     }.get(provider, [])
     found = [Text(path.name, path, group) for path, group in places if path.is_file()]
     for role, relative in config.agent_files.items():
@@ -190,7 +210,7 @@ def models_of(provider: str, config: OverseerConfig, env: Dict[str, str]) -> Mod
         return [{"id": "", "label": f"{own['label']} (from Codex's settings)" if own else "Codex's own choice", "efforts": list(efforts)}, *models]
     if provider == "antigravity":
         return _agy_models(config, env)
-    return _opencode_models(config, env) if provider == "opencode" else []
+    return _opencode_models(config, env) if provider == "opencode" else _devin_models(config, env) if provider == "devin" else []
 
 
 def _opencode_models(config: OverseerConfig, env: Dict[str, str]) -> Models:
@@ -202,6 +222,28 @@ def _opencode_models(config: OverseerConfig, env: Dict[str, str]) -> Models:
         except opencode.NoAnswer:
             pass
     return []
+
+
+def _devin_models(config: OverseerConfig, env: Dict[str, str]) -> Models:
+    safe = inspection_env("devin", config, env)
+    binary = inspection_binary("devin", config, safe)
+    told: Any = None
+    if binary and not inside_repo(os.path.join(safe.get("HOME", "/"), "file"), config.repo_root):
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, RecursionError):
+            told = json.loads(subprocess.run([binary, "models", "list", "--format", "json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_TIMEOUT_SECONDS, env=safe, cwd="/", check=False).stdout)
+    listed = [{**variant, "of": family} for family in (told.get("families") if isinstance(told, dict) else None) or [] for variant in family.get("variants") or []]
+    names = {str(v["model_uid"]): v for v in listed if v.get("model_uid")} or {profile.devin_model: {} for profile in SPECIALISTS.values()}
+    families: Dict[str, Dict[str, Any]] = {}
+    for name, variant in names.items():
+        family, effort = split_agy_model(name)
+        if effort:
+            maker = variant.get("of") or {}
+            called = str(maker.get("family_label") or "") if maker.get("family_uid") == family else ""
+            free = ", free" if str(variant.get("cost_tier")).lower() == "free" else ""
+            families.setdefault(family, {"id": family, "label": f"{called or plain_model(family)}{free}", "efforts": []})["efforts"].append(effort)
+    for entry in families.values():
+        entry["efforts"].sort(key=EFFORTS.index)
+    return list(families.values())
 
 
 def _agy_models(config: OverseerConfig, env: Dict[str, str]) -> Models:

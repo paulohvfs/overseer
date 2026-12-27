@@ -27,6 +27,7 @@ _POLL_SECONDS = 0.1
 INSTALL = {
     "claude": "https://code.claude.com/docs/en/setup", "codex": "https://developers.openai.com/codex/cli",
     "antigravity": "https://antigravity.google/docs/cli", "opencode": "https://opencode.ai/docs",
+    "devin": "https://docs.devin.ai/cli",
 }
 
 

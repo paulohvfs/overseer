@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -16 284 256" role="img" aria-label="Devin, a honeycomb with a face">
+  <g class="m-all">
+    <g class="m-head">
+      <g><path d="M68.0 98.0L120.0 68.0" stroke="#3969CA" stroke-width="33" stroke-linecap="round" fill="none"/><path d="M172.0 98.0L172.0 158.0" stroke="#21C19A" stroke-width="33" stroke-linecap="round" fill="none"/><path d="M120.0 188.0L68.0 158.0" stroke="#0294DE" stroke-width="33" stroke-linecap="round" fill="none"/><path d="M120.0 42.0 L142.5 55.0 L142.5 81.0 L120.0 94.0 L97.5 81.0 L97.5 55.0Z" fill="#3969CA" stroke="#3969CA" stroke-width="14" stroke-linejoin="round"/><path d="M172.0 72.0 L194.5 85.0 L194.5 111.0 L172.0 124.0 L149.5 111.0 L149.5 85.0Z" fill="#21C19A" stroke="#21C19A" stroke-width="14" stroke-linejoin="round"/><path d="M172.0 132.0 L194.5 145.0 L194.5 171.0 L172.0 184.0 L149.5 171.0 L149.5 145.0Z" fill="#21C19A" stroke="#21C19A" stroke-width="14" stroke-linejoin="round"/><path d="M120.0 162.0 L142.5 175.0 L142.5 201.0 L120.0 214.0 L97.5 201.0 L97.5 175.0Z" fill="#0294DE" stroke="#0294DE" stroke-width="14" stroke-linejoin="round"/><path d="M68.0 132.0 L90.5 145.0 L90.5 171.0 L68.0 184.0 L45.5 171.0 L45.5 145.0Z" fill="#0294DE" stroke="#0294DE" stroke-width="14" stroke-linejoin="round"/><path d="M68.0 72.0 L90.5 85.0 L90.5 111.0 L68.0 124.0 L45.5 111.0 L45.5 85.0Z" fill="#3969CA" stroke="#3969CA" stroke-width="14" stroke-linejoin="round"/></g><path d="M106.0 60.0L120.0 52.0" stroke="#a9c4ff" stroke-width="6" stroke-linecap="round" fill="none" opacity=".8"/>
+      <path d="M120.0 87.0 L155.5 107.5 L155.5 148.5 L120.0 169.0 L84.5 148.5 L84.5 107.5Z" fill="#17a583" stroke="#17a583" stroke-width="18" stroke-linejoin="round"/><path d="M120.0 87.0 L152.9 106.0 L152.9 144.0 L120.0 163.0 L87.1 144.0 L87.1 106.0Z" fill="#2bd3a9" stroke="#2bd3a9" stroke-width="18" stroke-linejoin="round"/>
+      <g class="m-eyes"><ellipse cx="103" cy="122" rx="8.5" ry="10.5" fill="#0d2b3a"/><circle cx="106" cy="118" r="3.2" fill="#fff"/><ellipse cx="137" cy="122" rx="8.5" ry="10.5" fill="#0d2b3a"/><circle cx="140" cy="118" r="3.2" fill="#fff"/></g>
+      <g class="m-lids" fill="none" stroke="#0d2b3a" stroke-width="4" stroke-linecap="round"><path d="M93 122q10 8 20 0"/><path d="M127 122q10 8 20 0"/></g>
+      <path class="m-mouth" d="M110 146q10 10 20 0" fill="none" stroke="#0d2b3a" stroke-width="4" stroke-linecap="round"/>
+      <g class="m-dead"><path d="M96 114l14 14m0 -14l-14 14M130 114l14 14m0 -14l-14 14" fill="none" stroke="#0d2b3a" stroke-width="5.500" stroke-linecap="round"/><path d="M114 148v9q6 9 12 0v-9Z" fill="#ff8fa3"/></g>
+      <g data-slot="hat" transform="translate(120 43) scale(.860)"/><g data-slot="ears" transform="translate(120 128) scale(1.340)"/>
+    </g>
+    <g class="m-arm">
+      <path d="M193 166q14 10 26 2" fill="none" stroke="#17a583" stroke-width="14" stroke-linecap="round"/>
+      <g data-slot="tool" transform="translate(221 162) rotate(16)"/>
+      <circle cx="220" cy="165" r="10" fill="#5fe3c2"/>
+    </g>
+  </g>
+</svg>

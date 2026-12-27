@@ -116,7 +116,7 @@ class OverseerConfig:
     cross_review: bool = True
     five_hour_limit_pct: float = 80.0
     weekly_limit_pct: float = 90.0
-    provider_timeout_seconds: int = 1800
+    provider_timeout_seconds: int = 3600
     verify_timeout_seconds: int = 1800
     rate_limit_cooldown_seconds: float = 1800.0
     max_consecutive_failures: int = 2
@@ -294,7 +294,7 @@ def load_config(repo_root: pathlib.Path) -> OverseerConfig:
         cross_review=_as_bool(data, "cross_review", True),
         five_hour_limit_pct=_as_number(data, "five_hour_limit_pct", 80.0, minimum=0),
         weekly_limit_pct=_as_number(data, "weekly_limit_pct", 90.0, minimum=0),
-        provider_timeout_seconds=int(_as_number(data, "provider_timeout_seconds", 1800, minimum=1)),
+        provider_timeout_seconds=int(_as_number(data, "provider_timeout_seconds", 3600, minimum=1)),
         verify_timeout_seconds=int(_as_number(data, "verify_timeout_seconds", 1800, minimum=1)),
         rate_limit_cooldown_seconds=_as_number(data, "rate_limit_cooldown_seconds", 1800.0, minimum=0),
         max_consecutive_failures=int(_as_number(data, "max_consecutive_failures", 2, minimum=1)),

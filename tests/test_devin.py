@@ -1,0 +1,242 @@
+"""Devin: its turns, which models of it are free, what it brings along, and its services."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from typing import Any, Dict, List
+from unittest import mock
+
+from overseer import connections
+from overseer.about import instructions_of, models_of, skills_of
+from overseer.activity import TurnLog
+from overseer.config import OverseerConfig
+from overseer.connections import Wanted, connect, disconnect, services
+from overseer.live import save_tuning
+from overseer.preflight import run_preflight
+from overseer.providers import DevinAdapter, ProviderResult
+from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas
+from overseer.router import select_provider
+from overseer.specialists import get_specialist, plain_model
+from overseer.team import load_team
+from overseer.words import why
+
+from .helpers import NOW, agy_json, system_path
+
+FAKE = pathlib.Path(__file__).with_name("fake_devin.py")
+
+
+def says(text: str, message: str = "m1") -> Dict[str, Any]:
+    return {"sessionUpdate": "agent_message_chunk", "messageId": message, "content": {"type": "text", "text": text}}
+
+
+def tool(name: str, kind: str, given: Dict[str, Any], **more: Any) -> List[Dict[str, Any]]:
+    return [{"sessionUpdate": "tool_call", "toolCallId": name, "title": f"Use {name}", "kind": kind, "status": "in_progress", "rawInput": given},
+            {"sessionUpdate": "tool_call_update", "toolCallId": name, "status": "completed", **more}]
+
+
+def question(kind: str) -> Dict[str, Any]:
+    return {"ask": {"toolCall": {"toolCallId": "t9", "kind": kind}, "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}}
+
+
+def models(**tiers: str) -> str:
+    def family(uid: str, label: str) -> Dict[str, Any]:
+        return {"family_label": label, "family_uid": uid, "variants": [{"model_uid": f"{uid}-{effort}", "label": label, "cost_tier": tiers.get(uid.replace("-", "_"), "")} for effort in ("low", "medium", "high", "xhigh", "max")]}
+
+    return json.dumps({"families": [family("swe-2-1", "SWE-2.1"), family("claude-opus-5-6", "Claude Opus 5.6")]})
+
+
+class Here(unittest.TestCase):
+    """A repository and a home, with a stand-in for Devin in the PATH."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name).resolve()
+        self.repo, self.home, self.bin, self.says = (self.root / name for name in ("repo", "home", "bin", "says"))
+        for directory in (self.repo, self.home, self.bin, self.says):
+            directory.mkdir()
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.binary = self.bin / "devin"
+        self.binary.write_text(f"#!{sys.executable}\n{FAKE.read_text(encoding='utf-8')}", encoding="utf-8")
+        self.binary.chmod(0o755)
+        self.config = OverseerConfig(repo_root=self.repo)
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{system_path()}", "HOME": str(self.home), "FAKE_DEVIN": str(self.says)}
+
+    def tell(self, name: str, what: Any) -> None:
+        (self.says / name).write_text(what if isinstance(what, str) else json.dumps(what), encoding="utf-8")
+
+    def calls(self) -> List[Dict[str, Any]]:
+        return [json.loads(line) for line in (self.says / "calls").read_text(encoding="utf-8").splitlines()]
+
+    def asked(self) -> Dict[str, Any]:
+        return {call["asked"]: call["given"] for call in self.calls() if "asked" in call}
+
+    def answers(self) -> List[str]:
+        return [call["answer"]["outcome"].get("optionId", call["answer"]["outcome"]["outcome"]) for call in self.calls() if "answer" in call]
+
+    def turn(self, role: str = "review", **tuning: str) -> ProviderResult:
+        adapter = DevinAdapter(self.repo, self.env)
+        adapter.binary, adapter.tuning = str(self.binary), {role: tuning} if tuning else {}
+        prompt, self.out = self.root / "prompt.md", self.root / "out" / "turn-out.md"
+        prompt.write_text("Check this", encoding="utf-8")
+        return adapter.run(role, prompt, self.out, timeout=30)
+
+    def quota(self) -> ProviderQuota:
+        return collect_all_quotas(self.config, home_dir=self.home, provider_envs={"devin": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))["devin"]
+
+
+class TestATurn(Here):
+    def test_a_review(self) -> None:
+        self.tell("updates", [says("I read the diff first."), *tool("t1", "execute", {"command": "git show HEAD"}), says("OVERSEER_REVIEW: ", "m2"), says("APPROVED", "m2")])
+        result = self.turn()
+        self.assertEqual(result.status, "DONE", result.reason)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "OVERSEER_REVIEW: APPROVED")
+        self.assertEqual(self.calls()[0]["words"], ["acp", "--process-model=in-process", "--model", "swe-2-1-high", "--agent-type", "review"])
+        asked = self.asked()
+        self.assertEqual((asked["session/new"]["cwd"], asked["session/set_mode"]["modeId"]), (str(self.repo), "bypass"))
+        self.assertEqual(asked["session/prompt"]["prompt"], [{"type": "text", "text": "Check this"}])
+
+    def test_a_build_with_the_model_that_the_user_chose(self) -> None:
+        self.tell("updates", [question("edit"), says("Done")])
+        self.turn("implement", model="glm-5-3", effort="max")
+        self.assertEqual(self.calls()[0]["words"][2:], ["--model", "glm-5-3-max"])
+        self.assertEqual(self.answers(), ["yes"])
+
+    def test_who_only_reads_may_run_commands_and_not_edit(self) -> None:
+        self.tell("updates", [question("execute"), question("edit"), question("delete"), says("Done")])
+        self.turn()
+        self.assertEqual(self.answers(), ["yes", "no", "no"])
+
+    def test_the_steps_are_in_the_log(self) -> None:
+        self.tell("updates", [says("I look around."), *tool("t1", "read", {"file_path": "src/app.py"}), *tool("t2", "execute", {"command": "make test"}, rawOutput={"exitCode": 2}), says("Done", "m2")])
+        self.turn()
+        log = TurnLog(pathlib.Path(f"{self.out}.log"), "devin")
+        log.refresh()
+        self.assertEqual([entry["label"] for entry in log.entries], ["I look around.", "Reading app.py", "Running test suite"])
+        self.assertEqual([entry.get("ok") for entry in log.entries], [None, True, False])
+
+    def test_what_another_session_says_is_not_its_answer(self) -> None:
+        self.tell("updates", [says("Mine"), {**says("Of a helper", "m9"), "session": "other"}])
+        self.turn()
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "Mine")
+
+    def test_why_it_stopped(self) -> None:
+        used_up = {"error": {"code": -32011, "message": "Quota exhausted.", "data": {"cognition.ai/errorKind": "resource_exhausted", "cognition.ai/retryable": True}}}
+        for name, ends, status in (
+            ("ends", used_up, "RATE_LIMIT"),
+            ("ends", {"result": {"stopReason": "end_turn", "_meta": {"cognition.ai/outcome": "free_model_limit"}}}, "RATE_LIMIT"),
+            ("session", {"error": {"code": -32000, "message": "Authentication required", "data": {"kind": "auth_required"}}}, "AUTH_ERROR"),
+            ("ends", {"result": {"stopReason": "refusal"}}, "CRASH"),
+        ):
+            with self.subTest(ends=ends):
+                for old in ("ends", "session"):
+                    (self.says / old).unlink(missing_ok=True)
+                self.tell(name, ends)
+                result = self.turn()
+                self.assertEqual(result.status, status, result.reason)
+
+
+class TestItsQuota(Here):
+    def test_a_free_model_has_no_limit(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        quota = self.quota()
+        self.assertEqual((quota.status, quota.free, quota.five_hour, quota.weekly), ("available", True, None, None))
+
+    def test_a_model_that_costs_is_not_free(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        save_tuning(self.repo, "devin", "implement", {"model": "claude-opus-5-6"})
+        quota = self.quota()
+        self.assertEqual((quota.status, quota.free), ("no_data", False))
+        self.assertEqual(quota.reason, "Devin does not tell how much is left")
+        self.assertTrue(quota.eligible)
+
+    def test_it_is_not_there_for_who_does_not_have_it(self) -> None:
+        self.assertIn("devin", run_preflight(self.config, base_env=self.env, home_dir=self.home).provider_env)
+        self.binary.unlink()
+        self.assertNotIn("devin", run_preflight(self.config, base_env=self.env, home_dir=self.home).provider_env)
+
+    def test_a_free_one_shares_the_reviews_and_does_not_get_all_of_them(self) -> None:
+        week = WindowQuota(used_pct=20, resets_at=NOW + 86400)
+        quotas = {
+            "codex": ProviderQuota("codex", "available", week, week),
+            "devin": ProviderQuota("devin", "available", free=True),
+        }
+        got = []
+        for n in range(6):
+            route = select_provider("review", quotas, implementer_provider="claude", now=NOW)
+            got.append(route.provider)
+            quotas[route.provider].lately.setdefault("review", []).append(NOW - 60 + n)
+        self.assertEqual((got.count("codex"), got.count("devin")), (3, 3))
+        alone = select_provider("review", {"devin": quotas["devin"]}, now=NOW)
+        self.assertEqual(why(alone.reason), "its model is free")
+
+    def test_a_free_one_works_when_nobody_else_has_quota(self) -> None:
+        full = WindowQuota(used_pct=100, resets_at=NOW + 3600)
+        quotas = {"codex": ProviderQuota("codex", "limit_reached", full, full), "devin": ProviderQuota("devin", "available", free=True)}
+        self.assertEqual(select_provider("review", quotas, implementer_provider="claude", now=NOW).provider, "devin")
+
+    def test_it_does_not_build_until_the_user_says_so(self) -> None:
+        self.assertEqual([load_team(self.repo).takes("devin", job) for job in ("build", "review")], [False, True])
+
+
+class TestWhatItHas(Here):
+    def test_its_models(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        self.assertEqual([(m["id"], m["label"]) for m in models_of("devin", self.config, self.env)], [("swe-2-1", "SWE-2.1, free"), ("claude-opus-5-6", "Claude Opus 5.6")])
+        self.assertEqual(plain_model("swe-2-1"), "SWE-2.1")
+        self.assertEqual(get_specialist("review").describe_for("devin"), "SWE-2.1/high")
+
+    def test_it_reads_what_the_user_wrote_for_claude_code_until_its_settings_say_no(self) -> None:
+        own = self.home / ".config" / "devin"
+        for path in (own / "AGENTS.md", self.repo / "AGENTS.md", self.repo / "CLAUDE.md", self.home / ".claude" / "CLAUDE.md", self.repo / ".devin" / "rules" / "style.md"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("Be brief", encoding="utf-8")
+        self.assertEqual([t.title for t in instructions_of("devin", self.config, self.env)], ["AGENTS.md", "AGENTS.md", "style.md", "CLAUDE.md", "CLAUDE.md"])
+        (own / "config.json").write_text('{"read_config_from": {"claude": false}}', encoding="utf-8")
+        self.assertEqual([t.title for t in instructions_of("devin", self.config, self.env)], ["AGENTS.md", "AGENTS.md", "style.md"])
+
+    def test_its_skills(self) -> None:
+        for place in (self.repo / ".devin", self.repo / ".agents", self.home / ".config" / "devin", self.home / ".agents"):
+            skill = place / "skills" / place.name.strip(".")
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("---\nname: x\ndescription: y\n---\n", encoding="utf-8")
+        self.assertEqual([t.group for t in skills_of("devin", self.config, self.env)], ["This project", "This project", "Yours", "Shared by your agents"])
+
+
+class TestItsServices(Here):
+    def cli(self) -> connections.Cli:
+        return connections.Cli("devin", str(self.binary), self.env, str(self.repo))
+
+    def test_what_there_is(self) -> None:
+        self.tell("services", [
+            {"name": "docs", "enabled": True, "url": "https://docs.example.com/mcp", "command": None, "args": [], "source": "~/.config/devin/mcp_config.json"},
+            {"name": "files", "enabled": False, "url": None, "command": "npx", "args": ["files", "/work"], "source": ".devin/mcp_config.json"},
+        ])
+        self.assertEqual([(s.name, s.where, s.state, s.fixed) for s in services(self.cli())], [("docs", "https://docs.example.com/mcp", "there", False), ("files", "npx files /work", "off", True)])
+
+    def test_one_more_and_one_less(self) -> None:
+        self.tell("services", [])
+        connect(self.cli(), Wanted("docs", url="https://docs.example.com/mcp", keys=(("Authorization", "Bearer x"),)))
+        connect(self.cli(), Wanted("files", command=("npx", "files"), keys=(("KEY", "1"),)))
+        disconnect(self.cli(), "docs")
+        self.assertEqual([c["words"] for c in self.calls() if c.get("words", [""])[0] == "mcp" and c["words"][1] != "list"], [
+            ["mcp", "add", "-s", "user", "-H", "Authorization: Bearer x", "docs", "https://docs.example.com/mcp"],
+            ["mcp", "add", "-s", "user", "-e", "KEY=1", "files", "--", "npx", "files"],
+            ["mcp", "remove", "-s", "user", "docs"],
+        ])
+
+    def test_one_that_is_there_is_not_written_over(self) -> None:
+        self.tell("services", [{"name": "docs", "enabled": True, "url": "https://a.example/mcp", "source": "~/.config/devin/mcp_config.json"}])
+        with self.assertRaises(connections.NotConnected):
+            connect(self.cli(), Wanted("docs", url="https://b.example/mcp"))
+
+
+if __name__ == "__main__":
+    unittest.main()

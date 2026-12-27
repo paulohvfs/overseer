@@ -50,8 +50,16 @@ vec2 other(vec3 p){
   d=max(d,-extr(rbox2(v.xy,vec2(.56,.255),.20),v.z,.055,.008)); float g=extr(rbox2(v.xy,vec2(.54,.235),.185),v.z+.012,.052,.014);
   vec3 a=q; a.x=abs(a.x); float e=length(max(abs(a-vec3(.90,.0,0.))-vec3(.02,.12,.10),0.))-.05; vec2 r=un(vec2(d,1.),vec2(g,2.));
   return un(r,vec2(e,4.));}
+float hexa(vec2 p,float r){const vec3 k=vec3(-.8660254,.5,.5773503); p=abs(p.yx); p-=2.*min(dot(k.xy,p),0.)*k.xy; p-=vec2(clamp(p.x,-k.z*r,k.z*r),r); return length(p)*sign(p.y);} // r: from the middle to a side
+float cell(vec2 p,vec2 c){return hexa(p-c,.235)-.055;}
+vec2 devin(vec3 p){ // its sign: a honeycomb of seven, two cells in each colour around the one with the face
+  vec3 q=(p-vec3(0.,.02,0.))/1.1; vec2 u=q.xy; const vec2 V=vec2(0.,.64),H=vec2(.555,.32);
+  float a=smin(cell(u,V),cell(u,vec2(-H.x,H.y)),.10),b=smin(cell(u,H),cell(u,vec2(H.x,-H.y)),.10),c=smin(cell(u,-V),cell(u,-H),.10);
+  float d=extr(min(a,min(b,c)),q.z,.30,.07); d=min(d,extr(hexa(u,.40)-.06,q.z-.06,.36,.07));
+  vec3 v=q-vec3(0.,0.,.42); d=max(d,-extr(hexa(v.xy,.315)-.05,v.z,.05,.008)); float g=extr(hexa(v.xy,.30)-.05,v.z+.012,.047,.012);
+  return un(vec2(d*1.01,1.),vec2(g*1.1,2.));}
 float lift(){return who==0?0.:.16;}
-vec3 pose(vec3 p){ p.y-=st==3?(who==0?0.:who==1?-.17:who==2?-.12:-.31):lift(); p.xz=rot(yaw)*p.xz; return p;}
+vec3 pose(vec3 p){ p.y-=st==3?(who==0?0.:who==1?-.17:who==2?-.12:who==5?-.03:-.31):lift(); p.xz=rot(yaw)*p.xz; return p;}
 vec2 opencode(vec3 p){ // its sign: a tall frame, and a block that fills it up to two thirds
   vec3 q=p-vec3(0.,.02,0.); float d=rbox(q,vec3(.80,1.0,.44),.06);
   vec3 v=q-vec3(0.,0.,.44); d=max(d,-extr(rbox2(v.xy,vec2(.415,.615),.035),v.z,.20,.008));
@@ -59,7 +67,7 @@ vec2 opencode(vec3 p){ // its sign: a tall frame, and a block that fills it up t
   r=un(r,vec2(rbox(v-vec3(0.,-.205,-.13),vec3(.40,.395,.10),.03),6.));
   vec3 a=q; a.x=abs(a.x); r=un(r,vec2(rbox(a-vec3(.86,-.10,0.),vec3(.085,.17,.17),.04),4.));
   return r;}
-vec2 map(vec3 p){ p=pose(p); return who==0?claude(p):who==1?codex(p):who==2?agy(p):who==3?opencode(p):other(p);}
+vec2 map(vec3 p){ p=pose(p); return who==0?claude(p):who==1?codex(p):who==2?agy(p):who==3?opencode(p):who==5?devin(p):other(p);}
 float FLOOR(){return -1.045;}
 vec3 nor(vec3 p){vec2 e=vec2(.0012,0.);return normalize(vec3(map(p+e.xyy).x-map(p-e.xyy).x,map(p+e.yxy).x-map(p-e.yxy).x,map(p+e.yyx).x-map(p-e.yyx).x));}
 float ao(vec3 p,vec3 n){float o=0.,s=1.;for(int i=1;i<=6;i++){float h=.045*float(i);o+=(h-map(p+n*h).x)*s;s*=.72;}return clamp(1.-1.9*o,0.,1.);}
@@ -71,18 +79,20 @@ vec3 env(vec3 d,float r){ vec3 c=mix(vec3(.018,.020,.024),vec3(.060,.066,.078),s
 vec3 bodycol(vec3 q){ if(who==0)return vec3(.50,.125,.052); if(who==1){float t=clamp((q.y+.85)/1.7,0.,1.);return t<.5?mix(vec3(.040,.045,.50),vec3(.085,.15,.72),t*2.):mix(vec3(.085,.15,.72),vec3(.24,.22,.76),t*2.-1.);}
   if(who==3)return vec3(.70,.69,.68);
   if(who==4){float t=clamp((q.y+.75)/1.6,0.,1.);return mix(vec3(.13,.045,.46),vec3(.36,.20,.74),t);}
+  if(who==5){vec2 u=(q.xy-vec2(0.,.02))/1.1; float a=atan(u.y,u.x)*3./PI; if(hexa(u,.40)<.07)return vec3(.012,.40,.25); return a>-1.&&a<1.?vec3(.010,.33,.20):a>=1.?vec3(.030,.105,.52):vec3(.004,.22,.64);}
   vec3 blue=vec3(.030,.18,.86),c=blue; vec2 u=q.xy;
   c=mix(c,vec3(.012,.42,.13),smoothstep(.62,.05,length(u-vec2(-.52,.02)))); c=mix(c,vec3(.86,.055,.045),smoothstep(.66,.06,length(u-vec2(.46,.42)))); c=mix(c,vec3(.92,.45,.012),smoothstep(.62,.10,length(u-vec2(-.04,1.02)))); return c;}
-vec3 lamp(){return who==0?vec3(1.,.66,.38):who==1?vec3(.80,.88,1.):who==2?vec3(.86,.94,1.):vec3(.92,.86,1.);}
+vec3 lamp(){return who==0?vec3(1.,.66,.38):who==1?vec3(.80,.88,1.):who==2?vec3(.86,.94,1.):who==5?vec3(.80,1.,.93):vec3(.92,.86,1.);}
 float glyph(vec3 q,out float halo){ // the lit part of a display
   float d=1e9; float on=st<=1?1.:st==2?.35:0.;
   if(who==1){ vec2 u=q.xy-vec2(0.,.10); if(st==2){d=min(seg(u,vec2(-.27,0.),vec2(-.11,0.)),seg(u,vec2(.09,0.),vec2(.27,0.)))-.020;} else {d=min(min(seg(u,vec2(-.28,.135),vec2(-.13,0.)),seg(u,vec2(-.13,0.),vec2(-.28,-.135))),lk>.5?1e9:seg(u,vec2(.04,-.135),vec2(.27,-.135)))-.034;} }
   if(who==2){ vec2 u=q.xy-vec2(lk*.062,.66); u.x=abs(u.x); d=st==2?seg(u,vec2(.075,0.),vec2(.165,0.))-.015:seg(u,vec2(.120,-.034),vec2(.120,.034))-.037; }
   if(who==3){ vec2 u=q.xy-vec2(lk*.075,.425); u.x=abs(u.x); d=st==2?seg(u,vec2(.09,0.),vec2(.20,0.))-.018:seg(u,vec2(.145,-.045),vec2(.145,.045))-.040; }
   if(who==4){ vec2 u=q.xy-vec2(lk*.10,.16); u.x=abs(u.x); d=st==2?seg(u,vec2(.13,0.),vec2(.27,0.))-.020:seg(u,vec2(.20,-.055),vec2(.20,.055))-.048; }
+  if(who==5){ vec2 u=q.xy/1.1-vec2(lk*.07,.045); u.x=abs(u.x); d=st==2?seg(u,vec2(.08,0.),vec2(.19,0.))-.018:seg(u,vec2(.135,-.045),vec2(.135,.045))-.040; }
   halo=exp(-max(d,0.)*11.)*on; return smoothstep(.006,-.006,d)*on;}
 vec3 shade(vec3 p,vec3 rd,float m){ vec3 n=nor(p),v=-rd,q=pose(p); float A=ao(p,n); vec3 alb=bodycol(q); float rough=.42,f0=.045,coat=.0,metal=0.; vec3 em=vec3(0.);
-  if(who==0){rough=.55;coat=.25;} if(who==1){rough=.38;coat=.55;} if(who==2){rough=.32;metal=.45;coat=.6;} if(who==3){rough=.46;coat=.35;} if(who==4){rough=.40;coat=.5;}
+  if(who==0){rough=.55;coat=.25;} if(who==1){rough=.38;coat=.55;} if(who==2){rough=.32;metal=.45;coat=.6;} if(who==3){rough=.46;coat=.35;} if(who==4){rough=.40;coat=.5;} if(who==5){rough=.38;coat=.5;}
   if(m==4.){alb*=.62;} if(m==6.){alb=vec3(.115,.110,.110);rough=.5;coat=.2;} if(m==3.){alb=vec3(.10);rough=.3;metal=.9;coat=0.;}
   if(m==2.){alb=vec3(.004,.005,.007);rough=.04;coat=1.;metal=0.;float h;float g=glyph(q,h);em=lamp()*(g*2.6+h*.20);}
   if(m==5.){vec2 u=q.xy-vec2(sign(q.x)*.42+lk*.055,.22); alb=vec3(.012,.008,.006);rough=.18;coat=.6; float on=st<=1?1.:st==2?.55:0.; float w=st==2?smoothstep(.016,.004,abs(u.y+.03))*smoothstep(.085,.06,abs(u.x)):smoothstep(.085,.045,abs(u.x))*smoothstep(.185,.13,abs(u.y)); em=lamp()*w*on*(st==2?1.2:1.75);}
@@ -107,7 +117,7 @@ const P=gl.createProgram();gl.attachShader(P,sh(gl.VERTEX_SHADER,'#version 300 e
 const U=(n)=>gl.getUniformLocation(P,n);
 const draw=(who,st,yaw,w,h,lk=0)=>{const T=128;cv.width=w;cv.height=h;gl.enable(gl.SCISSOR_TEST);gl.uniform2f(U('res'),w,h);gl.uniform2f(U('full'),w,h);gl.uniform2f(U('off'),0,0);gl.uniform1i(U('who'),who);gl.uniform1i(U('st'),st);gl.uniform1f(U('yaw'),yaw);gl.uniform1f(U('lk'),lk);gl.viewport(0,0,w,h);
  for(let y=0;y<h;y+=T)for(let x=0;x<w;x+=T){gl.scissor(x,y,T,T);gl.drawArrays(gl.TRIANGLES,0,3);gl.finish();} return window.err||cv.toDataURL('image/webp', .9)};
-const AGENTS = { claude: 0.42, codex: 0.34, antigravity: 0.34, opencode: 0.34, other: 0.34 }; // how far each turns to the side
+const AGENTS = { claude: 0.42, codex: 0.34, antigravity: 0.34, opencode: 0.34, other: 0.34, devin: 0.34 }; // how far each turns to the side
 const STATES = { on: [0, 0], 'on-1': [0, -1], 'on-2': [0, 1], rest: [2, 0], gone: [3, 0], off: [4, 0] };
 window.pictures = Object.entries(AGENTS).flatMap(([agent, turn], who) => Object.entries(STATES).map(([state, [st, lk]]) => {
   if (agent === 'codex' && state === 'on-1') return null; // its cursor is either there or not

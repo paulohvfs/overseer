@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
 
+from .acp import AcpEvents
 from .events import SAID_MARK, STEP_MARK, TOOL_MARK, CodexEvents, EventStream, Hooks, OpenCodeEvents, append_private as _append_private
 from .specialists import ROLE_ALIASES, SpecialistProfile, get_specialist
 from .state import atomic_write_text
@@ -683,6 +684,8 @@ class ProviderAdapter:
     prints_events: bool = False
     # True when it can take in what the user says in the middle of a turn. Then it gets its prompt on its stdin too.
     can_listen: bool = False
+    # True when it gets its prompt there although it takes nothing in after that.
+    prompt_on_stdin: bool = False
     hooks: Hooks = Hooks()
 
     def __init__(
@@ -811,7 +814,7 @@ class ProviderAdapter:
                     env=run_env,
                     # The terminal belongs to Overseer's live input, and a CLI that reads an open pipe
                     # to its end would hang.
-                    stdin=subprocess.PIPE if events is not None and self.listens else subprocess.DEVNULL,
+                    stdin=subprocess.PIPE if events is not None and (self.listens or self.prompt_on_stdin) else subprocess.DEVNULL,
                     stdout=out_fh,
                     stderr=err_fh,
                     text=True,
@@ -1078,11 +1081,46 @@ class OpenCodeAdapter(ProviderAdapter):
         ]
 
 
+class DevinAdapter(ProviderAdapter):
+    """Through its server for editors: with `devin -p` nothing can be seen before the end. It has an agent of its own for
+    reviews, which reads and runs commands and cannot edit."""
+
+    name = "devin"
+    binary = "devin"
+    prints_events = True
+    prompt_on_stdin = True
+
+    def follow(self, role: str, printed: TextIO, log_path: pathlib.Path, hooks: Hooks) -> AcpEvents:  # type: ignore[override]
+        profile = self.profile_for(role)
+        # Its other modes ask for each command. Planning is the one job without edits that is no review.
+        mode = "bypass" if profile.write_access or profile.requires_cross_review else "ask"
+        return AcpEvents(printed, log_path, hooks, cwd=str(self.repo_root), mode=mode, writes=profile.write_access)
+
+    def build_command(
+        self,
+        role: str,
+        prompt_path: pathlib.Path,
+        out_path: pathlib.Path,
+        log_path: pathlib.Path,
+        resume_id: Optional[str] = None,
+    ) -> List[str]:
+        profile = self.profile_for(role)
+        return [
+            self.binary,
+            "acp",
+            "--process-model=in-process",  # in its background program the work would go on after the turn
+            "--model",
+            self.env.get("OVERSEER_DEVIN_MODEL", profile.devin_model),
+            *(["--agent-type", "review"] if profile.requires_cross_review else []),
+        ]
+
+
 ADAPTER_REGISTRY: Dict[str, Type[ProviderAdapter]] = {
     "claude": ClaudeAdapter,
     "codex": CodexAdapter,
     "antigravity": AntigravityAdapter,
     "opencode": OpenCodeAdapter,
+    "devin": DevinAdapter,
 }
 
 

@@ -29,7 +29,7 @@ They win over the provider's `extra_env`, which wins over `CLAUDE_CONFIG_DIR` / 
 
 `"config_dir": "~/.claude"` is the default account of Claude Code, also when the shell names another one.
 
-For Antigravity and OpenCode, set `HOME` in their `extra_env`; when that directory is inside the repository, their quota is not read.
+For Antigravity, OpenCode and Devin, set `HOME` in their `extra_env`; when that directory is inside the repository, their quota is not read.
 
 ## What Claude brings from your account
 
@@ -48,6 +48,28 @@ Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencod
 **Where your code goes.** To the company that runs the model that you choose, and each keeps what it gets for another time. OpenCode says how long in [its documentation](https://opencode.ai/docs/go/), and your account there may block some of them.
 
 **What it reads.** `AGENTS.md`, as the others do. By itself OpenCode also reads the instructions and skills that you wrote for Claude Code. Overseer switches that off, since they are for another agent, and maybe for other work.
+
+## Devin
+
+Overseer works with the [Devin CLI](https://docs.devin.ai/cli). Install it, log in with `devin auth login`, and start Overseer again: it comes by itself. To leave it out, write `"devin": { "enabled": false }` under `providers`.
+
+**It only reviews at first,** as OpenCode does. Turn on "Writes" for it on the Agents page to have it build. It takes its time: in December 2026 two small stories took it 19 and 40 minutes.
+
+**The model.** Each role works with SWE-2.1, with more effort where the work is hard, and you choose others on its page under "Roles and effort". The list says which ones are free for your account. Devin does not tell how much of a quota is left. As long as every model that you chose is free, it gets as much work as the agent with the most room. With one that is not, it is used last. `OVERSEER_DEVIN_MODEL`, such as `swe-2-1-high`, wins over every choice.
+
+**Where your code goes.** To Cognition, the company of Devin. The settings of your account there say whether it may be trained with what you send.
+
+**What it reads.** `AGENTS.md`, as the others do. By itself Devin also reads the instructions, skills and services that you wrote for Claude Code and for other tools, and Overseer cannot switch that off for its turns. You can, in `~/.config/devin/config.json`:
+
+```json
+{ "read_config_from": { "claude": false } }
+```
+
+[Devin lists the other tools](https://docs.devin.ai/cli/reference/configuration/read-config-from) that it reads from.
+
+## The time of a turn
+
+An agent that works on one turn for more than an hour is stopped. `provider_timeout_seconds` (default 3600) gives it another limit.
 
 ## Checks
 

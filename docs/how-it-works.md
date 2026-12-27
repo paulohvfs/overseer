@@ -12,6 +12,8 @@ When one more build would take an agent past a limit, it only gets reviews, unti
 
 OpenCode has a limit for the month too, which counts like the one for the week.
 
+Devin does not tell its usage, only which of its models are free. With those it counts as having as much room as the best of the others, so it gets a part of the work and not all of it.
+
 A turn uses the last reading of Antigravity and of OpenCode, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
 
 Claude Code and Codex tell their usage in each turn. While the last reading of one says that its quota is out, Overseer also asks its CLI, at most every 5 minutes, because a provider may give the quota back before the time that it had told. This sends no prompt and uses no quota.

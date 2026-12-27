@@ -37,7 +37,9 @@ def _pick_best(candidates: Dict[str, ProviderQuota], job: str, now: float) -> Tu
     One whose turns were not measured yet counts as the average of the others: it is no reason to prefer it, nor to leave it out."""
     known = {name: cost.weekly for name, q in candidates.items() if (cost := q.costs.get(job)) and cost.weekly}
     average = sum(known.values()) / len(known) if known else 1.0
-    room = {name: q.balance_score(now) / known.get(name, average) for name, q in candidates.items()}
+    room = {name: q.balance_score(now) / known.get(name, average) for name, q in candidates.items() if not q.free}
+    # One that is free has room without end. It gets as large a part as the one with the most, and not all of it.
+    room.update({name: max([1.0, *room.values()]) for name, q in candidates.items() if q.free})
     did = collections.Counter(name for _, name in sorted((at, name) for name, q in candidates.items() for at in q.lately.get(job, ()))[-KEPT_TURNS:])
 
     def rank(name: str) -> Tuple[bool, float, float, str]:
@@ -69,6 +71,8 @@ def _with_room(eligible: Dict[str, ProviderQuota], job: str) -> Dict[str, Provid
 def _quota_brief(q: ProviderQuota, job: str, now: float) -> str:
     if q.status == "no_data":
         return f"no quota telemetry: {q.reason}"
+    if q.free:
+        return "its model is free"
     p5 = f"{q.five_hour.used_pct:.0f}%" if q.five_hour is not None else "?"
     pw = f"{q.weekly.used_pct:.0f}%" if q.weekly is not None else "?"
     headroom = f"{q.headroom_per_hour(now):.2f}%/h" if q.weekly is not None else "?"

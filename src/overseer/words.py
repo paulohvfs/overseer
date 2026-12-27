@@ -14,6 +14,7 @@ _WHY: Tuple[Tuple[str, str], ...] = (
     (r"the prompt is for", "your message was for it"),
     (r"author of the work", "it wrote this, so it finishes it"),
     (r"vision-capable", "it can look at pictures"),
+    (r".*its model is free", "its model is free"),
     (r"5h\+weekly balanced.*build=", "it has quota left for the most builds"),
     (r"5h\+weekly balanced", "it has the most quota left"),
     (r"5h\+weekly shared", "each gets a part of the work, and it is its turn"),

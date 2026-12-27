@@ -112,6 +112,8 @@ def _more(q: ProviderQuota, at: Standing, now: float, *, wide: bool, detail: boo
         said.append(soft(f"{plain_line(q.reason)[:1].upper()}{plain_line(q.reason)[1:]}"))
     elif back and not any(w and abs(w.resets_at - back) < 60 for w in (q.five_hour, q.weekly, q.monthly)):
         said.append(style(f"Back {when(back, now)}", FG_YELLOW, enabled=color))
+    elif q.free:
+        said.append(soft("Its model is free, so it has no limit of 5 hours or week"))
     elif q.status == "no_data" and not (q.five_hour or q.weekly):
         said.append(soft(f"Its usage is not known{f': {plain_line(q.reason)}' if detail and q.reason else ''}"))
     if detail:
