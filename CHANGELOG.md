@@ -4,6 +4,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ## [0.17.0] - 2026-12-27
 
+A quieter panel, a live conversation with each agent, and several agents that build at the same time while the checks run elsewhere. OpenCode joins Claude, Codex and Antigravity.
+
 ### Added
 
 - A first use with three questions, in a project where Overseer never ran: who works there, with what each agent still needs, how your tests are run, and what comes first. It finds the command of your tests, tries it when you ask, and keeps it in `overseer.json`. After the first story it shows who did what and what you can do next. [The first use](docs/panel.md#the-first-use)
