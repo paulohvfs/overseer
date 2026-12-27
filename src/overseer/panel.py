@@ -24,7 +24,7 @@ import webbrowser
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import __version__, connections, resets, tell
-from .about import Models, Text, instructions_of, models_of, read_text, skills_of
+from .about import Models, Text, extras_of, instructions_of, models_of, read_text, skills_of
 from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, measured_as, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
@@ -591,13 +591,14 @@ class Project:
     def brief(self) -> Dict[str, Any]:
         """A line of the list of projects."""
         live = self.live()
-        busy = [work for work in told_by(self.root, live) if work["phase"] == "turn"]
-        at_work = busy[0] if busy else live
+        hands = told_by(self.root, live)
+        busy = [work for work in hands if work["phase"] == "turn"]
+        at_work = busy[0] if busy else hands[0] if live["phase"] == "agents" and hands and all(work["phase"] == "waiting" for work in hands) else live
         book = StoryBook(self.root).read()
         opened = self._open(self._asks(book), book, live)[0]
         return {
             "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": at_work["phase"],
-            "provider": at_work.get("provider") or "", "role": at_work.get("role") or "", "cause": live.get("cause") or "", "busy": len(busy),
+            "provider": at_work.get("provider") or "", "role": at_work.get("role") or "", "cause": at_work.get("cause") or "", "busy": len(busy),
             "waiting": len(opened) + len(asks_of(view(book), {str(item.get("id")) for item in opened})),
         }
 
@@ -794,7 +795,7 @@ class Project:
         review = not fixed and (config.cross_review if team.review is None else team.review)
         verify = self._checks_here(live)
         return {
-            "review": review, "fixed": fixed, "default": config.cross_review, "chosen": team != Team(), "words": team.in_words([n for n in names if n not in gone], review=review, verify=verify, push=config.auto_push),
+            "review": review, "fixed": fixed, "default": config.cross_review, "chosen": team != Team(without=team.without), "words": team.in_words([n for n in names if n not in gone], review=review, verify=verify, push=config.auto_push),
             "jobs": {name: {job: team.takes(name, job) for job in JOBS} for name in names}, "verify": verify, "push": config.auto_push,
         }
 
@@ -867,7 +868,8 @@ class Project:
         config = self.config()
         usage = self._usage.get()
         env = (usage["env"] if usage else {}).get(provider, {})
-        skills, instructions = skills_of(provider, config, env), instructions_of(provider, config, env)
+        without = load_team(self.root).without.get(provider, frozenset())
+        skills, instructions = skills_of(provider, config, env, without), instructions_of(provider, config, env)
         for text in (*skills, *instructions):
             self._texts[str(text.path)] = text.path
         tuning = load_tuning(self.root).get(provider, {})
@@ -883,7 +885,7 @@ class Project:
         def listed(texts: List[Text]) -> List[Dict[str, Any]]:
             return [text.to_dict() for text in texts]
 
-        return {"provider": provider, "skills": listed(skills), "instructions": listed(instructions), "roles": roles, "models": self.models(provider, config, env), "efforts": list(EFFORTS)}
+        return {"provider": provider, "skills": listed(skills), "extras": extras_of(provider, config, env, without), "instructions": listed(instructions), "roles": roles, "models": self.models(provider, config, env), "efforts": list(EFFORTS)}
 
     def models(self, provider: str, config: OverseerConfig, env: Dict[str, str]) -> Models:
         kept = self._models.setdefault(provider, _Kept(lambda: models_of(provider, config, env), 3600.0, first_wait=8.0))
@@ -929,8 +931,7 @@ class Project:
         account = account_of(provider, self.config(), usage["env"].get(provider, {}))
         if paid:
             renew_plan(provider, account)
-            if self.live().get("phase") == "waiting":  # for somebody who can work
-                send_request(self.root, "resume")
+            self.somebody_is_back()
         else:
             end_plan(provider, account, by_user=True)
         self._usage.renew()
@@ -953,10 +954,12 @@ class Project:
             raise Refused(str(exc), 409) from exc
         finally:
             self._usage.renew()
-        self.after_reset()
+        self.somebody_is_back()
 
-    def after_reset(self) -> None:
-        if self.live().get("phase") == "waiting":  # for somebody who can work
+    def somebody_is_back(self) -> None:
+        """A run that waits for somebody who can work looks at once, and so do those that build next to each other."""
+        live = self.live()
+        if live.get("phase") == "waiting" or (live.get("phase") == "agents" and any(work.get("phase") == "waiting" for work in told_by(self.root, live))):
             send_request(self.root, "resume")
 
     def logged_in(self, provider: str) -> None:
@@ -965,8 +968,7 @@ class Project:
         if not usage or provider not in usage["quotas"]:
             raise Refused(f"unknown agent: {provider}")
         login_answered(provider, account_of(provider, self.config(), usage["env"].get(provider, {})), True)
-        if self.live().get("phase") == "waiting":
-            send_request(self.root, "resume")
+        self.somebody_is_back()
         self._signed_in = ({}, None)  # maybe with another account
         self._usage.renew()
 
@@ -981,7 +983,8 @@ class Project:
                 raise Refused(f"unknown agent: {name}")
             if not isinstance(choice, dict) or not all(job in JOBS and isinstance(takes, bool) for job, takes in choice.items()):
                 raise Refused("a job is `build` or `review`, and is given or not")
-        team = Team() if reset else load_team(self.root).with_choices(review=review if isinstance(review, bool) else "", jobs=given)
+        before = load_team(self.root)
+        team = Team(without=before.without) if reset else before.with_choices(review=review if isinstance(review, bool) else "", jobs=given)
         gone = ended_plans(self.config(), usage["env"])
         names = [name for name in names if name not in gone] or names
         if not any(team.takes(name, "build") for name in names):
@@ -989,6 +992,12 @@ class Project:
         if (self.config().cross_review if team.review is None else team.review) and not any(team.takes(name, "review") for name in names):
             raise Refused("somebody has to review: pick another agent for it first, or turn cross-review off")
         save_team(self.root, team)
+
+    def choose_extra(self, provider: str, extra: str, on: Any) -> None:
+        usage, team = self._usage.get(), load_team(self.root)
+        if not isinstance(on, bool) or extra not in [one["id"] for one in extras_of(provider, self.config(), (usage["env"] if usage else {}).get(provider, {}), ())]:
+            raise Refused("this is not there any more: reload the page")
+        save_team(self.root, team.with_extra(provider, extra, on))
 
     def send(self, provider: str, role: str, text: str, mode: str, *, of_user: bool = True) -> str:
         """`of_user` is for what the user wrote: it is kept, with what becomes of it."""
@@ -1269,7 +1278,7 @@ class Panel:
 
     def places(self) -> List[Tuple[OverseerConfig, Dict[str, Dict[str, str]], Callable[[], None]]]:
         """Where a free reset may be about to expire: see `resets.keep_looking`."""
-        return [(config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, config)}, project.after_reset) for project in self.projects() for config in (project.config(),)]
+        return [(config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, config)}, project.somebody_is_back) for project in self.projects() for config in (project.config(),)]
 
     def _alert(self, action: str, endpoint: str, secret: str) -> Dict[str, Any]:
         """Turns the alerts of one browser on or off, or tries them."""
@@ -1425,6 +1434,8 @@ class Panel:
             return project.take_back(told("id"))
         if path == "/api/team":
             return project.choose_team(body.get("review"), body.get("jobs"), body.get("reset") is True)
+        if path == "/api/extra":
+            return project.choose_extra(told("agent"), told("id"), body.get("on"))
         if path == "/api/plan":
             if not isinstance(body.get("paid"), bool):
                 raise Refused("`paid` is true or false")

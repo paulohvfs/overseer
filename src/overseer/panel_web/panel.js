@@ -532,7 +532,7 @@ function draw() {
   drawComments(o);
   signTab(o, o.running);
   navigator.setAppBadge?.(waiting).catch(() => {});
-  document.title = `${waiting ? `(${waiting}) ` : ''}${workers.length > 1 ? `${workers.length} agents at work` : worker ? `${nameOf(worker.name)}: ${(DOING[worker.role] || 'working').toLowerCase()}` : o.live.phase === 'verify' ? 'Running the checks' : o.live.phase === 'ci' ? 'Waiting for CI' : o.live.phase === 'waiting' ? `Waiting until ${clock(o.live.until)}` : o.running ? 'Between turns' : 'Not running'} · ${o.name}`;
+  document.title = `${waiting ? `(${waiting}) ` : ''}${workers.length > 1 ? `${workers.length} agents at work` : worker ? `${nameOf(worker.name)}: ${(DOING[worker.role] || 'working').toLowerCase()}` : o.live.phase === 'verify' ? 'Running the checks' : o.live.phase === 'ci' ? 'Waiting for CI' : restOf(o) ? `Waiting until ${clock(o.live.until)}` : o.running ? 'Between turns' : 'Not running'} · ${o.name}`;
 }
 // It may be fine, so this says what is known and leaves the choice to the user
 function stuck(o, sign) {
@@ -628,13 +628,13 @@ function drawNeeds(o) {
 function drawTop(o) {
   const { live } = o, off = !live.talks;
   const send = (action, done) => act(() => call('/api/control', { project: o.id, action }), done);
-  const forUser = ['approve', 'stories', 'merge', 'login'].includes(live.cause);
+  const rest = restOf(o), forUser = ['approve', 'stories', 'merge', 'login'].includes(rest?.cause), back = rest && goesOnAt(o, rest);
   if (o.setup) { paint(parts.top, [o.id, o.name, 'setup'], () => h('div', { class: 'what' }, h('h1', {}, `Set up ${o.name}`), h('p', { class: 'soft' }, 'Three questions, and the first story begins.'))); return; }
-  paint(parts.top, [o.id, o.name, o.running, live.phase, live.cause, live.until, live.began, live.pausing, live.talks, live.step, live.max_steps], () => {
-    const says = !o.running ? ['Not running'] : live.pausing === 'stop' ? ['Stopping'] : live.pausing ? ['Pausing after this step'] : live.phase === 'waiting' ? [forUser ? 'Waiting for you' : `Waiting until ${clock(live.until)}`] : live.began ? ['Running for ', timer(live.began), live.max_steps ? `, step ${live.step} of ${live.max_steps}` : ''] : ['Running'];
+  paint(parts.top, [o.id, o.name, o.running, rest?.cause, back, live.began, live.pausing, live.talks, live.step, live.max_steps], () => {
+    const says = !o.running ? ['Not running'] : live.pausing === 'stop' ? ['Stopping'] : live.pausing ? ['Pausing after this step'] : rest ? [forUser ? 'Waiting for you' : `Waiting until ${clock(back)}`] : live.began ? ['Running for ', timer(live.began), live.max_steps ? `, step ${live.step} of ${live.max_steps}` : ''] : ['Running'];
     const button = (key, sign, name, press, main) => h('button', { class: `btn${main ? ' main' : ''}`, disabled: off, 'data-k': key, onclick: press }, icon(sign), name);
-    return [h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'live' }, h('i', { class: `dot${!o.running ? '' : live.phase === 'waiting' || live.pausing ? ' waits' : ' on'}` }), h('span', {}, says))),
-      !o.running ? '' : h('div', { class: 'acts' }, live.phase === 'waiting' ? button('now', 'i-again', 'Try now', () => send('resume', 'Trying again')) : live.pausing === 'pause' ? button('pause', 'i-play', 'Cancel pause', () => send('resume', 'Pause cancelled')) : h('button', { class: 'btn', disabled: off || Boolean(live.pausing), title: 'After this step', 'data-k': 'pause', onclick: () => send('pause', 'Pausing after this step') }, icon('i-pause'), 'Pause'),
+    return [h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'live' }, h('i', { class: `dot${!o.running ? '' : rest || live.pausing ? ' waits' : ' on'}` }), h('span', {}, says))),
+      !o.running ? '' : h('div', { class: 'acts' }, rest && ['approve', 'stories'].includes(rest.cause) ? '' : rest ? button('now', 'i-again', 'Try now', () => send('resume', 'Trying again')) : live.pausing === 'pause' ? button('pause', 'i-play', 'Cancel pause', () => send('resume', 'Pause cancelled')) : h('button', { class: 'btn', disabled: off || Boolean(live.pausing), title: 'After this step', 'data-k': 'pause', onclick: () => send('pause', 'Pausing after this step') }, icon('i-pause'), 'Pause'),
         h('button', { class: 'btn to-run', 'aria-haspopup': 'dialog', 'data-k': 'run-settings', onclick: showRunSettings }, icon('i-sliders'), h('span', {}, 'Run settings')))];
   });
 }
@@ -662,16 +662,23 @@ function turnRow(o, w) {
   const does = inWords(w, true);
   return h('li', { class: 'way' }, face(w.provider, { role: w.role, state: 'working' }), h('div', { class: 'txt' }, h('a', { class: 'name', href: link(o.id, w.provider), 'data-k': `turn-${w.provider}` }, own || does[0].toUpperCase() + does.slice(1)), h('p', { class: 'soft small' }, `${nameOf(w.provider)}, `, timer(w.since))), w.role === 'plan' ? '' : alongOf(o, false, { at: stepOf(o, w) }));
 }
+// What the run waits for, or each of the agents that have a story of their own when all of them rest
+const restOf = (o) => (!o.running ? null : o.live.phase === 'waiting' ? o.live : o.live.phase === 'agents' && o.works.length && o.works.every((w) => w.phase === 'waiting') ? o.works[0] : null);
+// When it goes on. For quota that is when somebody is back who builds: `until` is only when it looks again
+function goesOnAt(o, rest) {
+  const known = rest.cause === 'quota' ? o.agents.filter((a) => a.state === 'resting' && o.team.jobs[a.name]?.build).map((a) => a.quota.back_at || a.no_builds_until).filter((at) => at > Date.now() / 1000) : [];
+  return known.length ? Math.min(...known) : rest.until;
+}
 // Why nobody works, and what ends that
 function pauseOf(o) {
-  const { live } = o;
-  if (live.phase !== 'waiting') return null;
+  const live = restOf(o);
+  if (!live) return null;
   const broke = live.cause === 'quota' || live.detail === 'nobody has quota to work now';
   const locked = (live.cause === 'login' || / a new login, and nobody else can work now$/.test(live.detail || '')) && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
   if (locked) return [locked.length ? `${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.', `Nobody else can work now. Without you, it tries again at ${clock(live.until)}.`];
-  if (HELD[live.cause]) return HELD[live.cause](o);
+  if (HELD[live.cause]) return HELD[live.cause](live);
   if (o.agents.every((a) => a.state === 'gone')) return [GONE[look].all, ''];
-  if (broke) return ['Everyone is out of quota.', `It goes on by itself at ${clock(live.until)}.`];
+  if (broke) return ['Everyone is out of quota.', `It ${goesOnAt(o, live) === live.until ? 'looks again' : 'goes on by itself'} at ${clock(goesOnAt(o, live))}.`];
   return needsOf(o).length ? ['It waits for your answers.', `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.`] : ['Two rounds without a commit, so Overseer takes a break.', `It tries again at ${clock(live.until)}, or sooner if you send a message.`];
 }
 function underWayRows(o) {
@@ -1026,10 +1033,12 @@ const names = (agents) => listed(agents.map(nameOf));
 // Why a run that builds stories waits, and what ends the wait
 const HELD = {
   approve: () => ['The plan waits for your approval.', 'It goes on as soon as you approve it.'],
-  stories: (o) => [sentence(o.live.detail), `It goes on as soon as you answer. Otherwise it looks again at ${clock(o.live.until)}.`],
-  merge: (o) => [sentence(o.live.detail), 'It goes on as soon as one is merged.'],
-  network: (o) => [sentence(o.live.detail), `It tries again at ${clock(o.live.until)}. There is nothing you need to do.`],
-  review: (o) => [sentence(o.live.detail), `It tries again at ${clock(o.live.until)}.`],
+  stories: (at) => [sentence(at.detail), `It goes on as soon as you answer. Otherwise it looks again at ${clock(at.until)}.`],
+  failures: (at) => [sentence(at.detail), `It takes the next one at ${clock(at.until)}.`],
+  merge: (at) => [sentence(at.detail), 'It goes on as soon as one is merged.'],
+  network: (at) => [sentence(at.detail), `It tries again at ${clock(at.until)}. There is nothing you need to do.`],
+  review: (at) => [sentence(at.detail), `It tries again at ${clock(at.until)}.`],
+  plan: (at) => [sentence(at.detail), `It tries again at ${clock(at.until)}, or as soon as you change something in the plan.`],
 };
 // The stories that CI has while an agent builds another one, in the order in which they are merged
 const aheadOf = (o) => (o.running ? [o.live.ahead || []].flat() : []).map((at) => ({ ...at, s: o.stories.stories.find((s) => s.id === at.story && s.status === 'doing') })).filter((at) => at.s);
@@ -1055,6 +1064,7 @@ function checksOf(o, at) {
     const check = checkOf(o, at.s);
     return check?.is === 'passed' ? `Its checks passed. Its pull request ${last && !last.pull ? `opens after that of “${last.s.title}”` : o.live.phase === 'turn' ? `opens when ${nameOf(o.live.provider)} is done with its step` : 'is about to open'}` : check?.says || 'Its checks are about to begin';
   }
+  if (at.silent) return 'GitHub does not answer. It is asked again every few minutes';
   if (!o.stories.ci) return last ? `It is merged after ${last.pull ? `PR ${last.pull}` : `“${last.s.title}”`}` : 'It is about to be merged';
   const before = o.stories.merge === 'overseer' && at.done === at.of && last;
   if (!at.of) return before && at.waits ? `CI begins once PR ${before.pull} is merged` : 'CI is about to begin';
@@ -1448,11 +1458,11 @@ function goingOf(o, s) {
   const first = o.running && s.stage === 'later' && (aheadOf(o)[0]?.s || o.stories.stories.find((other) => other.status === 'doing' && other.id !== s.id));
   if (first) return { mine: false, waits: true, check: check?.is, step: check && check.is !== 'passed' ? 'verify' : o.stories.ci ? 'ci' : 'merge', says: `It is built. It goes next, once ${o.stories.merge === 'overseer' ? `“${first.title}” is merged` : `CI is through with “${first.title}”`}.` };
   const mine = o.running && live.story === s.id;
-  if (mine && live.phase === 'waiting' && live.cause === 'review') return { mine, waits: true, step: 'review', says: HELD.review({ live }).join(' '), check: check?.is };
+  if (mine && live.phase === 'waiting' && live.cause === 'review') return { mine, waits: true, step: 'review', says: HELD.review(live).join(' '), check: check?.is };
   const step = mine ? stepOf(o, live) : '';
   const who = nameOf(live.provider);
   const says = !mine ? 'It is not finished. The next run goes on with it.' : step === 'write' ? `${who} is building it` : step === 'review' ? `${who} is reviewing it${check ? `. ${check.says}` : ''}` : step === 'verify' ? 'The project’s checks are running' : step === 'ci' ? (live.detail ? `In CI: ${live.detail}` : 'CI is running') : step === 'merge' ? 'It is being merged'
-    : live.phase === 'waiting' ? (live.cause === 'quota' ? `Everyone is out of quota. It goes on at ${clock(live.until)}.` : `It tries again at ${clock(live.until)}.`) : s.built_by.length ? '' : 'It begins now';
+    : live.phase === 'waiting' ? (live.cause === 'quota' ? 'It waits for quota.' : `It tries again at ${clock(live.until)}.`) : s.built_by.length ? '' : 'It begins now';
   return { mine, step, says, check: check?.is, since: step === 'verify' && check?.since };
 }
 function storyCard(o, s, tagged) {
@@ -2190,11 +2200,11 @@ function drawTab(o, agent, d) {
   if (route.tab === 'roles') { const a = data.about; paint(body, [at, a?.provider === agent.name ? a.roles : null, a?.models, agent.role, o.live.talks, o.running], () => (a?.provider === agent.name ? roles(o, agent, a) : h('p', { class: 'empty' }, 'Reading the models'))); return; }
   if (route.tab === 'skills' || route.tab === 'instructions') {
     const a = data.about;
-    paint(body, [at, a?.provider === agent.name ? a[route.tab] : null, d.prompt], () => {
+    paint(body, [at, a?.provider === agent.name ? [a[route.tab], a.extras] : null, d.prompt], () => {
       if (a?.provider !== agent.name) return h('p', { class: 'empty' }, 'Reading');
       const list = [...a[route.tab]];
       if (route.tab === 'instructions' && d.prompt) list.unshift({ title: 'Prompt of its latest turn', path: d.prompt, group: 'What Overseer sent', summary: 'Word for word, including the role and the project state.' });
-      return h('section', { class: 'card' }, texts(o, list, route.tab === 'skills' ? `${nameOf(agent.name)} has no skills here.` : 'It has no instructions of its own here.'));
+      return h('section', { class: 'card' }, texts(o, list, route.tab === 'skills' ? `${nameOf(agent.name)} has no skills here.` : 'It has no instructions of its own here.', route.tab === 'skills' ? a.extras.map((x) => ({ ...x, press: () => leaveOut(o, agent, x) })) : []));
     });
     return;
   }
@@ -2255,11 +2265,19 @@ function usualCost(costs) {
 }
 
 // --- Skills, instructions, assets, decisions
-function texts(o, list, none) {
-  if (!list.length) return h('p', { class: 'empty' }, none);
+async function leaveOut(o, agent, x) {
+  await act(() => call('/api/extra', { project: o.id, agent: agent.name, id: x.id, on: !x.on }), `${nameOf(agent.name)} works ${x.on ? 'without' : 'with'} it here from its next turn`);
+  data.about = null;
+  await refresh();
+}
+function texts(o, list, none, extras = []) {
+  if (!list.length && !extras.length) return h('p', { class: 'empty' }, none);
   const groups = new Map();
-  for (const item of list) groups.set(item.group, [...(groups.get(item.group) || []), item]);
-  return h('div', { class: 'list' }, [...groups].map(([group, items]) => [h('h2', {}, group), h('ul', {}, items.map((t) => h('li', {}, h('button', { 'data-k': t.path, onclick: () => showText(o, t) }, h('b', {}, t.title), t.shown ? h('span', { class: 'soft small' }, ` ${t.shown.endsWith('SKILL.md') ? '' : `${t.shown}, ${size(t.bytes)}`}`) : '', t.summary ? h('p', { class: 'small' }, t.summary) : ''))))]));
+  const extra = (group) => extras.find((x) => x.group === group);
+  for (const item of list) if (!extra(item.group)) groups.set(item.group, [...(groups.get(item.group) || []), item]);
+  for (const x of extras) groups.set(x.group, list.filter((item) => item.group === x.group)); // in the same place when it is off
+  const title = (group, x = extra(group)) => (x ? h('header', {}, h('h2', {}, group), flip(group, `extra-${x.id}`, x.on, x.press)) : h('h2', {}, group));
+  return h('div', { class: 'list' }, [...groups].map(([group, items]) => [title(group), items.length > 0 && h('ul', {}, items.map((t) => h('li', {}, h('button', { 'data-k': t.path, onclick: () => showText(o, t) }, h('b', {}, t.title), t.shown ? h('span', { class: 'soft small' }, ` ${t.shown.endsWith('SKILL.md') ? '' : `${t.shown}, ${size(t.bytes)}`}`) : '', t.summary ? h('p', { class: 'small' }, t.summary) : ''))))]));
 }
 async function showText(o, t) {
   const got = await call(query('/api/text', { project: o.id, path: t.path })).catch((error) => { toast(error.message, true); return null; });

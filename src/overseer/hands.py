@@ -168,9 +168,9 @@ class Hands:
         return any(hand.is_over for hand in self.busy)
 
     def free(self) -> int:
-        """The number of one that has nothing to do."""
-        busy = [hand.number for hand in self.busy]
-        return next(n for n in range(1, len(busy) + 2) if n not in busy)
+        """The number of one that has nothing to do. Not of one with work in it that is not committed: the next story would end there."""
+        busy, roots = [hand.number for hand in self.busy], hand_roots(self._project)
+        return next(n for n in range(1, len(busy) + len(roots) + 2) if n not in busy and not (n in roots and self._run(roots[n], "status", "--porcelain")[1]))
 
     def begin(self, number: int, story: int, sha: str, *, of: int, **work: Any) -> None:
         """`sha` is what the files are when a worktree has to be made. That is done for all `of` them before the first one begins:

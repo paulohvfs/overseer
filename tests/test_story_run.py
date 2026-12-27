@@ -1197,7 +1197,7 @@ class TestTheNextOneMeanwhile(StoryCase):
         self.when_second = lambda h: there.append((h.repo / "light-the-pier.txt").exists())
         self.go(always=True)
         self.assertEqual(self.status(), {"Light the pier": "done", "Ring the bell": "done"}, self.h.notices())
-        self.assertEqual(self.shown, [[{"story": 1, "pull": 1, "done": 1, "of": 2, "back": "", "agent": True, "waits": False}]])
+        self.assertEqual(self.shown, [[{"story": 1, "pull": 1, "done": 1, "of": 2, "back": "", "agent": True, "waits": False, "silent": False}]])
         self.assertEqual((there, self.built()), ([True], ["Light the pier", "Ring the bell"]))
         self.assertEqual(self.seen_in, {1: ["feat: light the pier"], 2: ["feat: ring the bell"]})  # and nothing of the first a second time
         self.assertEqual(git(self.h.origin, "log", "--format=%s", "-2", "main").splitlines(), ["Ring the bell", "Light the pier"])

@@ -353,6 +353,18 @@ class TestWhileItRuns(PanelCase):
         done = self.get("overview")["messages"][0]
         self.assertEqual((done["state"], [t["provider"] for t in done["turns"]]), ("answered", ["antigravity"]))
 
+    def test_who_is_back_ends_the_wait_of_agents_that_build_next_to_each_other(self) -> None:
+        repo = Harness(self.root, implement_then_approve).repo
+        project = panel.Project(repo)
+        self.addCleanup(project.close)
+        for run, works, looks in (
+            ("waiting", [], True), ("turn", [], False), ("agents", ["turn", "ci"], False), ("agents", ["waiting", "turn"], True), ("agents", ["waiting", "waiting"], True),
+        ):
+            with self.subTest(run=run, works=works), mock.patch.object(project, "live", lambda run=run: {"phase": run}), \
+                    mock.patch.object(panel, "told_by", lambda _root, _live, works=works: [{"phase": phase} for phase in works]), mock.patch.object(panel, "send_request") as sent:
+                project.somebody_is_back()
+                self.assertEqual([call.args[1] for call in sent.call_args_list], ["resume"] if looks else [])
+
     def test_a_message_that_waits_can_be_changed_and_taken_back(self) -> None:
         h = self.start()
         for text in ("Paint the pier red", "Forget the ferry"):
@@ -1101,6 +1113,33 @@ class TestModelAndEffort(PanelCase):
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("opus", "max"))
         self.assertEqual(self.post("tune", agent="claude", role="*", model="", effort="")[0], 200)
         self.assertFalse(any(r["tuned"] for r in self.get("about", agent="claude")["roles"]))
+
+    def test_what_comes_from_the_account_can_be_left_out_of_the_project(self) -> None:
+        account = self.clis.home / ".claude"
+        for path, plugins in ((account / "settings.json", {"bells@market": True, "lamps@market": True, "old@market": False}), (self.clis.repo / ".claude" / "settings.json", {"lamps@market": True})):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"enabledPlugins": plugins}), encoding="utf-8")
+        self.assertEqual([(x["id"], x["on"]) for x in self.get("about", agent="claude")["extras"]], [("bells@market", True), ("account", True)])  # what the project asks for stays
+        self.assertEqual(self.get("about", agent="codex")["extras"], [])
+        self.turn()
+        self.assertNotIn("--settings", self.clis.argv_of("claude")[-1])
+        for extra in ("bells@market", "account"):
+            self.assertEqual(self.post("extra", agent="claude", id=extra, on=False)[0], 200)
+        self.assertEqual([x["on"] for x in self.get("about", agent="claude")["extras"]], [False, False])
+        self.assertEqual(self.post("team", reset=True)[0], 200)  # it is not about who does what
+        self.turn()
+        argv = self.clis.argv_of("claude")[-1]
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"enabledPlugins": {"bells@market": False}, "disableClaudeAiConnectors": True})
+        self.assertEqual(self.post("extra", agent="claude", id="bells@market", on=True)[0], 200)
+        self.turn()
+        argv = self.clis.argv_of("claude")[-1]
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"disableClaudeAiConnectors": True})
+        for body in ({"id": "lamps@market", "on": False}, {"id": "account", "on": "no"}, {"id": "", "on": True}):
+            self.assertEqual(self.post("extra", agent="claude", **body)[0], 400, body)
+        self.assertEqual(self.post("extra", agent="codex", id="account", on=False)[0], 400)
+
+    def turn(self) -> None:
+        self.clis.overseer().ask("Look at it", role="review", forced_provider="claude", forced_reason="test")
 
     def test_what_does_not_exist_is_refused(self) -> None:
         for body in ({"role": "review", "effort": "absurd"}, {"role": "review", "model": "gpt"}, {"role": "boss", "effort": "low"}):

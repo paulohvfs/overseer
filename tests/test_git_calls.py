@@ -138,12 +138,12 @@ class TestFailedCommit(TrackingCase):
     def test_work_of_a_failed_commit_is_committed_and_reviewed_by_the_next_run(self) -> None:
         h = self.loop(self._step, pre=lambda repo: install_hook(repo, "pre-commit", FAILING_HOOK))
         h.ov.run_autonomous_loop("Build feature", max_steps=3)
-        self._assert_paused(h, turns=1, reviews=0)
+        self._assert_paused(h, turns=1 + orchestrator.HOOK_TRIES, reviews=0)
         self.assertIn("lint failed", h.out.getvalue())
         (h.repo / ".git" / "hooks" / "pre-commit").unlink()
         h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertFalse(h.ov.loop_failed, h.out.getvalue())
-        self.assertEqual(self.committed(h), ["step1.txt", "step2.txt"])
+        self.assertEqual(self.committed(h), [*(f"step{n}.txt" for n in range(1, 3 + orchestrator.HOOK_TRIES))])
         self.assertEqual(h.review_turns(), 1)
         self.assertEqual(h.remote_ref("main"), git(h.repo, "rev-parse", "HEAD"))
 
@@ -174,7 +174,7 @@ class TestFailedCommit(TrackingCase):
         h = self.loop(turn, verify_command="test -f ok")
         before = h.remote_ref("main")
         h.ov.run_autonomous_loop("Build feature", max_steps=3)
-        self._assert_paused(h, turns=2, reviews=0)
+        self._assert_paused(h, turns=2 + orchestrator.HOOK_TRIES, reviews=0)
         self.assertEqual(h.remote_ref("main"), before)
 
     def test_git_that_cannot_tell_the_status_is_a_failed_commit_and_not_a_clean_tree(self) -> None:

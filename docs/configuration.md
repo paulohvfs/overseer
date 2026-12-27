@@ -31,13 +31,19 @@ They win over the provider's `extra_env`, which wins over `CLAUDE_CONFIG_DIR` / 
 
 For Antigravity and OpenCode, set `HOME` in their `extra_env`; when that directory is inside the repository, their quota is not read.
 
+## What Claude brings from your account
+
+Your plugins of Claude Code, and the services that are connected to your Claude account, such as Gmail, go along into every project. Claude reads about all of them at the start of each session, which takes from its limits, and an agent that works alone can use them. On the page of Claude, under "Skills", you switch off what this project does not need. In a project with three plugins and four services, a session began with 26,500 tokens and not with 32,700.
+
+It holds for the turns that Overseer starts in this project, and for nothing else. What the project asks for in its own `.claude/settings.json` stays on, and so does what you connected on the Connections page.
+
 ## OpenCode
 
 Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencode auth login opencode`, and start Overseer again: it comes by itself. To leave it out, write `"opencode": { "enabled": false }` under `providers`.
 
 **It only reviews at first.** Its models are many and not alike, so whether one of them builds is up to you: turn on "Writes" for it on the Agents page.
 
-**The model.** Each role has one, with its effort, and you choose others on its page under "Roles and effort". At first it is GLM-5.4, and GLM-5.3-Flash to explore. The list has the models of your plan that take an effort. The free ones are left out, because they may be trained with what is sent to them. `OVERSEER_OPENCODE_MODEL`, such as `opencode-go/glm-5.4#high`, wins over every choice.
+**The model.** Each role has one, with its effort, and you choose others on its page under "Roles and effort". At first it is GLM-5.3, and GLM-5.3-Flash to explore. How much a plan gives differs a lot from one model to another, and [OpenCode shows it](https://opencode.ai/console/go): in December 2026 Go gave US$ 200 a month of GLM-5.3, and US$ 15 of GLM-5.4. The list has the models of your plan that take an effort. The free ones are left out, because they may be trained with what is sent to them. `OVERSEER_OPENCODE_MODEL`, such as `opencode-go/glm-5.4#high`, wins over every choice.
 
 **Where your code goes.** To the company that runs the model that you choose, and each keeps what it gets for another time. OpenCode says how long in [its documentation](https://opencode.ai/docs/go/), and your account there may block some of them.
 

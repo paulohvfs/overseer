@@ -10,7 +10,7 @@ from unittest import mock
 
 from overseer import messages
 from overseer.messages import MessageGone, Messages, as_instruction, replies_in
-from tests.helpers import result
+from tests.helpers import REVIEW_ROLES, approve, result
 from tests.test_live import StateCase
 from tests.test_live_commands import LiveCase
 
@@ -87,7 +87,7 @@ class TestInARun(LiveCase):
             out.write_text(replies[min(n, len(replies)) - 1], encoding="utf-8")
             return result("codex", role, out)
 
-        h = self.harness(impl=impl)
+        h = self.harness(impl=impl, review=lambda role, *turn: (approve if role in REVIEW_ROLES else impl)(role, *turn))
         return h
 
     def told(self, h: Any) -> List[Any]:

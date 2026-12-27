@@ -476,6 +476,8 @@ class TestHands(HandCase):
 
         def says(h: Harness, prompt: str) -> None:
             before(h, prompt)
+            if found:
+                return  # the message made a second turn of the story
             who = self.who[BELL][-1]
             live.send_request(self.h.repo, "prompt", about=h.ov.messages.add("Use blue", to=who).id, to=who)
             found.append(wait_for(lambda: "Queued" in h.notices()))
@@ -483,7 +485,7 @@ class TestHands(HandCase):
         self.when[BELL] = says
         self.go(always=True)
         self.all_done(PIER, BELL)
-        self.assertEqual(found, [True])
+        self.assertEqual(found, [True], self.h.notices())
 
     def test_a_program_that_falls_twice_leaves_its_story_to_the_user(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

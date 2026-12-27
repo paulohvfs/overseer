@@ -262,6 +262,8 @@ def _in_ci(doing: Doing, number: int) -> str:
         return {"running": f"Its checks run on {plain_line(doing.on[number])}" if doing.on.get(number) else "Its checks run in a copy of the project", "passed": "Its checks passed, and its pull request opens next", "failed": "Its checks failed", "stopped": "Its checks begin again once the story under it is fixed"}.get(doing.copies.get(number, ""), "Its checks wait for their turn")
     if "CI" not in doing.stages:
         return f"It is merged after pull request {before['pull']}" if before and before.get("pull") else "It is about to be merged"
+    if one.get("silent"):
+        return "GitHub does not answer. It is asked again every few minutes"
     waits = f", and pull request {doing.ahead[at - 1]['pull']} goes first" if at and doing.in_order and one["of"] == one["done"] else ""
     if one.get("of"):
         return f"{one['done']} of {plural(one['of'], 'check')} finished{waits}"

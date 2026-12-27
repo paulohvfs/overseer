@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import json
 import os
 import pathlib
 import re
@@ -12,7 +13,7 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
+from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
 
 from .events import SAID_MARK, STEP_MARK, TOOL_MARK, CodexEvents, EventStream, Hooks, OpenCodeEvents, append_private as _append_private
 from .specialists import ROLE_ALIASES, SpecialistProfile, get_specialist
@@ -696,6 +697,7 @@ class ProviderAdapter:
         self.agent_files = dict(agent_files or {})
         # Role -> model and effort that the user chose in the panel for this agent.
         self.tuning: Mapping[str, Mapping[str, str]] = {}
+        self.without: Collection[str] = ()  # what comes from the account of the user, and is left out in this project
 
     def profile_for(self, role: str) -> SpecialistProfile:
         profile = get_specialist(role)
@@ -891,6 +893,9 @@ class ProviderAdapter:
         )
 
 
+ACCOUNT = "account"  # among what Claude works without: the services that are connected to the account of the user
+
+
 class ClaudeAdapter(ProviderAdapter):
     name = "claude"
     binary = "claude"
@@ -923,6 +928,9 @@ class ClaudeAdapter(ProviderAdapter):
             "stream-json",
             "--verbose",  # which that one asks for
         ]
+        if self.without:
+            off = {"enabledPlugins": {name: False for name in sorted(self.without) if name != ACCOUNT}, "disableClaudeAiConnectors": ACCOUNT in self.without}
+            cmd.extend(["--settings", json.dumps({name: value for name, value in off.items() if value})])
         if resume_id:
             cmd.extend(["--resume", resume_id])
         return cmd

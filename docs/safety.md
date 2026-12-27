@@ -59,7 +59,7 @@ If Overseer is killed during a turn (`kill -9`), the agent may go on working: th
 
 **The gate fails closed.** In the autonomous loop a commit is pushed only after the verify command (when configured) passed and the reviewer ended its reply with `OVERSEER_REVIEW: APPROVED`.
 
-A reviewer that crashes, times out, is stopped, changes the working tree, or gives no verdict line is a non-approval: the loop pauses and the commit stays local. A `git` that stops answering during the loop is a failure too.
+A reviewer that is stopped, changes the working tree, or gives no verdict line is a non-approval: the loop pauses and the commit stays local. When its program crashes or times out, another agent reviews that did not write any of it. If there is none, that is a non-approval too. A `git` that stops answering during the loop is a failure too.
 
 `--no-review` skips the review, not the verify command.
 

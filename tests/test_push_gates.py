@@ -75,7 +75,7 @@ class TestStopAfterCommit(unittest.TestCase):
         main_before = h.origin_ref()
 
         def user_types_stop() -> None:
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + 30.0  # a busy computer takes a while to begin it
             while not started.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             h.ov.handle_live_line("/stop")

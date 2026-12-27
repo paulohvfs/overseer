@@ -7,6 +7,7 @@ import pathlib
 import unittest
 from typing import Optional
 
+from overseer.orchestrator import HOOK_TRIES
 from overseer.providers import ProviderResult
 
 from tests.helpers import Handler, LoopCase, git, install_hook, result
@@ -43,7 +44,8 @@ class TestCommitThatDoesNotHappen(LoopCase):
             pre=lambda repo: install_hook(repo, "pre-commit", FAILING_HOOK), impl=_always_continue(holder)
         )
         h.ov.run_autonomous_loop("Build feature", max_steps=3)
-        self.assertEqual(h.impl_turns(), 1)
+        self.assertEqual(h.impl_turns(), 1 + HOOK_TRIES)  # the agent gets what the hook said
+        self.assertEqual(h.review_turns(), 0)
 
     def test_rejected_commit_is_not_pushed_when_the_fix_commit_fails(self) -> None:
         """The hook refuses the commit of the fix, and the second review approves."""

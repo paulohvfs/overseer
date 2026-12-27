@@ -29,6 +29,7 @@ def job_of(role: str) -> str:
 class Team:
     review: Optional[bool] = None  # None: what `cross_review` in overseer.json says
     spared: Mapping[str, FrozenSet[str]] = dataclasses.field(default_factory=dict)  # agent -> the jobs it does not get
+    without: Mapping[str, FrozenSet[str]] = dataclasses.field(default_factory=dict)  # agent -> what comes from its account and is left out here
 
     def takes(self, provider: str, job: str) -> bool:
         return job not in self.spared.get(provider, AT_FIRST.get(provider, ()))
@@ -47,7 +48,11 @@ class Team:
         for name, given in jobs.items():
             for job, takes in given.items():
                 (spared.setdefault(name, set()).discard if takes else spared.setdefault(name, set()).add)(job)
-        return Team(self.review if review == "" else review, {name: frozenset(given) for name, given in spared.items() if given != AT_FIRST.get(name, set())})  # type: ignore[arg-type]
+        return Team(self.review if review == "" else review, {name: frozenset(given) for name, given in spared.items() if given != AT_FIRST.get(name, set())}, self.without)  # type: ignore[arg-type]
+
+    def with_extra(self, provider: str, extra: str, on: bool) -> "Team":
+        left = self.without.get(provider, frozenset()) - {extra} if on else self.without.get(provider, frozenset()) | {extra}
+        return dataclasses.replace(self, without={**{name: out for name, out in self.without.items() if name != provider}, **({provider: left} if left else {})})
 
     def in_words(self, providers: Iterable[str], *, review: bool, verify: bool, push: bool) -> str:
         """What these choices amount to, for the user."""
@@ -86,9 +91,12 @@ def load_team(repo_root: pathlib.Path) -> Team:
         return Team()
     raw, review = data.get("spared"), data.get("review")
     spared = {name: frozenset(job for job in JOBS if job in given) for name, given in (raw.items() if isinstance(raw, dict) else ()) if isinstance(given, list)}
-    return Team(review if isinstance(review, bool) else None, {name: given for name, given in spared.items() if given or name in AT_FIRST})
+    out = data.get("without")
+    without = {name: frozenset(filter(None, map(str, given))) for name, given in (out.items() if isinstance(out, dict) else ()) if isinstance(given, list)}
+    return Team(review if isinstance(review, bool) else None, {name: given for name, given in spared.items() if given or name in AT_FIRST}, without)
 
 
 def save_team(repo_root: pathlib.Path, team: Team) -> None:
     directory = project_dir(repo_root)
-    keep_json(directory / TEAM_NAME if directory else None, {"review": team.review, "spared": {name: sorted(given) for name, given in team.spared.items()}})
+    lists = {part: {name: sorted(given) for name, given in getattr(team, part).items()} for part in ("spared", "without")}
+    keep_json(directory / TEAM_NAME if directory else None, {"review": team.review, **lists})

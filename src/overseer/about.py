@@ -7,12 +7,13 @@ import os
 import pathlib
 import re
 import subprocess
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Collection, Dict, Iterator, List, Tuple
 
 from . import opencode
 from .config import OverseerConfig
 from .live import read_json
 from .preflight import inside_repo, inspection_binary, inspection_env
+from .providers import ACCOUNT
 from .specialists import EFFORTS, SPECIALISTS, split_agy_model
 
 MAX_TEXT_BYTES = 400_000
@@ -69,13 +70,34 @@ def _skills_in(directory: pathlib.Path, group: str) -> Iterator[Text]:
         yield Text(about.get("name") or folder.name, folder / "SKILL.md", group, about.get("description", ""))
 
 
-def _claude_plugins(home: pathlib.Path, root: pathlib.Path) -> Iterator[Tuple[str, pathlib.Path]]:
-    """The plugins that are on for this project, and where each is installed."""
+def _claude_chosen(*files: pathlib.Path) -> Dict[str, Any]:
     enabled: Dict[str, Any] = {}
-    for settings in (home / "settings.json", root / ".claude" / "settings.json", root / ".claude" / "settings.local.json"):
+    for settings in files:
         data = read_json(settings)
         chosen = data.get("enabledPlugins") if isinstance(data, dict) else None
         enabled.update(chosen if isinstance(chosen, dict) else {})
+    return enabled
+
+
+def extras_of(provider: str, config: OverseerConfig, env: Dict[str, str], without: Collection[str]) -> List[Dict[str, Any]]:
+    """What comes from the account of the user into every project, and can be left out of this one: the plugins, unless the
+    project itself asks for one, and the services that are connected to the account."""
+    if provider != "claude":
+        return []
+    folder = config.repo_root / ".claude"
+    ours, here = _claude_chosen(_account(provider, config, env) / "settings.json"), _claude_chosen(folder / "settings.json", folder / "settings.local.json")
+    names = [name for name, on in sorted(ours.items()) if on and name not in here]
+    return [*({"id": name, "group": f"Plugin: {name.split('@')[0]}", "on": name not in without} for name in names), {"id": ACCOUNT, "group": "Services of your Claude account", "on": ACCOUNT not in without}]
+
+
+def left_out(provider: str, config: OverseerConfig, env: Dict[str, str], without: Collection[str]) -> List[str]:
+    """Of what the user left out, what still comes from the account."""
+    return [str(one["id"]) for one in extras_of(provider, config, env, without) if not one["on"]] if without else []
+
+
+def _claude_plugins(home: pathlib.Path, root: pathlib.Path) -> Iterator[Tuple[str, str, pathlib.Path]]:
+    """The plugins that are on for this project, and where each is installed."""
+    enabled = _claude_chosen(home / "settings.json", root / ".claude" / "settings.json", root / ".claude" / "settings.local.json")
     installed = read_json(home / "plugins" / "installed_plugins.json")
     plugins = installed.get("plugins") if isinstance(installed, dict) else None
     for name, places in sorted(plugins.items()) if isinstance(plugins, dict) else ():
@@ -83,7 +105,7 @@ def _claude_plugins(home: pathlib.Path, root: pathlib.Path) -> Iterator[Tuple[st
             here = [p for p in places if isinstance(p, dict) and isinstance(p.get("installPath"), str)]
             here.sort(key=lambda p: p.get("projectPath") != str(root))
             if here:
-                yield name.split("@")[0], pathlib.Path(here[0]["installPath"])
+                yield name, name.split("@")[0], pathlib.Path(here[0]["installPath"])
 
 
 def _account(provider: str, config: OverseerConfig, env: Dict[str, str]) -> pathlib.Path:
@@ -96,15 +118,15 @@ def _account(provider: str, config: OverseerConfig, env: Dict[str, str]) -> path
     return pathlib.Path(env.get("HOME") or pathlib.Path.home()) / ".gemini"
 
 
-def skills_of(provider: str, config: OverseerConfig, env: Dict[str, str]) -> List[Text]:
+def skills_of(provider: str, config: OverseerConfig, env: Dict[str, str], without: Collection[str] = ()) -> List[Text]:
     root, account = config.repo_root, _account(provider, config, env)
     shared = pathlib.Path(env.get("HOME") or pathlib.Path.home()) / ".agents" / "skills"
     found: List[Text] = []
     if provider == "claude":
         found += _skills_in(root / ".claude" / "skills", "This project")
         found += _skills_in(account / "skills", "Yours")
-        for name, place in _claude_plugins(account, root):
-            found += _skills_in(place / "skills", f"Plugin: {name}")
+        for plugin, name, place in _claude_plugins(account, root):
+            found += _skills_in(place / "skills", f"Plugin: {name}") if plugin not in without else ()
     elif provider == "codex":
         found += _skills_in(root / ".agents" / "skills", "This project")
         found += _skills_in(account / "skills", "Yours")

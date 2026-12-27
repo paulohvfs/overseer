@@ -25,6 +25,7 @@ import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, TextIO, Tuple
 
 from . import __version__, connections, costs, pace, resets
+from .about import left_out
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
 from .comments import to_answer, without_findings
@@ -115,6 +116,8 @@ PANEL_POLL_SECONDS = 0.5
 # for an answer to a decision while it rests.
 QUOTA_LOOK_SECONDS = 600.0
 BACK_MARGIN_SECONDS = 5.0  # after a limit starts again
+BROKEN_SECONDS = 600.0  # that the others go before an agent whose program ended without an answer
+HOOK_TRIES = 2  # for an agent to fix what a hook of the repository found, before somebody has to look
 FRUITLESS_REST_SECONDS = 1800.0
 MAX_REST_SECONDS = 7200.0  # when agents wait for the user: an answer ends the rest, and until then a round finds nothing new
 WAIT_TICK_SECONDS = 5.0
@@ -382,12 +385,14 @@ class Overseer:
         self._story: Optional[StoryTurns] = None  # the one that is being built, in a run that goes story by story
         self._goes_into = ""  # the published branch that its pull request goes into
         self._trouble = ""  # the last thing that went wrong, as the user was told
+        self.refused: Optional[str] = None  # what a hook of the repository said when it did not let the last commit through
         self.fix_waits = False  # what the checks or the review found waits for an agent that can fix it
         self._push_said = ""  # by the server, on the last push
         self._story_loop: Optional[StoryLoop] = None
         self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
         self.hand = 0  # the number of this one, when it builds a story for a run in a worktree of its own
         self.others: Callable[[], Set[str]] = set  # the agents that work now next to this one, for the same run
+        self._broke: Dict[str, float] = {}  # agents whose program ended without an answer, and when
         self._waiting = False  # between two rounds
         self._try_now = False
         self._asked_to_try = False
@@ -2495,10 +2500,16 @@ class Overseer:
         elif status == "AUTH_ERROR":
             command = login_command(provider, self.config, quota.account, home_dir=self.home_dir) if quota is not None and quota.account else ""
             said, more = f"{name} is logged out", f"Log in with {f'`{command}`' if command else 'its own CLI'}: it comes back by itself"
+        elif status != "RATE_LIMIT":
+            said = f"{name} failed: {plain_line(status).rstrip('.')}"
         else:
             back = quota.back_at(now) if quota is not None else None
             said = f"{name} is at its limit{f' until {clock(back, now)}' if back else ''}"
         self._emit(format_notice(f"{said}. {name_of(after)} takes over" if after else said, kind="warn", more=more, color=color))
+
+    def _broken(self) -> Set[str]:
+        """The agents that go last for a while. It is no limit: when nobody else can work, one of them is tried again."""
+        return {name for name, at in self._broke.items() if self._now() - at < BROKEN_SECONDS}
 
     def _pick_author(
         self, role: str, quotas: Dict[str, ProviderQuota], authors: List[str], *, tried: Iterable[str] = (), now: float
@@ -2532,15 +2543,16 @@ class Overseer:
             else:
                 why = "this turn needs to look at pictures, and it cannot"
             self._emit(format_notice(f"You pinned {name_of(pinned)}, but it cannot take this turn: {plain_line(why)}", kind="warn", color=supports_color(self.out)))
-        first = {name: quotas[name] for name in preferred if name in quotas}
+        broken = self._broken()
+        first = {name: quotas[name] for name in preferred if name in quotas and name not in broken}
         if first:
             decision = select_provider(role, first, exclude=excluded, now=now)
             if decision.provider:
                 return decision.provider, f"author of the work that waits for approval, {decision.reason}"
-        busy = self.others() - excluded
-        decision = select_provider(role, quotas, exclude={*excluded, *busy}, now=now) if busy else None
-        if decision is None or not decision.provider:  # one agent can work in two places, when nobody else can
-            decision = select_provider(role, quotas, exclude=excluded, now=now)
+        for others in (self.others() | broken, broken, set()):  # one agent can work in two places, when nobody else can
+            decision = select_provider(role, quotas, exclude={*excluded, *others}, now=now)
+            if decision.provider:
+                break
         return decision.provider, decision.reason
 
     def ask(
@@ -2752,6 +2764,7 @@ class Overseer:
                     log_path.unlink()
 
                 adapters[prov].tuning = load_tuning(self.repo_root).get(prov, {})
+                adapters[prov].without = left_out(prov, self.config, adapters[prov].env, load_team(self.repo_root).without.get(prov, ()))
                 model_and_effort = adapters[prov].profile_for(profile.role).describe_for(prov)
                 does = doing(prov, profile.role, gate=gate_turn, authors=authors)
                 job = "review" if job_of(profile.role) == "review" else "build"
@@ -2894,8 +2907,18 @@ class Overseer:
                     continue
 
                 response_text = out_path.read_text(encoding="utf-8", errors="ignore").strip() if out_path.is_file() else ""
-                if result.status in ("CRASH", "TIMEOUT"):
+                if result.status not in ("CRASH", "TIMEOUT"):
+                    self._broke.pop(prov, None)
+                else:
                     last_patch = self._save_recovery_patch(turn_num, f"error {prov} ({result.status})")
+                    self._broke[prov] = self._now()
+                    others = {*tried, *authors, *self._broken()}  # and never one that wrote what it would review
+                    if (gate_turn or autonomous_step is not None) and select_provider(effective_role, load_team(self.repo_root).quotas_for(effective_role, self.quotas(pf)), exclude=others, now=self._now()).provider:
+                        tried.add(prov)
+                        failovers += 1
+                        switched_from, switch_reason, left = prov, result.reason, result.reason or "it gave no answer"
+                        active_message = with_steers() if applied_steers else active_message
+                        continue
                     return TurnOutcome(
                         ok=False,
                         provider=prov,
@@ -2966,10 +2989,36 @@ class Overseer:
         while self.hand and (time.time() % SECONDS_FOR_ALL) // 0.5 != 2 * self.hand:
             time.sleep(0.02)
 
-    def _commit_tree(self, response_text: str, step: int, *, color: bool) -> Optional[str]:
+    def _has_commit_hook(self) -> bool:
+        folder = self.repo_root / self._git("rev-parse", "--git-path", "hooks")[1]
+        return any(os.access(folder / name, os.X_OK) for name in ("pre-commit", "prepare-commit-msg", "commit-msg"))
+
+    def _fix_for_the_hook(self, message: str) -> str:
+        """What an agent is asked when a hook did not let the commit with this message through."""
+        said = (self.refused or "").strip()
+        return (
+            "A hook of this repository did not let `git commit` through. " + (f"It said:\n```\n{said[-4000:]}\n```\n" if said else "It said nothing, so read the hook. ")
+            + "Fix the root cause, not the hook, and leave edits in the working tree (do NOT run git commit/push). Your work is still there, not committed. "
+            + (f"The message was `{message}`. Return with `Suggested commit: <message>`: the same one, unless the hook did not accept it." if message else "Return with `Suggested commit: <message>`.")
+        )
+
+    def take_apart(self, sha: str) -> None:
+        """The commit that put work aside past the hooks is none any more: its changes are in the working tree, and the next commit
+        has them, with the hooks."""
+        if self.head_sha() != sha:
+            return
+        paths, authors = sorted(self._changed_paths(f"{sha}^", sha) or ()), self._unapproved_authors()
+        if self._git("reset", "--quiet", "--mixed", f"{sha}^")[0] == 0:
+            status = self._tree_status() or {}
+            self.store.set_agent_paths(paths, self.head_sha(), self._signatures({path: status[path] for path in paths if path in status}))
+            self.store.set_unapproved_authors(authors)
+
+    def _commit_tree(self, response_text: str, step: int, *, color: bool, past_hooks: bool = False, goes_back: bool = False) -> Optional[str]:
         """Commits the paths the agents changed and nothing else: whatever else is uncommitted, staged
         or not, stays as it is. Returns HEAD, "" when auto-commit is off, or None when the commit failed, or
-        one has files of the user: nothing may be reviewed or pushed then, and the caller has to pause."""
+        one has files of the user: nothing may be reviewed or pushed then, and the caller has to pause. When a hook did not let it
+        through, `refused` has what it said, and with `goes_back` an agent gets that instead of the user."""
+        self.refused = None
         if self._took_user_files:
             return None
         if not self.config.auto_commit:
@@ -2981,6 +3030,7 @@ class Overseer:
         def failed(what: str, detail: str) -> None:
             self._emit(format_notice(f"{what} failed: {detail}", kind="error", color=color))
             self._emit(format_notice("The run stops here. What the step changed stays in the working tree, for the next commit", kind="warn", color=color))
+            self._trouble = plain_line(f"{what} failed: {detail}")  # that is what somebody has to see to
 
         status = self._tree_status()
         if status is None:
@@ -3026,7 +3076,7 @@ class Overseer:
             if unlisted:
                 commit = self._commit_unlisted(unlisted, [path for path in paths if path not in unlisted], msg)
             else:
-                commit = self._git_on_paths(paths, "commit", "--only", "-m", msg)
+                commit = self._git_on_paths(paths, "commit", "--only", *(["--no-verify"] if past_hooks else []), "-m", msg)
         finally:
             with signals_held():
                 # Also on Ctrl-C: the commit may be made already, and only a hook running.
@@ -3041,7 +3091,12 @@ class Overseer:
             now = self._signatures({path: status[path] for path in paths})
             self.store.set_agent_paths(paths, base, {**self.store.get_agent_signatures(), **now})
             detail = (commit.stderr.strip() or commit.stdout.strip()).decode("utf-8", "replace")
-            failed("git commit", detail)
+            if commit.returncode == 1 and self._has_commit_hook():  # what git itself has to say comes with another code
+                self.refused = "\n".join(filter(None, (part.strip().decode("utf-8", "replace") for part in (commit.stdout, commit.stderr))))
+            if self.refused is not None and goes_back:
+                self._emit(format_notice(f"A hook of the repository did not let the commit through{f': {detail}' if detail else ''}. It goes back to an agent", kind="warn", about="back", color=color))
+            else:
+                failed("git commit", detail)
             return None
         sha = self.head_sha()
         # A pre-commit hook adds files, rewritten or new ones, to the temporary index of the commit; without
@@ -3097,7 +3152,7 @@ class Overseer:
         lock = self.repo_root / self._git("rev-parse", "--git-path", "index.lock")[1]
         if unfinished or lock.exists():
             what = f"{lock} exists: another git command is running, or one was killed" if lock.exists() else f"{unfinished[0]} exists: finish or abort that first"
-            return subprocess.CompletedProcess([], 1, b"", what.encode("utf-8", "replace"))
+            return subprocess.CompletedProcess([], 128, b"", what.encode("utf-8", "replace"))
         with tempfile.TemporaryDirectory() as td:
             index = pathlib.Path(td) / "index"
             for run in (
@@ -3237,9 +3292,10 @@ class Overseer:
         """The memory of the conversation for a turn. A planner reads the stories themselves."""
         return self.session.recent_turns(story=self._story_number if self._story or gate_turn == "plan" else None)
 
-    def _fix(self, request: str, role: str, step: int, *, by: List[str], color: bool) -> Optional[Fixed]:
-        """Has an agent fix what the checks or the review found, and commits it. None when the run cannot go on with it.
-        When nobody can take it, a run that goes on by itself waits here: the one that is back gets what was found."""
+    def _fix(self, request: str, role: str, step: int, *, by: List[str], color: bool, hook_tries: int = HOOK_TRIES, message: str = "") -> Optional[Fixed]:
+        """Has an agent fix what the checks, the review or a hook found, and commits it. None when the run cannot go on with it.
+        When nobody can take it, a run that goes on by itself waits here: the one that is back gets what was found. `message` is
+        that of the commit when the agent gives none."""
         while True:
             # The memory of the conversation has only the beginning of a long story, without when it is done and what the user said.
             whole = f"### The story that this work is for\n\n{self._story.goal(fix=True)}\n\n### What to fix in it now\n\n{request}" if self._story else request
@@ -3256,7 +3312,10 @@ class Overseer:
             self._emit(format_notice(f"The fix was not finished ({outcome.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
             return None
         self._emit("")
-        sha = self._commit_tree(outcome.response_text, step, color=color)
+        message = extract_suggested_commit(outcome.response_text) or message
+        sha = self._commit_tree(f"Suggested commit: {message}" if message else outcome.response_text, step, color=color, goes_back=hook_tries > 0)
+        if sha is None and self.refused is not None and hook_tries > 0:
+            return self._fix(self._fix_for_the_hook(message), "implement", step, by=by, color=color, hook_tries=hook_tries - 1, message=message)
         # Without a commit the last one is the one that was not approved: it must not pass for the fix.
         return None if sha is None else Fixed(outcome, sha)
 
@@ -3426,10 +3485,13 @@ class Overseer:
         the CLIs are asked for what they have left now."""
         for wait in (False, True):
             quotas = load_team(self.repo_root).quotas_for(role, self.quotas(wait=wait))
-            same = {name: quota for name, quota in quotas.items() if name == sent_back_by}
-            decision = select_provider(role, same, exclude=authors, now=self._now())
-            if not decision.provider:
-                decision = select_provider(role, quotas, exclude=authors, now=self._now())
+            for others in ({*authors, *self._broken()}, authors):
+                same = {name: quota for name, quota in quotas.items() if name == sent_back_by}
+                decision = select_provider(role, same, exclude=others, now=self._now())
+                if not decision.provider:
+                    decision = select_provider(role, quotas, exclude=others, now=self._now())
+                if decision.provider:
+                    break
             if not decision.provider:
                 decision = self._pick_author(role, quotas, authors, now=self._now())
             if decision.provider:
@@ -3666,6 +3728,7 @@ class Overseer:
                         self._emit(format_notice(f"Step {step} failed: {outcome.pause_reason}", kind="error", color=color))
                         if consecutive_errors >= self.config.max_consecutive_failures:
                             self._emit(format_notice(f"{plural(consecutive_errors, 'step')} failed in a row, so the run stops here", kind="error", color=color))
+                            self._trouble = plain_line(outcome.pause_reason)  # that is what somebody has to see to
                             break
                         if self.loop_failed:
                             break
@@ -3689,7 +3752,13 @@ class Overseer:
                     commit_branch = ""
                     if changed and finished:
                         self._emit("")
-                        new_sha = self._commit_tree(outcome.response_text, step, color=color)
+                        new_sha = self._commit_tree(outcome.response_text, step, color=color, goes_back=True)
+                        if new_sha is None and self.refused is not None:
+                            message = extract_suggested_commit(outcome.response_text)
+                            mended = self._fix(self._fix_for_the_hook(message), "implement", step, by=writers(), color=color, hook_tries=HOOK_TRIES - 1, message=message)
+                            if mended:
+                                new_sha, impl_provider = mended.sha, mended.outcome.provider or impl_provider
+                                outcome.steers.extend(mended.outcome.steers)
                         if new_sha is None:
                             self.loop_failed = True
                             break

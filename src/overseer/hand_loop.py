@@ -35,6 +35,7 @@ class HandLoop(StoryLoop):
     def __init__(self, overseer: "Overseer", *, story: int, base: str, remote: str, project: DecisionStore) -> None:
         super().__init__(overseer)
         self._number, self._base, self._remote, self._project = story, base, remote, project
+        self.came = ""  # what became of the story, as the run counts it
         self.by_pull = self._merges = True
 
     def run(self, *, draw_header: bool, auto_cross_review: Optional[bool]) -> List["TurnOutcome"]:
@@ -42,7 +43,7 @@ class HandLoop(StoryLoop):
         self._options = {"max_steps": None, "auto_cross_review": auto_cross_review}
         o.config.auto_push = False
         try:
-            self._build(self._read(self._number))
+            self.came = self._build(self._read(self._number))
         finally:
             o._story = None
         return self._outcomes
@@ -116,12 +117,13 @@ def work(overseer: "Overseer", told: Dict[str, Any]) -> int:
     if told.get("pinned"):
         overseer.session.set_pinned_provider(str(told["pinned"]))
     decisions, theirs = overseer.decisions, DecisionStore(project, decisions_dir=overseer.config.decisions_dir)
-    overseer.story_loop = lambda o: HandLoop(o, story=int(told["story"]), base=str(told["base"]), remote=str(told["remote"]), project=theirs)
+    loops: List[HandLoop] = []
+    overseer.story_loop = lambda o: loops.append(HandLoop(o, story=int(told["story"]), base=str(told["base"]), remote=str(told["remote"]), project=theirs)) or loops[-1]
     decisions.take_from(theirs, items=_is_ignored(overseer, decisions.items_path), answers=_is_ignored(overseer, decisions.answers_path))
     try:
         overseer.run_autonomous_loop(always=True, stories=True, draw_header=False)
     finally:
-        atomic_write_json(worktree.parent / DID_NAME, {"did": overseer._did, "steps": overseer._steps})
+        atomic_write_json(worktree.parent / DID_NAME, {"did": overseer._did, "steps": overseer._steps, "asks": any(loop.came == "asks" for loop in loops)})
         if _is_ignored(overseer, decisions.items_path):
             decisions.give_to(theirs)
     return 1 if overseer.loop_failed else 0

@@ -460,6 +460,34 @@ class TestTwoInCI(StoryCase):
         self.all_done(PIER, BELL, LAMP)
         self.assertEqual((broke, self.built()), ([2], [PIER, BELL, LAMP]))
 
+    def test_github_may_be_away_when_the_second_is_merged(self) -> None:
+        for got_through in (True, False):
+            with self.subTest(got_through=got_through):
+                self.setUp()
+                self.plans = [a_plan(PIER, BELL)]
+                look, tries, silent = self.github.look, [], []  # type: Any, List[int], List[int]
+
+                def merges(number: int, sha: str, said: Any = None, there: bool = got_through, tries: List[int] = tries, silent: List[int] = silent) -> None:
+                    if number == 2:
+                        tries.append(number)
+                    if number == 2 and len(tries) == 1:
+                        silent.extend((1, 1))
+                        if there:
+                            self.merge(number, sha, said)
+                        raise ForgeError("Pull request 2 was not merged: error connecting to api.github.com")
+                    self.merge(number, sha, said)
+
+                def looks(number: int, look: Any = look, silent: List[int] = silent) -> Pull:
+                    if number == 2 and silent:
+                        silent.pop()
+                        raise ForgeError("GitHub does not show pull request 2: error connecting to api.github.com")
+                    return look(number)
+
+                self.github.merge, self.github.look = merges, looks  # type: ignore[method-assign]
+                self.go(always=True)
+                self.all_done(PIER, BELL)
+                self.assertEqual((self.built(), len(self.github.merged_heads), [len(heads) for heads in self.heads.values()]), ([PIER, BELL], 2, [1, 1]))
+
     def test_one_that_was_not_merged_in_the_end_goes_on_from_what_github_has(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
 

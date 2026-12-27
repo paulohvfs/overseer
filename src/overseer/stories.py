@@ -294,7 +294,7 @@ def as_decision(story: Story) -> Dict[str, Any]:
 def _story(raw: Any) -> Optional[Story]:
     if not isinstance(raw, dict) or type(raw.get("id")) is not int or raw.get("status") not in STATUSES or not isinstance(raw.get("title"), str):
         return None
-    story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage", "unchecked", "unreviewed")}  # unchecked: the commit whose checks in the copy did not pass yet, and unreviewed: see `only_its_review`
+    story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage", "unchecked", "unreviewed", "aside")}  # unchecked: the commit whose checks in the copy did not pass yet, unreviewed: see `only_its_review`, and aside: the commit that no hook has seen
     story["id"] = raw["id"]
     story["epic"] = raw["epic"] if type(raw.get("epic")) is int else None
     story["after"] = [n for n in raw.get("after") or [] if type(n) is int] if isinstance(raw.get("after"), list) else []

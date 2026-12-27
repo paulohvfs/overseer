@@ -33,7 +33,7 @@ from .history import closing_of
 from .live import project_dir
 from .media import Gallery, has_media
 from .providers import parse_review_verdict
-from .pull_watch import ASIDE, CHANGED, CLOSED, COMMENTS, CONFLICTS, FAILED, GOES_BACK, MERGED, PASSED, Line, PullWatch, Verdict
+from .pull_watch import ASIDE, CHANGED, CLOSED, COMMENTS, CONFLICTS, FAILED, GOES_BACK, MERGED, PASSED, SILENT_LOOK_SECONDS, Line, PullWatch, Verdict
 from .state import OverseerStore
 from .stories import (
     BRANCH_FOLDER,
@@ -82,13 +82,14 @@ if TYPE_CHECKING:
 
 MERGE_LOOK_SECONDS = 300.0
 REST_SECONDS = 1800.0
-MAX_ASIDE = 3  # stories in a row that needed the user: then something is wrong with more than one story
+MAX_ASIDE = 3  # stories in a row that could not be finished: then something is wrong with more than one story
 MAX_CI_FIXES = 3
 MAX_IN_CI, IN_CI_AFTER_A_FIX = 4, 2  # pull requests at the same time: when one fails, CI has looked at those on top of it for nothing
 HANDS_LOOK_SECONDS = 1.0
 MAX_BUILT = 2  # stories that are built and cannot go to CI yet, before no other one is begun
 SEND_AGAIN_SECONDS = 60.0
 COPIES_DIR = "copies"
+MERGE_TRIES = 3  # GitHub also refuses one when something else was merged at that moment
 MERGED_LOOKS, MERGED_LOOK_SECONDS = 15, 2.0  # GitHub may take a moment to see what it has just got, and shows the old state until then
 
 
@@ -222,13 +223,14 @@ class StoryLoop:
         self._silent = ""  # the other computer, while it does not run them
         self._send_after = 0.0  # a push that did not get through is tried again then
         self._told_no_ci = False
+        self._silent = False  # the user was told that GitHub does not answer
         self._other_ci = False  # a service that nothing in the repository tells of
         self._held: Dict[int, object] = {}  # stories that are built, and what CI had when they could not go there
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
         self._hands = Hands(overseer.repo_root, overseer._git_bytes)
         self._own = 0  # the story that the run builds itself
         self._told_alone = ""  # why one agent builds after the other all the same
-        self._aside = 0  # stories in a row that need the user
+        self._aside = 0  # stories in a row that could not be finished. A question of an agent is none
 
     def _tell(self, text: str, kind: str = "info", *, more: str = "", about: str = "") -> None:
         self.o._emit(format_notice(text, kind=kind, more=more, about=about, color=supports_color(self.o.out)))
@@ -578,6 +580,11 @@ class StoryLoop:
             self.book.put_back()
             self._drop_landed()  # one that needs another story first is not looked at any more either
             self._seen = self.book.stamp(), answers  # before the reading: what the user does from now on is news
+            if self._aside >= MAX_ASIDE and not self._hands.busy:  # what they build now still comes in
+                self._aside = 0
+                if not self._rest(f"{MAX_ASIDE} stories in a row could not be finished", "failures"):
+                    break
+                continue
             data = self.book.read()
             stories, here = data["stories"], o.current_branch()
             story = None if data["changes"] else self._next()
@@ -606,11 +613,7 @@ class StoryLoop:
                     return
                 if not o._goes_on() and not self._line.open and not self.book.one_is_built() and not self._hands.busy:
                     break
-                self._aside = self._aside if result == "later" else self._aside + 1 if result == "aside" else 0
-                if self._aside >= MAX_ASIDE:
-                    self._aside = 0
-                    if not self._rest(f"{MAX_ASIDE} stories in a row need you", "stories"):
-                        break
+                self._aside = self._aside if result in ("later", "asks") else self._aside + 1 if result == "aside" else 0
                 continue
             if write and self._line.all:
                 continue  # nothing is planned before that is merged
@@ -635,7 +638,7 @@ class StoryLoop:
             self._nothing_since = done if planned == "nothing" else -1  # nor is it asked again until there is more
             if planned == "stopped":
                 return
-            if planned == "none here":  # so the epic after it has its turn
+            if planned in ("none here", "later"):  # so the epic after it has its turn, or this one again
                 continue
             if planned == "nothing" and waiting and o._goes_on():
                 # The planner wrote in the list, and so may the user have meanwhile: that is looked at first.
@@ -688,7 +691,7 @@ class StoryLoop:
         begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy]), None)
         if begun:
             return (begun["hand"], begun) if len(busy) < wanted else None
-        if wanted < 2 or len(busy) >= wanted or sum(s["status"] == "doing" and s["stage"] == "later" for s in book["stories"]) >= MAX_BUILT:
+        if wanted < 2 or len(busy) >= wanted or self._aside >= MAX_ASIDE or sum(s["status"] == "doing" and s["stage"] == "later" for s in book["stories"]) >= MAX_BUILT:
             return None
         story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
         return (self._hands.free(), story) if story else None
@@ -777,7 +780,7 @@ class StoryLoop:
                 if until > o.store.get_cooldowns(o._now()).get(name, 0):
                     o.store.set_cooldown(name, until)
             if story["status"] != "doing":  # it needs the user, or is out of the list
-                hand.failed, self._aside = 0, self._aside + (story["status"] == "waiting")
+                hand.failed, self._aside = 0, self._aside + (story["status"] == "waiting" and not told.get("asks"))
                 self.book.update(story["id"], hand=0)
             elif story["built"] and story["stage"] == "later":
                 hand.failed = self._aside = 0
@@ -898,7 +901,7 @@ class StoryLoop:
         waits for the one that CI has). `back` is why it goes back to an agent, for the `fixes`th time."""
         o = self.o
         if nothing_new(story):  # whatever put it back in the list: no agent begins for that
-            return "aside" if self._leave_to_user(story, story["stop"]["why"], story["stop"]["asked"]) else "stopped"
+            return "asks" if self._leave_to_user(story, story["stop"]["why"], story["stop"]["asked"]) else "stopped"
         o._emit("")
         o._emit(format_rule(f"Story: {plain_line(story['title'])}", cols=o._cols(), color=supports_color(o.out)))
         if not (story["built"] and story["stage"] == "later"):  # that one only sees whether it can go to CI by now
@@ -909,6 +912,9 @@ class StoryLoop:
         try:
             if self.by_pull and not self._on_branch(story):
                 return "stopped"
+            if story["aside"]:
+                o.take_apart(story["aside"])
+                story = self.book.update(story["id"], aside="")
             o._remember_destinations()
             if not self.by_pull and not self._home():
                 return "stopped"
@@ -969,7 +975,7 @@ class StoryLoop:
                         again, asked = self.book.stopped(story["id"], turns.why, self._asked(story, turns, opened))
                         if not self._set_aside(story, turns.why, asked, may_wait=turns.result == "asks" and not again):
                             return "stopped"
-                        return "aside" if self._read(story["id"])["status"] == "waiting" else "later"
+                        return "later" if self._read(story["id"])["status"] != "waiting" else "asks" if turns.result == "asks" else "aside"
                     if turns.result != "built":
                         return "stopped"
                     if turns.extra and o.head_sha() == story["built"] and in_copy:
@@ -1362,7 +1368,11 @@ class StoryLoop:
         o = self.o
         if self.by_pull and o._dirty_agent_paths():
             self.o._user_paths = o._user_edits(o._signatures(o._tree_status() or {}), in_doubt=True)
-            saved = o._commit_tree(f"Suggested commit: WIP: {story['title']}", 0, color=supports_color(o.out))
+            wip = f"Suggested commit: WIP: {story['title']}"
+            saved = o._commit_tree(wip, 0, color=supports_color(o.out), goes_back=True)
+            if not saved and o.refused is not None:  # it is taken apart when the story goes on, so the hooks see all of it then
+                saved = o._commit_tree(wip, 0, color=supports_color(o.out), past_hooks=True)
+                self.book.update(story["id"], aside=saved or "")
             o._user_paths = None
             if not saved:
                 return False
@@ -1522,12 +1532,12 @@ class StoryLoop:
             self.o.live.tell(ci=self.ci_is_there)
         watch = PullWatch(
             self._github, 0 if checks else story["pr"]["number"], story["built"], story=story["id"], upon=story["upon"]["story"] if story["upon"] else 0,
-            has_ci=self.ci_is_there, needs_ci=self._merges, had_none=self._told_no_ci, commented=lambda: bool(comments.waiting()), told=lambda: None, checks=checks,
+            has_ci=self.ci_is_there, needs_ci=self._merges, had_none=self._told_no_ci, commented=lambda: bool(comments.waiting()), told=lambda: None, goes_on=self.o._goes_on, checks=checks,
         )
 
         def told() -> None:
             self._saw(watch)
-            self.o.live.tell(detail=f"{watch.done} of {plural(watch.of, 'check')} finished" if watch.of else "")
+            self.o.live.tell(detail="GitHub does not answer" if watch.silent else f"{watch.done} of {plural(watch.of, 'check')} finished" if watch.of else "")
 
         watch.told = told
         return watch
@@ -1536,6 +1546,12 @@ class StoryLoop:
         if watch.others and not self._other_ci:
             self._other_ci = self.ci_is_there = True
             self.o.live.tell(ci=True)
+        if self._silent != bool(watch.silent):
+            self._silent = bool(watch.silent)
+            if watch.silent:
+                self._tell(f"GitHub does not answer: {watch.silent}. It is asked again every {span(SILENT_LOOK_SECONDS)}, and nothing is merged until then", "warn", about="push")
+            else:
+                self._tell("GitHub answers again", "ok", about="push")
 
     def _line_up(self, watch: PullWatch) -> None:
         """It is looked at in the background from here on."""
@@ -1549,7 +1565,7 @@ class StoryLoop:
         self._show_line()
 
     def _show_line(self) -> None:
-        self.o.live.tell(ahead=[{"story": w.story, "pull": w.number, "done": w.done, "of": w.of, "back": w.back, "agent": w.to_agent, "waits": w.held} for w in self._line.open] or None)
+        self.o.live.tell(ahead=[{"story": w.story, "pull": w.number, "done": w.done, "of": w.of, "back": w.back, "agent": w.to_agent, "waits": w.held, "silent": bool(w.silent)} for w in self._line.open] or None)
 
     def _look_at(self, watch: PullWatch) -> None:
         """In the background: whether it can be merged, or what else becomes of it."""
@@ -1847,14 +1863,17 @@ class StoryLoop:
                 came.append(watch)
             return bool(came)
 
-        if not self._ripe(watch) and not o._wait_for_next_round(watch.left(), news, "ci", news, helped=helped, goes_on=lambda: not self._asked_to_end(), phase="ci"):
-            return "stopped", None
-        if came:
-            return self._leave_to_ci(watch, True), None
-        watch.verdict = watch.verdict or watch.too_long()
-        back = self._land(story, watch)
-        if back:
-            return "", back
+        while not watch.landed:  # GitHub may not say what became of it
+            if not self._ripe(watch) and not o._wait_for_next_round(watch.left(), news, "ci", news, helped=helped, goes_on=lambda: not self._asked_to_end(), phase="ci"):
+                return "stopped", None
+            if came:
+                return self._leave_to_ci(watch, True), None
+            news = ""  # that is told once
+            if not watch.left():
+                watch.verdict = watch.verdict or watch.too_long()
+            back = self._land(story, watch) if watch.verdict else None
+            if back:
+                return "", back
         away = o.current_branch() == story["branch"]
         if watch.landed == "done":
             self._went(watch)
@@ -1869,11 +1888,11 @@ class StoryLoop:
         verdict, number = watch.verdict, watch.number
         assert verdict is not None and self._github is not None
         if verdict.result == PASSED:
-            if not verdict.no_ci:
+            if not verdict.no_ci and not watch.said_passed:
                 self._tell(f"CI passed on pull request {number}", "ok", about="checks")
-            elif not self._told_no_ci:
+            elif verdict.no_ci and not self._told_no_ci:
                 self._tell("This repository has no CI for pull requests, so the checks and the review here are what counts", about="checks")
-            self._told_no_ci = self._told_no_ci or verdict.no_ci
+            self._told_no_ci, watch.said_passed = self._told_no_ci or verdict.no_ci, True
             if Comments(self.book, story["id"]).waiting():
                 verdict = watch.verdict = Verdict(COMMENTS)
         if verdict.result in GOES_BACK:
@@ -1888,7 +1907,12 @@ class StoryLoop:
             self._tell(f"“{story['title']}” is out of the list, because its pull request was closed")
             watch.landed = "dropped"
             return None
-        seen, why = (verdict.pull, "") if verdict.result == MERGED else self._merge(story, watch) if self._merges else (None, "")
+        try:
+            seen, why = (verdict.pull, "") if verdict.result == MERGED else self._merge(story, watch) if self._merges else (None, "")
+        except ForgeError as exc:
+            upon = self._read(story["id"])["upon"]
+            watch.ask_later(str(exc), holds=bool(upon and upon["made"]))
+            return None
         if seen and seen.state == "MERGED":
             self._tell(f"Pull request {number} is merged", "ok", about="push")
             self._done(story, seen)
@@ -1897,32 +1921,36 @@ class StoryLoop:
         if seen and story["upon"] and (seen.conflicts or seen.behind):
             watch.verdict = Verdict(CHANGED)  # it needs what is new on the base first
             return watch.verdict
+        if seen and seen.state == "OPEN" and seen.conflicts:  # with what was merged since CI ran
+            watch.verdict = Verdict(CONFLICTS, pull=seen)
+            return watch.verdict
         self.book.update(story["id"], status="ready", stage="merge", why=why)
         self._tell(f"Pull request {number} passed and waits for you to merge it{f': {why}' if why else ''}", "warn" if why else "ok", more=str((story["pr"] or {}).get("url") or ""), about="push")
         watch.landed = "ready"
         return None
 
-    def _merge(self, story: Story, watch: PullWatch) -> Tuple[Optional[Pull], str]:
-        """The pull request as GitHub shows it after that, and why it is not merged."""
+    def _merge(self, story: Story, watch: PullWatch) -> Tuple[Pull, str]:
+        """The pull request as GitHub shows it after that, and why it is not merged. Raises ForgeError when GitHub does not say."""
         assert self._github is not None
         self.book.update(story["id"], stage="merge")
-        head, said, tries = watch.sha, None, 1
+        if watch.maybe_merged:
+            seen = self._github.look(watch.number)
+            if seen.state != "OPEN":
+                return seen, ""
+        head, said, tries = watch.sha, None, MERGE_TRIES
         if story["upon"]:  # to GitHub it has a conflict with the one under it, until it has looked at the new commit
             head, said, tries = self._next_to_what_was_merged(story, watch), self._own_message(story), MERGED_LOOKS
         while True:
-            why, tries = "GitHub merges it when its own rules are met", tries - 1
+            why, tries, refused = "GitHub merges it when its own rules are met", tries - 1, False
             try:
                 self._github.merge(watch.number, head, said)
             except ForgeError as exc:
-                why = str(exc)
-            try:
-                seen = self._github.look(watch.number)  # also after an error: the answer may be what got lost
-                if seen.state == "MERGED" and not seen.merged_as:
-                    time.sleep(MERGED_LOOK_SECONDS)
-                    seen = self._github.look(watch.number)
-            except ForgeError as exc:
-                return None, str(exc)
-            if seen.state != "OPEN" or not tries or (not story["upon"] and (seen.conflicts or seen.behind)):
+                why, refused = str(exc), True
+            seen = self._github.look(watch.number)  # also after an error: the answer may be what got lost
+            if seen.state == "MERGED" and not seen.merged_as:
+                time.sleep(MERGED_LOOK_SECONDS)
+                seen = self._github.look(watch.number)
+            if seen.state != "OPEN" or not tries or (not story["upon"] and (not refused or seen.conflicts or seen.behind)):
                 return seen, "" if seen.state == "MERGED" else why
             time.sleep(MERGED_LOOK_SECONDS)
 
@@ -2021,7 +2049,8 @@ class StoryLoop:
         return True
 
     def _plan(self) -> str:
-        """Returns planned, nothing, stopped, or `none here` when the epic turned out to have nothing to build."""
+        """Returns planned, nothing, stopped, or `none here` when the epic turned out to have nothing to build. When it does not
+        work, a run that goes on by itself takes a rest, and it is `later`."""
         o, problem = self.o, ""
         guide = find_guide(o.config).path
         data = self.book.read()
@@ -2032,7 +2061,18 @@ class StoryLoop:
         o._emit(format_rule("Plan", cols=o._cols(), color=supports_color(o.out)))
         told: Optional[str] = None
         tries = 0
+
+        def give_up(why: str) -> str:
+            self._outcomes = [outcome]
+            if o._goes_on():
+                self._seen = stamp, self._seen[1]
+                return "later" if self._rest(why, "plan") else "stopped"
+            o.loop_failed = True
+            self._tell(why, "error")
+            return "stopped"
+
         while True:
+            stamp = self.book.stamp()  # what the user changes from here on is worth another try
             data = self.book.read()
             epic, names = to_divide(data), names_epic(data)
             what = f"“{epic['title']}” is divided into stories" if epic else "The next epic is planned"
@@ -2048,10 +2088,11 @@ class StoryLoop:
                     return "stopped"
                 continue
             if not outcome.ok or outcome.status != "DONE":
-                o.loop_failed = True
-                self._outcomes = [outcome]
-                self._tell(f"The epic was not divided into stories: {outcome.pause_reason or outcome.status}", "error")
-                return "stopped"
+                tries += 1
+                if not outcome.ok and not outcome.nobody and tries < 2:
+                    self._tell(f"The plan was not finished ({plain_line(outcome.pause_reason or outcome.status)}), so it is asked for once more", "warn", about="epic")
+                    continue
+                return give_up(f"The epic was not divided into stories: {plain_line(outcome.pause_reason or outcome.status)}")
             try:
                 plan = read_plan(outcome.response_text, names=names)
                 now = self.book.read()
@@ -2062,10 +2103,7 @@ class StoryLoop:
             except PlanProblem as exc:
                 problem, tries = str(exc), tries + 1
                 if tries >= 2:
-                    o.loop_failed = True
-                    self._outcomes = [outcome]
-                    self._tell(f"The plan could not be used: {problem}", "error")
-                    return "stopped"
+                    return give_up(f"The plan could not be used: {problem}")
         self._outcomes = [outcome]
         if not plan.stories and not epic:
             self._tell(f"Nothing is left to plan: {plan.nothing}", "ok")

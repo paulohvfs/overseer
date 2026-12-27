@@ -192,6 +192,8 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 
 Overseer merges only the commit that was approved here and passed there, with the rules of your repository: it does not get around a protected branch. If GitHub asks for something else, such as the approval of a person, the pull request waits for you.
 
+When GitHub or the network does not answer, the pull request stays in the line, and a nonstop run looks again until it does. After about 5 minutes it tells you so, with the reason, and looks every 2 minutes. If your login of `gh` ended, that is where you see it.
+
 This needs [the GitHub CLI](https://cli.github.com) (`gh`), logged in with an account that may push. On another service, or without `gh`, Overseer pushes the branch and shows the link where you open the pull request; then you merge it yourself.
 
 From the terminal:
@@ -219,7 +221,15 @@ Such a decision is in the panel, with its pictures, as soon as the story is buil
 
 Many answers only have to be recorded, such as "All is well" about a picture. The agent that builds the first of these gets the others too, and records those that ask for nothing else in the same change: one check, one review and one pull request for all of them. They say "Goes with" and the name of that story, and are done when it is. An answer that asks for a change of anything else stays a story of its own.
 
-After 3 stories in a row that need you, a nonstop run rests for 30 minutes or until you answer, because then something else is probably wrong.
+After 3 stories in a row that could not be finished, a nonstop run rests for 30 minutes or until you answer, because then something else is probably wrong. Stories that ask you something do not count: the run goes on with the ones that need nothing from you.
+
+## When something breaks
+
+A nonstop run is meant to get through a night, so what fails on its own does not end it:
+
+- **The program of an agent ends without an answer, or takes too long.** Another agent takes the turn over at once, though never one that would review its own work. The one that failed goes last for 10 minutes.
+- **A hook of your repository does not let a commit through.** An agent gets what the hook said, and fixes that. After 2 tries the story waits for you. Its work is kept on its branch, in a commit that is only on your computer and that the hooks did not see. It is taken apart when the story goes on, so they see all of it then.
+- **The plan of an epic cannot be made.** The run rests, and tries again after 30 minutes or as soon as you change something in the plan.
 
 When you deliver straight to the branch, there is no other place for unfinished work. If a story has some, the run ends there instead of building the next one on top of it, and the next run goes on with it.
 

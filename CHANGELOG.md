@@ -16,8 +16,19 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - In a repository without CI, a pull request waits 5 seconds to see that there is none, and not a minute. Only the first one of a run waits longer.
 - When the work changes what people see, the reviewer looks at its pictures before the code, all of a picture before its parts, and sends back what is covered, what cannot be told apart and what belongs to nothing. Stories about such a change also say what somebody who sees it for the first time has to understand.
 
+- When the program of an agent ends without an answer, another agent takes the turn over at once, and the one that failed goes last for 10 minutes. After 2 failures in a row the run ended, even when the others were well. [When something breaks](docs/stories.md#when-something-breaks)
+- When a hook of your repository does not let a commit through, an agent gets what it said and fixes it. The run ended there.
+- You choose which of your own Claude Code plugins go along into a project, and whether the services of your Claude account do, such as Gmail: on the page of Claude, under "Skills". Each session is shorter without them, so your limits last longer. [What Claude brings from your account](docs/configuration.md#what-claude-brings-from-your-account)
+- OpenCode works with GLM-5.3 until you choose another model, and not with GLM-5.4. Its plan Go gives about 13 times as much of it. A model that you chose stays.
+
 ### Fixed
 
+- A story that is done stays in the line when GitHub or the network does not answer, and is merged once it does. One failed answer could leave it to you to merge, and 5 minutes without one set it aside. The run tells you when that takes long.
+- When something else was merged at the same moment, Overseer tries the merge again. If that left a conflict, an agent resolves it. The pull request waited for you.
+- Three questions in a row do not make a nonstop run rest. Only stories that could not be finished do.
+- A plan that could not be made does not end a nonstop run. It tries again after a rest, or as soon as you change something in the plan.
+- When a run ends because of failures, it names the last one, and not only how many there were.
+- An agent with its own copy of the project does not begin a story where the work of another one is not committed yet.
 - A decision that a finished story leaves for you stays in the panel, with its pictures, and takes your answer whatever branch the checkout is on. It could vanish while you looked at it, with "that decision is gone".
 - Stories that turn out to need no change are done at once. Two of them could keep every agent idle until the checks of another story were over.
 - An epic is written out while the checks run. The run waited for them first, and no story began meanwhile.
@@ -34,6 +45,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.
 - When you choose more agents at the same time, the next one begins at once. It waited until the story that was being built was done.
 - While the run has a story itself, such as one that goes back to an agent because of a conflict, an agent that ends its own story gets the next one. It had nothing to do until then.
+- When agents that build next to each other all wait, such as for quota, the overview says so, until when, and offers "Try now". It looked like a run that works. The time is that of the first agent that can build again, and a login, a new plan or a free reset ends the wait at once.
 - The page that says that the panel does not answer, and a few short notices, showed the quote marks around a command instead of the command as code.
 
 ## [0.17.0] - 2026-12-27

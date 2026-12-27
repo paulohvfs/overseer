@@ -161,12 +161,12 @@ class TestPushGate(_Base):
             (self.root / "repo" / "partial.txt").write_text("half\n", encoding="utf-8")
             return result("codex", role, out, status="CRASH", code=1, reason="provider exited with code 1")
 
-        h = LoopHarness(self.root, impl=crash)
+        h = LoopHarness(self.root, impl=crash, review=crash)
         head, before = h.head(), h.origin_refs()
         outcomes = h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertEqual(h.head(), head)
         self.assertEqual(h.origin_refs(), before)
-        self.assertEqual(h.calls, [("codex", "implement")])
+        self.assertEqual(h.calls, [("codex", "implement"), ("antigravity", "implement")])
         self.assertFalse(outcomes[-1].ok)
         self.assertEqual(outcomes[-1].status, "ERROR")
 
@@ -189,9 +189,10 @@ class TestLoopControl(_Base):
         def crash(role: str, _p: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
             return result("codex", role, out, status="CRASH", code=1, reason="boom")
 
-        h = LoopHarness(self.root, impl=crash, max_consecutive_failures=2)
+        h = LoopHarness(self.root, impl=crash, review=crash, max_consecutive_failures=2)
         h.ov.run_autonomous_loop("Build feature", max_steps=6)
-        self.assertEqual(h.calls, [("codex", "implement")] * 2)
+        self.assertEqual(h.calls, [("codex", "implement"), ("antigravity", "implement"), ("codex", "implement")])  # both, and then one of them once more
+        self.assertIn("2 steps failed in a row", h.out.getvalue())
 
     def test_dirty_tree_is_announced_before_the_first_commit(self) -> None:
         h = LoopHarness(self.root)

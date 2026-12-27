@@ -109,7 +109,7 @@ class TestATurn(Here):
         self.assertEqual(result.session_id, "ses_d4aeae42effeaSnc6DiZlOqE4s")
         call = self.calls()[0]
         self.assertEqual(call["cwd"], str(self.repo))
-        self.assertEqual(call["words"][:9], ["run", "--standalone", "--auto", "--format", "json", "--model", "opencode-go/glm-5.4#high", "--agent", "plan"])
+        self.assertEqual(call["words"][:9], ["run", "--standalone", "--auto", "--format", "json", "--model", "opencode-go/glm-5.3#high", "--agent", "plan"])
         self.assertEqual(call["words"][-2:], ["--", "--check this"])
 
     def test_what_the_user_wrote_for_claude_code_is_kept_from_it(self) -> None:
@@ -271,7 +271,7 @@ class TestItsJobs(Here):
         for role in SPECIALISTS:
             chosen, effort = get_specialist(role).model_and_effort("opencode")
             self.assertTrue(chosen.startswith(opencode.GO + "/") and effort, role)
-        self.assertEqual(get_specialist("review").describe_for("opencode"), "GLM-5.4/high")
+        self.assertEqual(get_specialist("review").describe_for("opencode"), "GLM-5.3/high")
         self.assertEqual(get_specialist("review").tuned_for("opencode", {"model": "opencode-go/kimi-k3.1-pro", "effort": "max"}).describe_for("opencode"), "Kimi K3.1 Pro/max")
         self.assertEqual(name_of("opencode"), "OpenCode")
 
