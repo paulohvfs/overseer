@@ -14,6 +14,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- On a phone, "Show less" is below the last story of a column. It was on top of it.
 - A story whose fix waits for quota does not go to "On hold" when the run ends meanwhile, such as with an update. It said that the story needs you, although there was nothing for you to do. The agent that is back first gets what the review or the checks found.
 - A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer, comment or change the story.
 - A story that waited for the choice in another one asks you itself when that choice was not enough. It could begin again and stop for the same until the other one was merged.

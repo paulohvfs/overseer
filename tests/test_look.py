@@ -158,6 +158,10 @@ class RoomTests(unittest.TestCase):
         self.assertIn("#view:has(.board)", last)
         self.assertEqual([selector for selector, value in last.items() if "var(--bar)" not in value], [])
 
+    def test_nothing_in_a_column_sticks_to_the_screen(self) -> None:
+        # The board scrolls sideways, so what sticks in it sticks to the board, over the last story
+        self.assertEqual([selector for selector, key, value in rules("panel.css") if key == "position" and value == "sticky" and re.search(r"\.lane(?![\w-])", selector)], [])
+
     def test_what_went_out_went_out_whole(self) -> None:
         named = re.findall(r"^(?:async )?function (\w+)|^(?:const|let) (\w+) =", self.script, re.M)
         self.assertEqual([name for pair in named for name in pair if name and len(re.findall(rf"(?<![\w.$]){name}\b", self.script)) < 2], [])
