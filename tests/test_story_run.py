@@ -499,7 +499,7 @@ class TestPullRequests(StoryCase):
         self.plans = [a_plan("Light the pier")]
         self.book.choose(checks="ci")
         ran = self.checked()
-        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True):
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda *_: True):
             self.go(always=True)
         self.assertEqual((self.status(), ran.exists()), ({"Light the pier": "done"}, False), self.h.notices())
         self.assertIn("The checks run only in CI, as you chose", self.h.notices())
@@ -525,7 +525,7 @@ class TestPullRequests(StoryCase):
             return opened(**what)
 
         self.github.open = opens  # type: ignore[method-assign,assignment]
-        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True):
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda *_: True):
             self.go(always=True)
         self.assertEqual((set(self.status().values()), ran.read_text(encoding="utf-8")), ({"done"}, "ran\n"), self.h.notices())
         self.assertIn("The checks run here again, before the review", self.h.notices())

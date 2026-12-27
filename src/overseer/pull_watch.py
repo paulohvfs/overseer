@@ -1,5 +1,5 @@
-"""The pull requests while CI has them. The run waits for one, or an agent builds the next story meanwhile and they are looked
-at in the background. Nothing in here touches the checkout."""
+"""The pull requests while CI has them, and the stories that get theirs once their checks passed in the copy. The run waits for one, or
+an agent builds the next story meanwhile and they are looked at in the background. Nothing in here touches the checkout."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Callable, Collection, List, NamedTuple, Optional
 
+from .copy_checks import FAILED as NOT_PASSED, STOPPED, CheckRun
 from .forge import Check, ForgeError, GitHub, Pull
 from .words import span
 
@@ -30,15 +31,19 @@ class Verdict(NamedTuple):
     pull: Optional[Pull] = None
     no_ci: bool = False
     never_began: bool = False  # GitHub ran no CI on it, though there is one
+    said: Optional[str] = None  # what the checks printed that failed in the copy, before CI had it
 
 
 class PullWatch:
-    """What becomes of one commit of a pull request."""
+    """What becomes of one commit of a pull request. Without a number there is none yet: it waits for its checks in the copy."""
 
-    def __init__(self, github: GitHub, number: int, sha: str, *, story: int, upon: int, has_ci: bool, needs_ci: bool, commented: Callable[[], bool], told: Callable[[], None]) -> None:
-        self.number, self.sha, self.story = number, sha, story
+    def __init__(
+        self, github: GitHub, number: int, sha: str, *, story: int, upon: int, has_ci: bool, needs_ci: bool, commented: Callable[[], bool], told: Callable[[], None], checks: Optional[CheckRun] = None
+    ) -> None:
+        self.number, self.sha, self.story, self.checks = number, sha, story, checks
         self.upon = upon  # the story that this one was built on top of, or 0
         self.done = self.of = 0  # how many checks have finished, and of how many
+        self.others = False  # whether another service than GitHub Actions has some
         self.told = told  # after each look
         self.verdict: Optional[Verdict] = None
         self.alone = False  # looked at since the one under it is merged
@@ -56,12 +61,20 @@ class PullWatch:
     def judged(self) -> bool:
         """Looks at it when it is time to. True once it is known what became of it."""
         if self.verdict is None:
-            self.verdict = self._look()
+            self.verdict = self._look() if self.number else self._before_ci()
         return self.verdict is not None
 
     def look_again(self) -> None:
         """What was seen may not hold any more."""
         self.verdict, self._looked = None, float("-inf")
+
+    def _before_ci(self) -> Optional[Verdict]:
+        """Only what sends it back. When the checks passed, the run opens its pull request."""
+        if self._commented():
+            return Verdict(COMMENTS)
+        if self.checks and self.checks.state == NOT_PASSED:
+            return Verdict(FAILED, said=self.checks.said)
+        return Verdict(CHANGED) if self.checks and self.checks.state == STOPPED else None
 
     def _look(self) -> Optional[Verdict]:
         # The user wrote something, so this commit may not be the last one. Unless it was merged before that.
@@ -81,13 +94,14 @@ class PullWatch:
             return Verdict(COMMENTS)
         running = sum(check.state == "running" for check in seen.checks)
         self.done, self.of = len(seen.checks) - running, len(seen.checks)
-        self.held = bool(self.upon and seen.conflicts and not seen.checks)
+        self.others = any("/actions/runs/" not in check.url for check in seen.checks)
+        self.held = bool(self._has_ci and self.upon and seen.conflicts and not seen.checks)
         self.told()
         if seen.state != "OPEN":
             return Verdict(CLOSED, pull=seen)
         if seen.head and seen.head != self.sha:
             return Verdict(ASIDE, "Somebody pushed to its branch since it was approved") if waited >= HEAD_SECONDS else None
-        if seen.conflicts and not (seen.checks and self.upon):  # with what was merged under it that is only how it looks, until both are together
+        if seen.conflicts and not (self.upon and (seen.checks or not self._has_ci)):  # with what was merged under it that is only how it looks, until both are together
             return Verdict(CONFLICTS, pull=seen)
         if seen.checks and not running:
             return self._of(seen)

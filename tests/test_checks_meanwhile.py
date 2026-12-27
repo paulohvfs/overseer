@@ -1,0 +1,231 @@
+"""A run of stories whose checks run in a copy of the project: the agents go on, and nothing gets a pull request before it passed."""
+
+from __future__ import annotations
+
+import pathlib
+import unittest
+from typing import Any, Callable, Dict, List
+from unittest import mock
+
+from overseer import live, story_loop
+from overseer.forge import Pull
+from overseer.providers import ProviderResult
+
+from .helpers import REVIEW_ROLES, Harness, git, reply, wait_for
+from .test_story_run import FAILED, PASSED, StoryCase, a_plan, title_in
+
+PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
+
+
+class TestChecksMeanwhile(StoryCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.book.choose(deliver="pr", merge="overseer", checks="copy")
+        self.ran, self.go_on = self.root / "checks.log", self.root / "go"
+        self.when: Dict[str, Callable[[], object]] = {}  # by title: what happens while an agent builds it
+        self.opened: List[str] = []  # what was built already when a pull request was opened
+        opened, turn = self.github.open, self.turn
+
+        def opens(**what: str) -> Pull:
+            self.opened.append(f"{what['title']} after {len(self.built())}")
+            return opened(**what)
+
+        def builds(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and "nothing beyond it" in prompt:
+                self.when.get(title_in(prompt), lambda: None)()
+            return turn(h, provider, role, prompt, out)
+
+        self.github.open = opens  # type: ignore[method-assign,assignment]
+        self.builds = builds
+        self.checks()
+
+    def checks(self, command: str = "true", *, known: bool = True) -> None:
+        """Each time that they run they note what is there."""
+        whole = f"ls *-*.txt | tr '\\n' ' ' >> '{self.ran}'; pwd >> '{self.ran}'; {command}"
+        self.h.new_overseer(self.builds, verify_command=whole)
+        if known:
+            self.book.tried_in_copy(whole, True)
+
+    def held(self, name: str = "light-the-pier.txt", *, by: str = "ring-the-bell.txt") -> str:
+        """Checks that wait, when only the first one is there."""
+        return f"if [ -e {name} ] && [ ! -e {by} ]; then while [ ! -e '{self.go_on}' ]; do sleep 0.02; done; fi"
+
+    def looked(self) -> List[str]:
+        return [line.rpartition(" ")[0] for line in self.ran.read_text(encoding="utf-8").splitlines()] if self.ran.exists() else []
+
+    def live(self, name: str) -> Any:
+        return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get(name)
+
+    def all_done(self, *titles: str) -> None:
+        self.assertEqual(self.status(), dict.fromkeys(titles, "done"), self.h.notices())
+        self.assertEqual(git(self.h.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines(), ["main"])
+        self.assertEqual((self.h.origin_ref(), git(self.h.repo, "status", "--porcelain")), (self.h.head(), ""))
+        self.assertEqual(git(self.h.repo, "worktree", "list").count("\n"), 0)
+        self.assertEqual([s["unchecked"] for s in self.book.read()["stories"]], [""] * len(titles))
+
+    def test_the_next_story_is_built_while_they_run(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(self.held())
+        seen: List[Any] = []
+
+        def meanwhile() -> None:
+            seen.append((len(self.github.pulls), self.live("copies"), [(one["story"], one["pull"]) for one in self.live("ahead") or []]))
+            self.go_on.touch()
+
+        self.when[BELL] = meanwhile
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(seen, [(0, [{"story": 1, "state": "running"}], [(1, 0)])])
+        self.assertEqual((self.built(), len(self.h.review_prompts())), ([PIER, BELL], 2))
+        self.assertIn("The checks of “Light the pier” are not over. Meanwhile the next story is built", self.h.notices())
+        self.assertIn("The checks of “Light the pier” passed", self.h.notices())
+        self.assertEqual(git(self.h.origin, "log", "--reverse", "--format=%s", "main~2..main").splitlines(), [PIER, git(self.h.origin, "log", "-1", "--format=%s", "main")])
+        self.assertIn("passed before this was opened", str(self.github.pulls[1]["body"]))
+        self.assertNotIn(str(self.h.repo), [line.rpartition(" ")[2] for line in self.ran.read_text(encoding="utf-8").splitlines()])
+
+    def test_a_story_that_passed_goes_on_top_of_what_was_merged_as_it_is(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.checks(self.held("ring-the-bell.txt", by="paint-the-lamp.txt"))
+        self.when[LAMP] = lambda: (self.assertTrue(wait_for(lambda: self.status()[PIER] == "done")), self.go_on.touch())
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((self.built(), len(self.h.review_prompts())), ([PIER, BELL, LAMP], 3))
+        self.assertEqual(git(self.h.origin, "log", "--reverse", "--format=%an %s", "main~3..main~1").splitlines()[1].split(" ", 1)[1], "Ring the bell")
+        self.assertNotIn("goes to CI again", self.h.notices())
+
+    def test_nothing_that_fails_gets_a_pull_request(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks("if [ -e light-the-pier.txt ] && [ ! -e mended.txt ]; then echo the lamp is off; exit 4; fi")
+        self.when[PIER] = lambda: (self.h.repo / "mended.txt").write_text("1\n", encoding="utf-8") if self.built().count(PIER) > 1 else None
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built().count(PIER), 2)
+        again = [text for _p, role, text in self.h.prompts if role.startswith("implement") and "nothing beyond it" in text and title_in(text) == PIER][1]
+        self.assertIn("the checks do not pass", again)
+        self.assertIn("the lamp is off", again)
+        self.assertIn("mended.txt", self.h.origin_files())
+        self.assertTrue(all(int(one.rpartition(" ")[2]) > 1 for one in self.opened), self.opened)
+        self.assertIn("The checks of “Light the pier” failed: exit 4", self.h.notices())
+
+    def test_a_story_on_top_of_one_that_fails_waits_for_it(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(f"{self.held()}; if [ -e light-the-pier.txt ] && [ ! -e mended.txt ]; then exit 4; fi")
+        self.when[PIER] = lambda: (self.h.repo / "mended.txt").write_text("1\n", encoding="utf-8") if self.built().count(PIER) > 1 else None
+        self.when[BELL] = lambda: (self.go_on.touch(), self.assertTrue(wait_for(lambda: any(one["back"] for one in self.live("ahead") or []))))
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built(), [PIER, BELL, PIER])
+        self.assertIn("“Light the pier” goes back to an agent after this story. The checks do not pass", self.h.notices())
+
+    def test_nobody_reviews_or_builds_before_they_passed_once_in_a_copy(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(known=False)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        book = self.book.read()
+        self.assertEqual(book["copy"], {"command": self.h.ov.config.verify_command, "works": True})
+        self.assertEqual(len(self.looked()), 2)
+
+    def test_checks_that_need_the_folder_of_the_project_run_there(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(f"test \"$(pwd -P)\" = '{self.h.repo.resolve()}'", known=False)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.book.read()["copy"], {"command": self.h.ov.config.verify_command, "works": False})
+        self.assertEqual(len(self.looked()), 3)  # both places for the first story
+        self.assertEqual(self.built(), [PIER, BELL])
+        self.assertIn("The checks fail in a copy of the project and pass here. So they go on here, before the review", self.h.notices())
+        self.book.choose(checks="copy")
+        self.assertIsNone(self.book.read()["copy"])
+
+    def test_what_a_run_did_not_wait_for_is_checked_by_the_next(self) -> None:
+        self.plans = [a_plan(PIER)]
+        self.checks(self.held())
+        thread = self.in_background()
+        self.assertTrue(wait_for(lambda: self.phase() == "verify" and self.live("cause") == "checks", 60), self.h.notices())
+        self.h.ov.handle_live_line("/stop")
+        thread.join(30)
+        self.assertEqual((self.github.pulls, self.book.read()["stories"][0]["unchecked"] != ""), ({}, True))
+        self.assertIn("“Light the pier” is built, and its checks have not passed yet", self.h.notices())
+        self.assertEqual(git(self.h.repo, "worktree", "list").count("\n"), 0)
+        self.go_on.touch()
+        self.checks(self.held())
+        self.go(always=True)
+        self.all_done(PIER)
+        self.assertEqual((self.built(), len(self.h.review_prompts()), len(self.looked())), ([PIER], 1, 2))
+
+    def test_when_nothing_is_to_be_fixed_they_run_once_more_here(self) -> None:
+        self.plans = [a_plan(PIER)]
+        self.checks(f"test \"$(pwd -P)\" = '{self.h.repo.resolve()}'")
+        turn = self.builds
+
+        def finds_nothing(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and self.built().count(PIER) > 1:
+                return reply(provider, role, out, "Nothing is wrong with it.\nOVERSEER_NEXT: DONE\n")
+            return turn(h, provider, role, prompt, out)
+
+        command = self.h.ov.config.verify_command
+        self.h.new_overseer(finds_nothing, verify_command=command)
+        self.go(always=True)
+        self.all_done(PIER)
+        self.assertIn("The agent found nothing to fix, so the checks run once more, here", self.h.notices())
+
+    def test_a_reviewer_does_not_wait_for_them(self) -> None:
+        self.plans = [a_plan(PIER)]
+        self.checks(self.held())
+        turn = self.builds
+
+        def reviews(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role in REVIEW_ROLES:
+                self.go_on.touch()
+            return turn(h, provider, role, prompt, out)
+
+        command = self.h.ov.config.verify_command
+        self.h.new_overseer(reviews, verify_command=command)
+        self.go(always=True)
+        self.all_done(PIER)
+        self.assertIn("do not reject the work because their result is missing", self.h.review_prompts()[0])
+
+    def test_one_story_at_a_time_is_merged_too(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks("sleep 0.5")
+        self.go()
+        self.book.approve()
+        self.go()
+        self.assertEqual(self.status(), {PIER: "done", BELL: "todo"}, self.h.notices())
+
+    def test_ci_comes_after_them(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(self.held())
+        self.when[BELL] = self.go_on.touch
+        seen: List[int] = []
+        self.github.checks = lambda number, sha: seen.append(number) or (FAILED if number == 1 and self.built().count(PIER) < 2 else PASSED)  # type: ignore[func-returns-value]
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda *_: True):
+            self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built().count(PIER), 1 in seen), (2, True))
+        self.assertIn("CI does not pass: tests", self.h.notices())
+
+    def test_the_user_may_merge_them(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.book.choose(merge="you")
+        self.checks(self.held())
+        self.when[BELL] = self.go_on.touch
+        thread = self.in_background()
+        self.assertTrue(wait_for(lambda: set(self.status().values()) == {"ready"}, 60), self.h.notices())
+        self.h.ov.handle_live_line("/stop")
+        thread.join(30)
+        self.assertEqual(sorted(str(pull["title"]) for pull in self.github.pulls.values()), [PIER, BELL])
+
+    def test_a_comment_sends_back_what_waits_for_its_checks(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(self.held())
+        self.when[BELL] = lambda: (self.book.comment(1, "Make it green"), self.assertTrue(wait_for(lambda: any(one["back"] for one in self.live("ahead") or []))), self.go_on.touch())
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.built(), [PIER, BELL, PIER])
+        self.assertTrue(all(int(one.rpartition(" ")[2]) == 3 for one in self.opened), self.opened)
+
+
+if __name__ == "__main__":
+    unittest.main()

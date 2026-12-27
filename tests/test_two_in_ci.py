@@ -272,7 +272,7 @@ class TestTwoInCI(StoryCase):
         self.book.update(1, built=self.h.head())
         git(self.h.repo, "switch", "-q", "main")
         self.says[1] = lambda _sha: PASSED if self.github.ran.intersection([git(self.h.origin, "rev-parse", "overseer/ring-the-bell", check=False)]) - {self.heads[2][0]} or self.landed() else RUNNING
-        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True):
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda *_: True):
             self.go(always=True)
         self.all_done(PIER, BELL)
         self.assertEqual((self.built(), len(self.github.pulls)), ([PIER, BELL], 2))
@@ -285,7 +285,7 @@ class TestTwoInCI(StoryCase):
         self.plans = [a_plan(PIER, BELL)]
         self.says[1] = lambda _sha: PASSED if len(self.github.pulls) > 1 else RUNNING
         self.says[2] = lambda sha: () if sha == self.heads[2][0] else PASSED
-        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True), mock.patch.object(pull_watch, "CI_STARTS_SECONDS", 0.2), mock.patch.object(self.github, "clash", lambda _pull, _sha: False):
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda *_: True), mock.patch.object(pull_watch, "CI_STARTS_SECONDS", 0.2), mock.patch.object(self.github, "clash", lambda _pull, _sha: False):
             self.go(always=True)
         self.all_done(PIER, BELL)
         self.assertEqual((self.built(), len(self.heads[2])), ([PIER, BELL], 2), self.h.notices())

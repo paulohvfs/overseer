@@ -54,7 +54,7 @@ from .quotas import ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
 from .session import SessionStore, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
-from .state import CLOCK_MARGIN_SECONDS, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start
+from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start
 from .team import Team, job_of, load_team
 from .ui import (
     APP_SLUG,
@@ -83,7 +83,6 @@ from .talk import Talk
 from .words import clock, doing, effort_of, listed, name_of, plural, sentence, span, when
 from .words import why as why_words
 
-STATE_DIR_NAME = ".overseer"
 BRANCH_PREFIX = "refs/heads/"
 REMOTE_PREFIX = "refs/remotes/"
 DETACHED = "HEAD"  # stands for a branch where the checkout is on none
@@ -2159,7 +2158,9 @@ class Overseer:
         """What a step of the loop goes through. A turn on its own has none."""
         checks = self.checks_here
         by_pull = bool(self._story_loop and self._story_loop.by_pull)
-        wanted = (("Write", True), ("Check", checks), ("Review", self.reviews_are_on()), ("Push", self.config.auto_push), ("CI", by_pull), ("Merge", by_pull))
+        loop = self._story_loop
+        in_copy, ci = bool(loop and loop.checks_in_copy), bool(loop and loop.by_pull and loop.ci_is_there)
+        wanted = (("Write", True), ("Check", checks and not in_copy), ("Review", self.reviews_are_on()), ("Check", in_copy), ("Push", self.config.auto_push), ("CI", ci), ("Merge", by_pull))
         return [name for name, on in wanted if on] if self._always is not None else []
 
     @contextlib.contextmanager
@@ -3093,14 +3094,36 @@ class Overseer:
         return plan, tasks[0] if len(tasks) == 1 else ""
 
     def _run_verify(self, *, plan_file: str = "", task_id: str = "", color: bool) -> Tuple[str, str]:
-        """Runs `verify_command` and returns its state and the end of its output.
+        """The checks of what was just committed, as in `_check_here`. In a copy they begin only, and that counts as PASSED: the
+        stories hold back what does not pass there."""
+        stories = self._story_loop
+        if not self.checks_here:
+            if stories:
+                stories.send_checked()
+            return "PASSED", ""
+        how = stories.check_in_copy() if stories else "here"
+        if how == "goes on":
+            return "PASSED", ""
+        if how == "stopped":
+            self._emit(format_notice("The checks stopped, as you asked, so nothing is approved", kind="warn", color=color))
+            return "NO_RESULT", ""
+        state, tail = self._check_here(plan_file=plan_file, task_id=task_id, color=color)
+        if stories:
+            stories.checked_here(state == "PASSED", tried=how == "tried")
+        return state, tail
+
+    @staticmethod
+    def end_of(said: str) -> List[str]:
+        """The last lines of what a command printed, to show them."""
+        return [line for line in strip_control(said).splitlines() if line.strip()][-SHOWN_OUTPUT_LINES:]
+
+    def _check_here(self, *, plan_file: str = "", task_id: str = "", color: bool) -> Tuple[str, str]:
+        """Runs `verify_command` in the checkout, and returns its state and the end of its output.
 
         PASSED is the only state that opens the gate. FAILED, which includes the timeout, is something an
         agent can fix. NO_RESULT is not: the command could not run, or /stop ended it.
         """
         raw_cmd = self.config.verify_command.strip()
-        if not self.checks_here:
-            return "PASSED", ""
         values = {"{plan}": plan_file, "{task}": task_id}
         missing = " and ".join(name for name, value in values.items() if name in raw_cmd and not value)
         if missing:
@@ -3151,7 +3174,7 @@ class Overseer:
             tail += f"\n[the command {failure}]"
         else:
             failure = f"exit {proc.returncode}" if proc.returncode else ""
-        said = [line for line in strip_control(tail).splitlines() if line.strip()][-SHOWN_OUTPUT_LINES:] if failure else []
+        said = self.end_of(tail) if failure else []
         self._emit(format_notice("\n".join([f"The checks failed: {failure}", *said]) if failure else "The checks passed", kind="error" if failure else "ok", more="" if failure or took < 1 else span(took), color=color))
         return "FAILED" if failure else "PASSED", tail[-2000:]
 
@@ -3348,25 +3371,28 @@ class Overseer:
         if news is None:
             news = f"{why}. Next try {when(until)}, in {span(seconds)}"
         if news:
-            self._emit(format_notice(news, kind="info" if phase == "ci" else "warn", about="wait", more="/stop ends the run" if phase == "ci" else "/resume tries now, /stop ends the run", color=color))
+            soon = phase in ("ci", "verify")
+            self._emit(format_notice(news, kind="info" if soon else "warn", about="wait", more="/stop ends the run" if soon else "/resume tries now, /stop ends the run", color=color))
         self.live.tell(phase=phase, provider="", role="", detail=why if phase == "waiting" else "", cause=cause, until=until)
-        stage = {"ci": "CI"}.get(phase, "")
+        stage, began = {"ci": "CI", "verify": "Check"}.get(phase, ""), time.monotonic() if since is None else since
         try:
             with self._listening():
-                with self._spinner("", "Waiting", stage=stage, waits_since=time.monotonic() if since is None else since):
-                    while True:
-                        self._wake.clear()
-                        if not goes_on():
-                            self._emit(format_notice("The run ends here, as you asked", kind="warn", color=color))
-                            return False
-                        left = deadline - time.monotonic()
-                        if helped:
-                            ready = helped()
-                        else:
-                            ready = cause == "fruitless" and bool(self.queued_prompt_count() or len(self.decisions.open_and_answered()[1]) != answers)
-                        if left <= 0 or self._try_now or ready:
-                            return True
-                        self._wake.wait(min(left, WAIT_TICK_SECONDS))
+                while True:
+                    with self._spinner("", "Waiting", stage=stage, waits_since=began):
+                        while not (self._story_loop and self._story_loop.may_send()):
+                            self._wake.clear()
+                            if not goes_on():
+                                self._emit(format_notice("The run ends here, as you asked", kind="warn", color=color))
+                                return False
+                            left = deadline - time.monotonic()
+                            if helped:
+                                ready = helped()
+                            else:
+                                ready = cause == "fruitless" and bool(self.queued_prompt_count() or len(self.decisions.open_and_answered()[1]) != answers)
+                            if left <= 0 or self._try_now or ready:
+                                return True
+                            self._wake.wait(min(left, WAIT_TICK_SECONDS))
+                    self._story_loop.send_checked()  # whatever it waits for, what passed its checks does not
         finally:
             with self._live_lock:
                 self._asked_to_try, self._waiting, self._try_now = self._try_now, False, False
@@ -3611,6 +3637,8 @@ class Overseer:
                                     gate_turn="review",
                                 )
                                 self._tell_answer(rev_out, color=color)
+                                if self._story_loop:
+                                    self._story_loop.send_checked()  # what passed in the copy meanwhile
                                 if not rev_out.ok or rev_out.status != "DONE":
                                     why = rev_out.pause_reason or rev_out.status
                                     self._emit(format_notice(f"The review was not finished ({why}). Nothing is approved, and the run stops here", kind="warn", color=color))

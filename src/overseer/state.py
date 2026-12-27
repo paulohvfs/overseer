@@ -26,6 +26,7 @@ CLOCK_MARGIN_SECONDS = 60.0  # for a clock that was set between two moments that
 LOCK_ATTEMPTS = 5  # only a system without fcntl can need more than two
 _COMMIT_ID_RE = re.compile(r"[0-9a-f]{40,64}")
 # What this module and the others write in `.overseer`.
+STATE_DIR_NAME = ".overseer"
 STATE_FILES = (
     ".gitignore",
     "agy_usage_cache.json",
