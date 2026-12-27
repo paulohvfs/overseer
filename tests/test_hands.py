@@ -290,7 +290,7 @@ class TestHands(HandCase):
                     again.append(prompt)
                 elif title == BELL:
                     self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 30))
-                (h.repo / "NOTES.md").write_text(f"{PIER}\n{BELL}\n" if again else f"{title}\n", encoding="utf-8")
+                (h.repo / "NOTES.txt").write_text(f"{PIER}\n{BELL}\n" if again else f"{title}\n", encoding="utf-8")
 
             return notes
 
@@ -299,7 +299,7 @@ class TestHands(HandCase):
         self.all_done(PIER, BELL)
         self.assertEqual(len(again), 1)
         self.assertIn("other work was merged into main", again[0])
-        self.assertEqual(git(self.h.origin, "show", "main:NOTES.md").splitlines(), [PIER, BELL])
+        self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
 
     def test_each_waits_for_a_reviewer_with_what_it_built(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
