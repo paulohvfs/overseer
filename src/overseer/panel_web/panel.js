@@ -611,17 +611,17 @@ function drawOverview(o) {
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
   drawStage(o);
-  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks, live.stories, live.checks, o.stories.deliver, o.stories.checks], () => team(o));
+  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks, live.stories, live.checks, live.place, o.stories.deliver, o.stories.checks, o.stories.ci, o.stories.copy_fails], () => team(o));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
   const ways = byPull || live.stories ? underWay(o) : [];
   parts.ways.setAttribute('aria-label', ways.length ? 'What is under way' : 'The steps of the work');
-  paint(parts.ways, [phase, ways.map((s) => [s.id, s.title, s.pr, goingOf(o, s)]), byPull, o.gates, o.waiting_commits, o.changed], () => (ways.length ? h('ol', {}, ways.map((s) => wayOf(o, s, byPull))) : stepsOf(o, { byPull, at: phase, passed, all: true })));
+  paint(parts.ways, [phase, ways.map((s) => [s.id, s.title, s.pr, goingOf(o, s)]), byPull, o.gates, inCopy(o), o.stories.ci, o.waiting_commits, o.changed], () => (ways.length ? h('ol', {}, ways.map((s) => wayOf(o, s, byPull))) : stepsOf(o, { byPull, at: phase, passed, all: true })));
   const worker = o.agents.find((a) => a.state === 'working');
   parts.now.className = `card ${worker ? ownOf(worker.name) : 'of-overseer'}`;
   const why = worker && live.why ? whyOf(o, worker.name, live.why, /review/.test(live.role || '') ? 'review' : 'build') : '';
-  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => rightNow());
+  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, copies(o), o.stories.ci, o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => rightNow());
   function rightNow() {
     if (!o.running) return starter(o);
     if (live.phase === 'waiting') {
@@ -636,9 +636,15 @@ function drawOverview(o) {
     }
     if (live.phase === 'ci') {
       const s = o.stories.stories.find((each) => each.id === live.story);
-      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, s ? [`Waiting for CI on “${s.title}”.`] : 'Waiting for CI.'),
+      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, s ? [`${o.stories.ci ? 'Waiting for CI on' : 'Waiting to merge'} “${s.title}”.`] : 'Waiting for CI.'),
         h('p', {}, `${o.gates.review ? 'The work is approved and its' : 'Its'} pull request is open. ${o.stories.merge === 'overseer' ? 'Overseer merges it when CI passes' : 'When CI passes, it waits for you to merge it'}. No agent works meanwhile, and there is nothing you need to do${o.stories.merge === 'overseer' ? '' : ' until then'}.`),
         h('div', { class: 'doing' }, icon(s?.pr ? 'i-pull' : 'i-git'), h('span', {}, s?.pr ? pullOf(s) : '', live.detail ? `${s?.pr ? ' · ' : ''}${live.detail}` : ''), timer(live.since)))];
+    }
+    if (live.phase === 'verify' && (inCopy(o) || live.place === 'first')) {
+      const at = atWork(o);
+      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, `Waiting for the checks of ${at.length ? listed(at.map((s) => `“${s.title}”`)) : 'the project'}.`),
+        h('p', {}, `${live.place === 'copy' ? 'Every story that can be built now is built, so no agent works meanwhile.' : 'They run in a copy of the project for the first time. Once that is known to work, the agents go on while they run.'} There is nothing you need to do.${live.checks_took ? ` Last time they took ${span(live.checks_took)}.` : ''}`),
+        h('div', { class: 'doing' }, icon('i-test'), h('code', {}, live.command || ''), timer(at[0]?.since || live.since)))];
     }
     if (live.phase === 'verify') {
       const last = o.turns[0];
@@ -728,9 +734,19 @@ function plainly(event) {
   }
   return [event.text.charAt(0).toUpperCase() + event.text.slice(1).replace(/(?<!\. .*)\.$/s, ''), { ok: 'i-ok', warn: 'i-warn', error: 'i-warn' }[event.kind] || 'i-note'];
 }
-// The checks of a story, on this computer before its pull request or not
-const whereChecked = (value, pick) => [h('span', { class: 'soft' }, 'Where the checks run'), choice('Where the checks run', 'seg', [['here', 'Here, then in CI'], ['ci', 'Only in CI']], value, pick),
-  value === 'ci' ? h('p', { class: 'small soft note-of' }, 'The agents wait less. A mistake shows up later, and each fix runs your CI again.') : ''];
+// The checks of a story: while the agents wait, in a copy of the project while they go on, or not on this computer at all
+function whereChecked(o, value, pick, asked) {
+  const { ci, copy_fails: fails } = o.stories;
+  const picked = value === 'ci' && !ci ? 'here' : value;
+  const failed = picked === 'copy' && fails && !asked;
+  const about = {
+    here: `The agents wait while they run.${ci ? ' Your CI runs after that.' : ''}`,
+    copy: failed ? 'They failed in a copy and passed in the project, so they run in the project and the agents wait.' : 'The agents go on meanwhile: one reviews, and the next story begins. A story gets its pull request once its checks pass.',
+    ci: 'The agents don’t wait. A mistake shows up later, and each fix runs your CI again.',
+  };
+  return [h('span', { class: 'soft' }, 'Where the checks run'), choice('Where the checks run', 'seg', [['here', 'In the project'], !o.running || 'place' in o.live ? ['copy', 'In a copy'] : '', ci ? ['ci', 'Only in CI'] : ''].filter(Boolean), picked, pick),
+    h('p', { class: 'small soft note-of' }, about[picked], failed ? [' ', h('button', { class: 'btn bare', 'data-k': 'copy-again', onclick: () => pick('copy') }, 'Try a copy again')] : '')];
+}
 // Nothing runs here: what it takes to begin
 function starter(o) {
   const t = o.stories;
@@ -757,8 +773,8 @@ function starter(o) {
     if (isBlank(o)) return [head, sayFirst(o)];
     return [head, o.guide.there ? '' : guide(o),
       h('div', { class: 'settings' }, h('span', { class: 'soft' }, 'Deliver each story'), choice('Deliver each story', 'seg', [['main', `Straight to ${t.base || 'the branch'}`], ['pr', 'As a pull request']], deliver, pick('deliver')),
-        deliver === 'pr' ? [h('span', { class: 'soft' }, 'Who merges it'), choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer, once it passes']], merge, pick('merge')), t.checkable ? whereChecked(checks, pick('checks')) : ''] : ''),
-      h('div', { class: 'acts' }, keep, held ? h('a', { class: 'btn main of-overseer', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : h('button', { class: 'btn main of-overseer', 'data-k': 'start', onclick: () => begin({ deliver, merge, checks }) }, icon('i-play'), 'Start')), about];
+        deliver === 'pr' ? [h('span', { class: 'soft' }, 'Who merges it'), choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer, once it passes']], merge, pick('merge')), t.checkable ? whereChecked(o, checks, pick('checks'), drafts.has(`${o.id}/checks`)) : ''] : ''),
+      h('div', { class: 'acts' }, keep, held ? h('a', { class: 'btn main of-overseer', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : h('button', { class: 'btn main of-overseer', 'data-k': 'start', onclick: () => begin({ deliver, merge, checks: drafts.get(`${o.id}/checks`) || '' }) }, icon('i-play'), 'Start')), about];
   }
   const key = `${o.id}/goal`;
   const keeping = `${o.id}/keep`;
@@ -866,9 +882,24 @@ const HELD = {
 // The stories that CI has while an agent builds another one, in the order in which they are merged
 const aheadOf = (o) => (o.running ? [o.live.ahead || []].flat() : []).map((at) => ({ ...at, s: o.stories.stories.find((s) => s.id === at.story && s.status === 'doing') })).filter((at) => at.s);
 const inCi = (o, s) => aheadOf(o).find((at) => at.s === s || at.story === s.id);
+// The checks that run in a copy of the project while the agents work, one story after the other
+// Until they passed there once the agents wait for them, so it is as if they ran in the project
+const inCopy = (o) => (o.running ? o.live.place === 'copy' : o.stories.way === STORIES && o.stories.deliver === 'pr' && o.stories.checkable && o.stories.checks === 'copy' && !o.stories.copy_fails);
+const copies = (o) => (o.running && o.live.copies) || [];
+const atWork = (o) => copies(o).filter((c) => c.state === 'running').map((c) => ({ ...c, title: o.stories.stories.find((s) => s.id === c.story)?.title })).filter((c) => c.title);
+function checkOf(o, s) {
+  const one = copies(o).find((c) => c.story === s.id);
+  return one && { is: one.state, since: one.state === 'running' && one.since, says: `Its checks ${{ waiting: 'wait for their turn', running: 'are running', passed: 'passed', failed: 'failed', stopped: 'begin again once the story under it is fixed' }[one.state]}` };
+}
 function checksOf(o, at) {
   const line = aheadOf(o);
-  const before = o.stories.merge === 'overseer' && at.done === at.of && line[line.findIndex((other) => other.story === at.story) - 1];
+  const last = line[line.findIndex((other) => other.story === at.story) - 1];
+  if (!at.pull) {
+    const check = checkOf(o, at.s);
+    return check?.is === 'passed' ? `Its checks passed. Its pull request ${last && !last.pull ? `opens after that of “${last.s.title}”` : o.live.phase === 'turn' ? `opens when ${nameOf(o.live.provider)} is done with its step` : 'is about to open'}` : check?.says || 'Its checks are about to begin';
+  }
+  if (!o.stories.ci) return last ? `It is merged after ${last.pull ? `PR ${last.pull}` : `“${last.s.title}”`}` : 'It is about to be merged';
+  const before = o.stories.merge === 'overseer' && at.done === at.of && last;
   if (!at.of) return before && at.waits ? `CI begins once PR ${before.pull} is merged` : 'CI is about to begin';
   return `${at.done} of ${plural(at.of, 'check')} finished${before ? `, and PR ${before.pull} goes first` : ''}`;
 }
@@ -883,17 +914,27 @@ function underWay(o) {
 }
 // Each of them has its own way from writing to the end
 const wayOf = (o, s, byPull) => {
-  const { step, says, back } = goingOf(o, s);
+  const { step, says, back, waits, check, since } = goingOf(o, s);
   const mine = s.id === o.live.story && (step === 'write' || step === 'review');
   const pull = s.pr?.number && pullOf(s, `PR ${s.pr.number}`);
-  return h('li', { class: `journey${back ? ' returned' : ''}` }, h('div', {}, nameOfStory(o, s), h('p', { class: 'soft small' }, pull ? [pull, says ? ' · ' : ''] : '', back ? icon('i-again') : '', [says, mine && o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · '))),
-    stepsOf(o, { byPull, at: s.stage === 'later' ? 'ci' : step, waits: s.stage === 'later' || Boolean(back) }));
+  return h('li', { class: `journey${back ? ' returned' : ''}` }, h('div', {}, nameOfStory(o, s), h('p', { class: 'soft small' }, pull ? [pull, says ? ' · ' : ''] : '', back ? icon('i-again') : '', [says, mine && o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · '), since ? [' · ', timer(since)] : '')),
+    stepsOf(o, { byPull, at: step, waits, check }));
 };
-// The steps with where it is. `waits` is when nothing happens in that step yet, and `all` has those that are off too
-function stepsOf(o, { byPull, at, waits, passed, all }) {
-  const steps = [['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-eye'], ...(byPull ? [['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].filter(([, , on]) => on || all);
-  const here = steps.findIndex(([key]) => key === at);
-  return h('ol', { class: 'path' }, steps.map(([key, label, on, sign], i) => h('li', { class: `${i === here ? (waits ? 'next' : 'at') : i < here && !all ? 'past' : ''}${on ? '' : ' off'}`, 'aria-current': i === here && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon(i < here && !all ? 'i-ok' : sign), h('i', {}, label), on ? '' : ' is off'))),
+// What a story goes through. In a copy the checks run during the review and the next story, so they are not before the review
+function stagesOf(o, byPull) {
+  const check = ['verify', 'Check', o.gates.verify, 'i-test'], after = byPull && inCopy(o);
+  return [['write', 'Write', true, 'i-code'], !after && check, ['review', 'Review', o.gates.review, 'i-eye'], after && check, ...(byPull ? [o.stories.ci && ['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].filter(Boolean);
+}
+// How far each of these is: `past`, `at` work, `next`, or `bad`. `waits` is when nothing happens in the step `at` yet, and `check` is what the checks in a copy are at
+function marksOf(stages, { at, waits, check }) {
+  const here = stages.findIndex(([key]) => key === at);
+  return stages.map(([key], i) => (key === 'verify' && check && (at === 'review' || at === 'verify') ? { running: 'at', passed: 'past', failed: 'bad' }[check] || 'next' : i === here ? (waits ? 'next' : 'at') : i < here ? 'past' : ''));
+}
+// They in a row. `all` has those that are off too, for work that is not a story
+function stepsOf(o, { byPull, at, waits, check, passed, all }) {
+  const stages = stagesOf(o, byPull).filter(([, , on]) => on || all);
+  const marks = marksOf(stages, { at, waits, check }).map((mark) => (all && mark === 'past' ? '' : mark));
+  return h('ol', { class: 'path' }, stages.map(([key, label, on, sign], i) => h('li', { class: `${marks[i]}${on ? '' : ' off'}`, 'aria-current': marks[i] === 'at' && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon({ past: 'i-ok', next: 'i-clock', bad: 'i-warn' }[marks[i]] || sign), h('i', {}, label), on ? '' : ' is off'))),
     all ? h('li', { class: 'end small' }, [passed && 'Approved', o.waiting_commits && `${plural(o.waiting_commits, 'commit')} to review`, o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · ') || 'Nothing changed yet') : '');
 }
 // Where the work is between writing and the end
@@ -1000,7 +1041,7 @@ function board(o, rows, only, folded) {
     if (folded.includes(key)) return h('section', { class: `lane folded is-${key}`, 'data-lane': key }, h('button', { 'data-k': `fold-${key}`, title: `Open ${title}`, 'aria-expanded': 'false', onclick: () => foldLane(key, 'open') }, icon(`i-${key}`), h('span', { class: 'num' }, n), h('span', { class: 'up' }, title)));
     const all = `${o.id}/lane/${key}`;
     const flip = () => { if (opened.has(all)) opened.delete(all); else opened.add(all); draw(); if (!opened.has(all) && parts.list.getBoundingClientRect().top < 0) parts.list.scrollIntoView({ block: 'start' }); };
-    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, key === 'working' && t.deliver === 'pr' ? 'Being built or in CI' : about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
+    return h('section', { class: `lane is-${key}${opened.has(all) ? ' whole' : ''}`, 'data-lane': key, 'aria-label': title }, h('header', {}, icon(`i-${key}`), h('h2', {}, title), h('span', { class: 'num soft' }, n), h('button', { class: 'btn bare', 'data-k': `fold-${key}`, title: `Fold ${title}`, 'aria-label': `Fold ${title}`, 'aria-expanded': 'true', onclick: () => foldLane(key, 'folded') }, icon('i-fold')), h('p', {}, key === 'working' && t.deliver === 'pr' ? 'Being built or checked' : about || `${merges(o)[0].toUpperCase()}${merges(o).slice(1)}, the last one first`)),
       h('div', { class: 'in', 'data-scroll': `lane-${key}` }, cards.length ? h('ul', {}, cards) : h('p', { class: 'none' }, only ? 'Nothing of this epic.' : NOTHING[key])),
       h('button', { class: 'btn bare more-of', hidden: true, 'data-all': all, 'data-k': `more-${key}`, 'data-of': title, onclick: flip }));
   });
@@ -1032,7 +1073,7 @@ function fitLanes() {
   }
 }
 // What the columns are drawn from, besides the stories
-const around = (o) => [wide.matches, o.stories.epics, o.stories.divided, o.stories.epic, o.stories.proposed.length > 0, o.running && [o.live.phase, o.live.provider, o.live.role, o.live.story, o.live.until, o.live.cause, o.live.ahead, o.live.phase === 'ci' && o.live.detail], o.gates, o.stories.deliver, o.decisions.map((d) => [d.id, d.answer])];
+const around = (o) => [copies(o), inCopy(o), o.stories.ci, wide.matches, o.stories.epics, o.stories.divided, o.stories.epic, o.stories.proposed.length > 0, o.running && [o.live.phase, o.live.provider, o.live.role, o.live.story, o.live.until, o.live.cause, o.live.ahead, o.live.phase === 'ci' && o.live.detail], o.gates, o.stories.deliver, o.decisions.map((d) => [d.id, d.answer])];
 function drawStories(o) {
   const t = o.stories;
   const { provider } = o.live;
@@ -1244,15 +1285,17 @@ const builders = (s) => [...s.built_by.map((a) => [a, `Built by ${nameOf(a)}`]),
 function goingOf(o, s) {
   const live = o.live;
   const at = inCi(o, s);
-  if (at) return { mine: true, back: at.back, step: s.stage === 'merge' ? 'merge' : 'ci', says: at.back ? `${at.back}. ${at.agent === false ? 'It goes to CI again' : 'An agent goes back to it'} after “${live.goal}”.` : at.of ? `In CI: ${checksOf(o, at)}` : checksOf(o, at) };
+  const check = checkOf(o, s);
+  if (at) return { mine: true, back: at.back, check: check?.is, since: !at.back && !at.pull && check?.since, waits: Boolean(at.back) || (at.pull && !o.stories.ci), step: !at.pull ? 'verify' : s.stage === 'merge' || !o.stories.ci ? 'merge' : 'ci',
+    says: at.back ? `${at.back}. ${at.agent === false ? (o.stories.ci ? 'It goes to CI again' : 'Its checks run again') : 'An agent goes back to it'}${live.goal ? ` after “${live.goal}”` : ''}.` : at.of && o.stories.ci ? `In CI: ${checksOf(o, at)}` : checksOf(o, at) };
   const first = o.running && s.stage === 'later' && (aheadOf(o)[0]?.s || o.stories.stories.find((other) => other.status === 'doing' && other.id !== s.id));
-  if (first) return { mine: false, step: '', says: `It is built. It goes next, once ${o.stories.merge === 'overseer' ? `“${first.title}” is merged` : `CI is through with “${first.title}”`}.` };
+  if (first) return { mine: false, waits: true, check: check?.is, step: check && check.is !== 'passed' ? 'verify' : o.stories.ci ? 'ci' : 'merge', says: `It is built. It goes next, once ${o.stories.merge === 'overseer' ? `“${first.title}” is merged` : `CI is through with “${first.title}”`}.` };
   const mine = o.running && live.story === s.id;
   const step = mine ? stepOf(o) : '';
   const who = nameOf(live.provider);
-  const says = !mine ? 'It is not finished. The next run goes on with it.' : step === 'write' ? `${who} is building it` : step === 'review' ? `${who} is reviewing it` : step === 'verify' ? 'The project’s checks are running' : step === 'ci' ? (live.detail ? `In CI: ${live.detail}` : 'CI is running') : step === 'merge' ? 'It is being merged'
+  const says = !mine ? 'It is not finished. The next run goes on with it.' : step === 'write' ? `${who} is building it` : step === 'review' ? `${who} is reviewing it${check ? `. ${check.says}` : ''}` : step === 'verify' ? 'The project’s checks are running' : step === 'ci' ? (live.detail ? `In CI: ${live.detail}` : 'CI is running') : step === 'merge' ? 'It is being merged'
     : live.phase === 'waiting' ? (live.cause === 'quota' ? `Everyone is out of quota. It goes on at ${clock(live.until)}.` : `It tries again at ${clock(live.until)}.`) : s.built_by.length ? '' : 'It begins now';
-  return { mine, step, says };
+  return { mine, step, says, check: check?.is, since: step === 'verify' && check?.since };
 }
 function storyCard(o, s, tagged) {
   const live = o.live;
@@ -1272,11 +1315,11 @@ function storyCard(o, s, tagged) {
   if (s.status === 'todo') return card(s.next || s.branch ? h('p', { class: 'flags' }, s.next ? chip('next', 'Next') : '', s.branch ? chip('working', 'Started') : '') : '', s.branch ? h('p', {}, goesOn(s)) : '', s.after.length ? h('p', {}, `After ${listed(s.after.map((title) => `“${title}”`))}`) : '');
   if (s.status === 'done') return make(builders(s), [h('span', { class: 'num' }, `${s.pr?.number ? 'Merged ' : ''}${clock(s.ended)}`), s.pr?.number || !s.sha ? '' : h('code', {}, s.sha.slice(0, 7))]);
   // It is being built, or was when the run ended
-  const { mine, step, says } = goingOf(o, s);
-  const steps = [['write', 'Writing'], o.gates.verify && ['verify', 'Checks'], o.gates.review && ['review', 'Review'], ...(o.stories.deliver === 'pr' ? [['ci', 'CI'], ['merge', 'Merge']] : [o.gates.push && ['push', 'Push']])].filter(Boolean);
-  const at = steps.findIndex(([key]) => key === step);
+  const { mine, step, says, waits, check } = goingOf(o, s);
+  const stages = stagesOf(o, o.stories.deliver === 'pr').filter(([, , on]) => on);
+  const marks = marksOf(stages, { at: step, waits, check });
   const agent = step === 'write' || step === 'review';
-  return make(mine && agent ? [[live.provider, says]] : builders(s), '', mine ? h('ol', { class: 'bars', 'aria-label': 'How far it is' }, steps.map(([key, label], i) => h('li', { class: i < at ? 'past' : i === at ? 'at' : '', title: label, 'aria-current': i === at && 'step' }, h('span', {}, label)))) : '',
+  return make(mine && agent ? [[live.provider, says]] : builders(s), '', mine ? h('ol', { class: 'bars', 'aria-label': 'How far it is' }, stages.map(([, label], i) => h('li', { class: marks[i], title: label, 'aria-current': marks[i] === 'at' && 'step' }, h('span', {}, label)))) : '',
     says ? h('p', { class: mine ? 'at-work' : '' }, says) : '');
 }
 // A plan that the user reads before anything of it is built
@@ -1365,7 +1408,8 @@ function whoReads(o, s) {
   if (s.status === 'ready') return 'It is ready to merge. An agent goes back to it when you comment.';
   if (agent) return `${nameOf(agent)} reads it as soon as its command ends.`;
   if (o.running && o.live.story === s.id) return 'An agent reads it in the next step, before the story is delivered.';
-  if (inCi(o, s)) return 'It is in CI. An agent goes back to it with your comment before it is merged, after the story that is built now.';
+  const at = inCi(o, s);
+  if (at) return `${!at.pull ? 'Its checks are not over' : o.stories.ci ? 'It is in CI' : 'Its pull request is open'}. An agent goes back to it with your comment before it is merged, after the story that is built now.`;
   return s.status === 'doing' || s.branch ? 'The agent that goes on with it reads it first.' : 'The agent that builds it reads it before it begins.';
 }
 function drawComments(o) {
@@ -1512,7 +1556,7 @@ function team(o) {
     h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
   h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', {}, h('b', {}, nameOf(a.name)), h('span', { class: 'soft small' }, ' is retired')), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), h('b', {}, nameOf(name)), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
     h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, agentOf(name))))))),
-  o.running && o.live.stories && o.stories.deliver === 'pr' && o.stories.checkable && 'checks' in o.live ? h('div', { class: 'settings' }, whereChecked(o.stories.checks, (value) => change(o, 'checks', { text: value }, value === 'ci' ? 'The checks run only in CI now' : 'The checks run here too now'))) : '',
+  o.running && o.live.stories && o.stories.deliver === 'pr' && o.stories.checkable && 'checks' in o.live ? h('div', { class: 'settings' }, whereChecked(o, o.stories.checks, (value) => change(o, 'checks', { text: value }, { here: 'The next checks run in the project', copy: 'The next checks run in a copy', ci: 'The next checks run only in CI' }[value]))) : '',
   t.fixed || old || t.chosen ? h('p', { class: 'soft small foot' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'It is saved, and applies after you start Overseer again here. ' : 'A change applies from the next turn on. ', t.chosen ? h('button', { class: 'btn bare', 'data-k': 'team-reset', onclick: () => choose({ reset: true }, 'Team reset') }, 'Reset to overseer.json') : '') : ''];
 }
 // What the agents reach through MCP. Each CLI is asked when the window is open, and does the rest itself: it has the list and

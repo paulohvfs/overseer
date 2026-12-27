@@ -47,7 +47,7 @@ class CheckRun:
         self.state = WAITING
         self.failure = ""  # in a few words
         self.said = ""  # the end of what they printed
-        self.took = 0.0
+        self.began = self.took = 0.0
         self.by_itself = False  # it failed together with others
         self.together = False  # it passed as a part of one that is on top of it
         self.unwanted = False  # the story has another commit by now
@@ -207,7 +207,7 @@ class CopyChecks:
     def _become(self, state: str, runs: List[CheckRun]) -> None:
         with self._changed:
             for run in runs:
-                run.state = state
+                run.state, run.began = state, time.time() if state == RUNNING else run.began
             self._changed.notify_all()
         self._told([run for run in runs if not run.unwanted])
 

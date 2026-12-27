@@ -17,7 +17,7 @@ Epics are built one at a time, in their order. An agent first writes out all tha
 | **Backlog** | For later: the epics that are not divided yet, and what the agents noticed on the way |
 | **Planned** | Written, and waits for another story to be done |
 | **To do** | Can start now, the next one on top |
-| **Working** | Being built or in CI, with how far it is |
+| **Working** | Being built or checked, with how far it is |
 | **On hold** | Needs you: a question to answer, or a pull request that is yours to merge |
 | **Done** | Merged or finished, the last one on top |
 
@@ -134,9 +134,25 @@ You choose it at the start, and it is remembered for the project.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
 - The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
 
-**Where the checks run.** Your `verify_command` runs on this computer before a story is reviewed, and then your CI runs. If both do the same, you can leave it to CI: choose "Only in CI" where you start a run, or on the team card while one goes on. The agents wait less then. A mistake shows up later, and each fix runs your CI again, which may cost minutes there. It holds only for pull requests whose CI Overseer can see: without that, the checks run here whatever you chose.
+**Where the checks run.** You choose where your `verify_command` runs, where you start a run or on the team card while one goes on:
 
-**While CI runs.** A nonstop run does not wait for CI while there is another story to build. It begins the next one, and looks at CI in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. A story that git cannot bring together with those that CI has waits until they are merged, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
+| | |
+| --- | --- |
+| **In the project** | Before the review, in the folder where the agents work. They wait while it runs. This is how it is until you choose |
+| **In a copy** | In a copy of the project, while another agent reviews the story and the next one is built. A story gets its pull request once its checks pass and it is approved |
+| **Only in CI** | Not on this computer. The agents don't wait, a mistake shows up later, and each fix runs your CI again, which may cost minutes there. It is only there for a repository with CI for pull requests |
+
+If your CI runs the same commands as your `verify_command`, one of the two is enough. A repository without CI for pull requests has the checks on this computer as its gate: nothing is merged before they passed.
+
+**In a copy.** The copy has the commit of the story, and what Git ignores as it was then, such as installed packages and `.env`. So nothing is installed again. It is made in the private folder of Overseer for the project, and removed when the checks are over.
+
+- The checks of one story run at a time. When several wait and each is built on the one before, the last one is checked for all of them. If that fails, each is checked by itself.
+- When the checks fail, the end of what they printed goes to an agent, as when they fail in the project. The stories on top of that one are checked again after the fix.
+- The first time, the agents wait until the checks passed in the copy once. If they fail there and pass in the project, something depends on the folder it is in: they go on running in the project, and Overseer says so. "Try a copy again" on the team card gives it another chance.
+- Checks that use something outside the folder, such as a database or a fixed port, share it with the agent that builds meanwhile. Leave those in the project, or give each folder its own. A tool that was installed with the full path of the project may look at the project and not at the copy.
+- It is for pull requests that Overseer opens on GitHub. Otherwise, or when the command has `{plan}` or `{task}`, the checks run in the project.
+
+**While CI or the copy checks.** A nonstop run does not wait for either while there is another story to build. It begins the next one, and looks at them in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. A story that git cannot bring together with those that CI has waits until they are merged, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
 
 - When Overseer merges, each story begins on top of the one before it, so it has what that one made. Its pull request says so, and shows the changes of both until the first one is merged.
 - If the first one is merged as CI saw it, the second one goes after it without another run of CI. CI runs again if the first one had to be fixed, if something else was merged meanwhile, or if the rules of your repository ask for checks on the last commit.
@@ -156,7 +172,7 @@ From the terminal:
 ```bash
 overseer continue --stories --deliver pr --merge you
 overseer stories deliver main
-overseer stories checks ci
+overseer stories checks copy
 ```
 
 ## When one needs you

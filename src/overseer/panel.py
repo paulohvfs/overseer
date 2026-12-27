@@ -31,7 +31,7 @@ from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
-from .forge import home_of
+from .forge import has_workflows, home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .history import REVIEWS, closing_of, commits_of, done_since, turns_of
 from .links import add_link, drop_link, is_link, links_of
@@ -625,7 +625,7 @@ class Project:
             "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
-            "messages": self.messages(live), "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
+            "messages": self.messages(live), "stories": self.stories(changes.get("branch") or "", live), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
         }
 
     def _checks_here(self, live: Dict[str, Any]) -> bool:
@@ -636,7 +636,7 @@ class Project:
         if self.running():
             return live.get("checks") is not False
         book = StoryBook(self.root).read()
-        return (book["way"], book["deliver"], book["checks"]) != ("stories", "pr", "ci")
+        return (book["way"], book["deliver"], book["checks"]) != ("stories", "pr", "ci") or not has_workflows(self.root)
 
     def change_pages(self, action: str, path: str, name: str) -> None:
         """A page of the project by its path, or a link by its address."""
@@ -658,12 +658,15 @@ class Project:
         """What was said about a story, the first thing first."""
         return {"id": number, "comments": comments_of(StoryBook(self.root).read(), number)}
 
-    def stories(self, branch: str) -> Dict[str, Any]:
-        book = StoryBook(self.root).read()
+    def stories(self, branch: str, live: Mapping[str, Any]) -> Dict[str, Any]:
+        book, ci = StoryBook(self.root).read(), live.get("ci") if self.running() else None
         # In the middle of a story the checkout is on the branch of that story
         begun = StoryBook(self.root).of_branch(branch) if book["way"] == "stories" else None
         config = self.config()
-        return {**view(book), "base": begun["base"] if begun else branch, "checkable": bool(config.run_verify and config.verify_command.strip())}
+        return {
+            **view(book), "base": begun["base"] if begun else branch, "checkable": bool(config.run_verify and config.verify_command.strip()),
+            "ci": ci if isinstance(ci, bool) else has_workflows(self.root), "copy_fails": book["copy"] == {"command": config.verify_command, "works": False},
+        }
 
     def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:
         config, team = self.config(), load_team(self.root)

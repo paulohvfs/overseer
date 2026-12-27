@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cont.add_argument("--stories", action="store_true", help="Go story by story: divide the next epic into stories, and build one, or with --always one after the other")
     p_cont.add_argument("--deliver", choices=DELIVERIES, help="With --stories: send each story straight to the branch (main), or as a pull request (pr). It is remembered")
     p_cont.add_argument("--merge", choices=MERGERS, help="With --deliver pr: who merges a pull request that passes. It is remembered")
-    p_cont.add_argument("--checks", choices=CHECKERS, help="With --deliver pr: whether the checks run on this computer before CI (here), or only there (ci). It is remembered")
+    p_cont.add_argument("--checks", choices=CHECKERS, help="With --deliver pr: whether the checks run in the project while the agents wait (here), in a copy of it while they go on (copy), or only in CI (ci). It is remembered")
     how_far.add_argument("--always", action="store_true", help="Keep going: wait when nobody has quota, and begin again after a pause, until nothing is left to do")
 
     p_panel = sub.add_parser("panel", help="Open the panel: every project and agent, live, in the browser")

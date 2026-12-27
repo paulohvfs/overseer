@@ -1076,7 +1076,7 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
     divided = to_divide(book)
     loose = [s for s in stories if s["epic"] is None and s["status"] in ORDER]
     return {
-        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "checks": book["checks"], "copy": book["copy"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
+        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "checks": book["checks"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
         "epics": _epics(book), "epic": now, "divided": divided["id"] if divided else None, "loose": {"done": sum(s["status"] == "done" for s in loose), "total": len(loose)},
         "needs": sum(s["status"] in ("waiting", "ready") for s in rows) + bool(proposed and not book["changes"]),
         "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],

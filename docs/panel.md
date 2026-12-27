@@ -35,7 +35,7 @@ A Mac stays awake while the loop runs, with the screen off if you like; on Linux
 
 **Overview.** Who works and in which role, the 5h and weekly quotas, the stories under way with the step that each is in, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions. You can pause or stop the loop.
 
-While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you.
+While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you. To have the agents go on meanwhile, let [the checks run in a copy](stories.md#how-they-are-delivered). The review and the checks of a story are then at work at the same time.
 
 **One page per agent.** What it is doing in plain words, each command with its time and result, the assets it made (with the version from before), its answer, and the skills and instructions that it reads. The summary comes from the log of the turn: no model is asked, so it uses no quota.
 

@@ -45,7 +45,7 @@ Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencod
 
 ## Checks
 
-The `verify_command` runs in a shell at the repository root, without a terminal, and is stopped after `verify_timeout_seconds` (default 1800).
+The `verify_command` runs in a shell at the repository root, without a terminal, and is stopped after `verify_timeout_seconds` (default 1800). For stories that go as pull requests it can run [in a copy of the project](stories.md#how-they-are-delivered), so that no agent waits for it.
 
 It may use `{plan}`, the Markdown file of the repository that the goal names, and `{task}`, the task number that the goal names (`task 3`). An instruction you give while the loop runs counts before the goal.
 

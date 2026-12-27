@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import time
 import unittest
 from typing import Any, Callable, Dict, List
 from unittest import mock
@@ -69,13 +70,14 @@ class TestChecksMeanwhile(StoryCase):
         seen: List[Any] = []
 
         def meanwhile() -> None:
-            seen.append((len(self.github.pulls), self.live("copies"), [(one["story"], one["pull"]) for one in self.live("ahead") or []]))
+            [at] = self.live("copies")
+            seen.append((len(self.github.pulls), (at["story"], at["state"], time.time() - at["since"] < 60), self.live("place"), self.live("ci"), [(one["story"], one["pull"]) for one in self.live("ahead") or []]))
             self.go_on.touch()
 
         self.when[BELL] = meanwhile
         self.go(always=True)
         self.all_done(PIER, BELL)
-        self.assertEqual(seen, [(0, [{"story": 1, "state": "running"}], [(1, 0)])])
+        self.assertEqual(seen, [(0, (1, "running", True), "copy", False, [(1, 0)])])
         self.assertEqual((self.built(), len(self.h.review_prompts())), ([PIER, BELL], 2))
         self.assertIn("The checks of “Light the pier” are not over. Meanwhile the next story is built", self.h.notices())
         self.assertIn("The checks of “Light the pier” passed", self.h.notices())
@@ -123,7 +125,7 @@ class TestChecksMeanwhile(StoryCase):
         self.go(always=True)
         self.all_done(PIER, BELL)
         book = self.book.read()
-        self.assertEqual(book["copy"], {"command": self.h.ov.config.verify_command, "works": True})
+        self.assertEqual((book["copy"], self.live("place")), ({"command": self.h.ov.config.verify_command, "works": True}, "copy"))
         self.assertEqual(len(self.looked()), 2)
 
     def test_checks_that_need_the_folder_of_the_project_run_there(self) -> None:

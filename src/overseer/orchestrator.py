@@ -2159,7 +2159,7 @@ class Overseer:
         checks = self.checks_here
         by_pull = bool(self._story_loop and self._story_loop.by_pull)
         loop = self._story_loop
-        in_copy, ci = bool(loop and loop.checks_in_copy), bool(loop and loop.by_pull and loop.ci_is_there)
+        in_copy, ci = bool(loop and loop.checks_in_copy and loop.copy_is_known), bool(loop and loop.by_pull and loop.ci_is_there)
         wanted = (("Write", True), ("Check", checks and not in_copy), ("Review", self.reviews_are_on()), ("Check", in_copy), ("Push", self.config.auto_push), ("CI", ci), ("Merge", by_pull))
         return [name for name, on in wanted if on] if self._always is not None else []
 

@@ -281,12 +281,18 @@ class StoryLoop:
         book, command = self.book.read(), self.o.config.verify_command
         return book["checks"] == "copy" and book["copy"] != {"command": command, "works": False} and not any(name in command for name in ("{plan}", "{task}"))
 
+    @property
+    def copy_is_known(self) -> bool:
+        """Whether these checks passed in a copy before. Until then the agents wait for them there too."""
+        return self.book.read()["copy"] == {"command": self.o.config.verify_command, "works": True}
+
     def _tell_checks(self) -> None:
         """Where they run, when that is another place than before."""
         o = self.o
         if not (o.config.run_verify and o.config.verify_command.strip()):
             return
         place = "copy" if self.checks_in_copy else "here" if o.checks_here else "ci"
+        o.live.tell(place="first" if place == "copy" and not self.copy_is_known else place)
         if place == "here" and self.book.read()["checks"] == "copy" and self.by_pull and not self._told_why_here:
             self._told_why_here = True
             why = (
@@ -306,15 +312,16 @@ class StoryLoop:
         "goes on", "here" when they have to run here, "tried" when they failed in the copy and were never known to pass in one, or
         "stopped". What did not pass is held back by `_deliver`."""
         turns = self.o._story
+        if turns is not None:
+            self._tell_checks()  # the user may have chosen another place since the story began
         if turns is None or not self.checks_in_copy:
             self.send_checked()
             return "here"
-        command = self.o.config.verify_command
         run = self._check(turns.number, self.o.head_sha())
         self.send_checked()
         if run is None:
             return "here"
-        if self.book.read()["copy"] == {"command": command, "works": True}:
+        if self.copy_is_known:
             return "goes on"
         return self._wait_for_the_first(run)
 
@@ -331,6 +338,7 @@ class StoryLoop:
             return "stopped"
         if run.state == copy_checks.PASSED:
             self.book.tried_in_copy(run.command, True)
+            o.live.tell(place="copy")
             return "goes on"
         return "tried" if run.state == copy_checks.FAILED else "here"
 
@@ -343,7 +351,7 @@ class StoryLoop:
         if tried and run:
             self.book.tried_in_copy(run.command, False)
             self._tell("The checks fail in a copy of the project and pass here. So they go on here, before the review", "warn", about="checks", more="Something in the project depends on the folder it is in")
-            self._told_checks, self._told_why_here = "here", True
+            self._runs_here()
         self._drop_checks(turns.number)
 
     def _drop_checks(self, number: int) -> None:
@@ -366,10 +374,15 @@ class StoryLoop:
         except CopyProblem as exc:
             self._no_copy = str(exc)
             self._tell(f"There is no copy for the checks, so they run here: {plain_line(str(exc))}", "warn", about="checks")
-            self._told_checks, self._told_why_here = "here", True
+            self._runs_here()
             return None
         self._show_checks()
         return run
+
+    def _runs_here(self) -> None:
+        """The user was told so just now, with the reason."""
+        self._told_checks, self._told_why_here = "here", True
+        self.o.live.tell(place="here")
 
     def _checks_told(self, runs: List[CheckRun]) -> None:
         """In the background: these began, or ended."""
@@ -392,7 +405,7 @@ class StoryLoop:
         self.o._wake.set()
 
     def _show_checks(self) -> None:
-        self.o.live.tell(copies=[{"story": run.story, "state": run.state} for run in (self._copies.runs if self._copies else [])] or None)
+        self.o.live.tell(copies=[{"story": run.story, "state": run.state, "since": run.began} for run in (self._copies.runs if self._copies else [])] or None)
 
     def _checks_of(self, story: Story) -> Optional[CheckRun]:
         """Those of the story in the copy. They begin again when what they said is about other files than it has now. None when they
@@ -1154,7 +1167,7 @@ class StoryLoop:
                 "You commented on it" if back.result == COMMENTS else "The checks do not pass" if back.said is not None else f"CI does not pass: {back.check.name}" if back.check else f"It has a conflict with {self._base}" if back.result != CHANGED
                 else f"“{title}” is not merged" if not merged else f"{self._base} has something else that is new" if as_it_was else f"“{title}” changed before it was merged"
             )  # fmt: skip
-            self._tell(f"“{story['title']}” goes {'to CI again' if merged else 'back to an agent'} after this story. {watch.back}", "info" if merged else "warn", about="again")
+            self._tell(f"“{story['title']}” goes {('to CI' if self.ci_is_there else 'through its checks') + ' again' if merged else 'back to an agent'} after this story. {watch.back}", "info" if merged else "warn", about="again")
             watch.stuck = True
         self._show_line()
         self.o._wake.set()

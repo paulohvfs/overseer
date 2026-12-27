@@ -8,7 +8,7 @@ from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, S
 
 from .comments import HANDED, REVIEW, WAITS, Comment, how_many
 from .stories import CHECKERS, DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
-from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
+from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
 
 TITLE_COLUMNS = 46
@@ -45,7 +45,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("move <number> <epic>", "put a story into another epic, or into none with 0"),
     ("deliver <main|pr>", "send each story straight to the branch, or as a pull request"),
     ("merge <you|overseer>", "say who merges the pull requests that pass"),
-    ("checks <here|ci>", "run the checks on this computer before CI, or only in CI"),
+    ("checks <here|copy|ci>", "run the checks in the project while the agents wait, in a copy while they go on, or only in CI"),
 )
 
 
@@ -58,17 +58,18 @@ class Doing(NamedTuple):
     provider: str
     ahead: Sequence[Mapping[str, Any]] = ()  # the stories that CI has meanwhile, in the order in which they are merged
     in_order: bool = False  # Overseer merges them
+    copies: Mapping[int, str] = {}  # what the checks of a story are at that run in a copy of the project meanwhile
 
 
 def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool, review: bool, push: bool) -> Doing:
-    by_pull = book["deliver"] == "pr"
-    wanted = (("Write", True), ("Check", checks), ("Review", review), ("Push", push and not by_pull), ("CI", by_pull), ("Merge", by_pull))
+    by_pull, in_copy = book["deliver"] == "pr", live.get("place") == "copy"
+    wanted = (("Write", True), ("Check", checks and not in_copy), ("Review", review), ("Check", checks and in_copy), ("Push", push and not by_pull), ("CI", by_pull and live.get("ci") is not False), ("Merge", by_pull))
     phase, role = live.get("phase"), str(live.get("role") or "")
     stage = {"verify": "Check", "ci": "CI"}.get(str(phase), ("Review" if "review" in role else "Write") if phase == "turn" else "")
     number = live.get("story")
     if not stage and any(s["id"] == number and s["stage"] == "merge" for s in book["stories"]):
         stage = "Merge"
-    return Doing(number if type(number) is int else None, [name for name, on in wanted if on], stage, str(live.get("provider") or "") if phase == "turn" else "", tuple(one for one in live.get("ahead") or () if isinstance(one, dict)), book["merge"] == "overseer")
+    return Doing(number if type(number) is int else None, [name for name, on in wanted if on], stage, str(live.get("provider") or "") if phase == "turn" else "", tuple(one for one in live.get("ahead") or () if isinstance(one, dict)), book["merge"] == "overseer", {one["story"]: str(one.get("state")) for one in live.get("copies") or () if isinstance(one, dict) and "story" in one})
 
 
 def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, cols: int, doing: Optional[Doing] = None, shell: bool = False, color: bool = True) -> List[str]:
@@ -123,11 +124,12 @@ def story_rows(told: Mapping[str, Any], *, opened: Collection[str], now: float, 
                 rows += line(style("◈", provider_color(doing.provider) if here and doing and doing.provider else FG_CYAN, enabled=color), story, bold(title), soft(", ".join(filter(None, (number, elsewhere(story))))), wide)
                 in_ci = _in_ci(doing, story["id"]) if doing else ""
                 if doing and in_ci:
-                    rows += [f"{under}{_path(doing._replace(stage='Merge' if story['stage'] == 'merge' else 'CI', provider=''), color=color)}", *fold(f"{under}{soft(in_ci)}", cols - 1)]
+                    stage = "Merge" if story["stage"] == "merge" or "CI" not in doing.stages else "CI"
+                    rows += [f"{under}{_path(doing._replace(stage=stage if number else 'Check', provider=''), story['id'], color=color)}", *fold(f"{under}{soft(in_ci)}", cols - 1)]
                 elif doing and story["stage"] == "later":
-                    rows += fold(f"{under}{soft('It is built, and waits for its turn in CI')}", cols - 1)
+                    rows += fold(f"{under}{soft('It is built, and waits for its turn' + (' in CI' if 'CI' in doing.stages else ''))}", cols - 1)
                 else:
-                    rows += [f"{under}{_path(doing, color=color)}"] if here and doing else [f"{under}{soft('It is not finished. The next run goes on with it')}"]
+                    rows += [f"{under}{_path(doing, story['id'], color=color)}"] if here and doing else [f"{under}{soft('It is not finished. The next run goes on with it')}"]
             elif column != "done":
                 held = f"after {listed([plain_line(name) for name in story['after']])}" if story["after"] else ""
                 rows += line(soft("○"), story, style(title, FG_WHITE, enabled=color), soft(", ".join(filter(None, ("next" if story["next"] else held, elsewhere(story))))), wide)
@@ -217,12 +219,15 @@ def story_id(story: Mapping[str, Any]) -> str:
     return str(story["id"])
 
 
-def _path(doing: Doing, *, color: bool) -> str:
-    """The way of a story, with who is at it now."""
-    who = name_of(doing.provider)
+def _path(doing: Doing, number: int, *, color: bool) -> str:
+    """The way of a story, with who is at it now. The checks in a copy run at the same time as its review."""
+    who, check = name_of(doing.provider), doing.copies.get(number, "")
     says = {"Write": f"{who} writes" if who else "Write", "Check": "Checks run", "Review": f"{who} reviews" if who else "Review", "CI": "CI runs", "Merge": "Merging"}
     at = doing.stages.index(doing.stage) if doing.stage in doing.stages else -1
     shown = [style(name, FG_GREEN, enabled=color) if n < at else style(says.get(name, name), BOLD, FG_WHITE, enabled=color) if n == at else style(name, FG_GRAY, enabled=color) for n, name in enumerate(doing.stages)]
+    if check and doing.stage in ("Review", "Check") and "Check" in doing.stages:
+        word, tones = {"running": ("Checks run", (BOLD, FG_WHITE)), "passed": ("Check", (FG_GREEN,)), "failed": ("Checks failed", (BOLD, FG_RED))}.get(check, ("Checks wait", (FG_WHITE,)))
+        shown[doing.stages.index("Check")] = style(word, *tones, enabled=color)
     return style(" ─ ", FG_GRAY, enabled=color).join(shown)
 
 
@@ -231,9 +236,14 @@ def _in_ci(doing: Doing, number: int) -> str:
     at = next((n for n, one in enumerate(doing.ahead) if one.get("story") == number), -1)
     if at < 0:
         return ""
-    one = doing.ahead[at]
+    one, before = doing.ahead[at], doing.ahead[at - 1] if at else None
     if one.get("back"):
-        return f"{plain_line(one['back'])}. {'It goes to CI again' if one.get('agent') is False else 'An agent goes back to it'} after the story that is built now"
+        again = "It goes to CI again" if "CI" in doing.stages else "Its checks run again"
+        return f"{plain_line(one['back'])}. {again if one.get('agent') is False else 'An agent goes back to it'} after the story that is built now"
+    if not one.get("pull"):
+        return {"running": "Its checks run in a copy of the project", "passed": "Its checks passed, and its pull request opens next", "failed": "Its checks failed", "stopped": "Its checks begin again once the story under it is fixed"}.get(doing.copies.get(number, ""), "Its checks wait for their turn")
+    if "CI" not in doing.stages:
+        return f"It is merged after pull request {before['pull']}" if before and before.get("pull") else "It is about to be merged"
     waits = f", and pull request {doing.ahead[at - 1]['pull']} goes first" if at and doing.in_order and one["of"] == one["done"] else ""
     if one.get("of"):
         return f"{one['done']} of {plural(one['of'], 'check')} finished{waits}"
@@ -423,7 +433,7 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
                 return False, format_notice(f"Usage: {form}", kind="warn", color=color)
             book.choose(**{word: wanted})
             says = {"main": "Each story goes straight to the branch", "pr": "Each story goes into a pull request of its own", "you": "You merge the pull requests", "overseer": "Overseer merges a pull request once it passes",
-                    "here": "The checks run on this computer, and then in CI", "ci": "The checks of a pull request run only in CI"}
+                    "here": "The checks run in the project, and the agents wait for them", "copy": "The checks of a pull request run in a copy of the project, and the agents go on meanwhile", "ci": "The checks of a pull request run only in CI"}
             return well(says[wanted], "" if not running else "From the next checks on" if word == "checks" else "From the next run on")
         number = int(first)
         if word == "move":

@@ -815,8 +815,24 @@ class TestStories(PanelCase):
         self.assertTrue(self.get("overview")["gates"]["verify"])  # the next run goes step by step, and has no pull requests
         self.book.choose(way="stories", deliver="pr")
         told = self.get("overview")
-        self.assertEqual((told["stories"]["checks"], told["gates"]["verify"], told["team"]["verify"]), ("ci", False, False))
+        self.assertEqual((told["stories"]["checks"], told["stories"]["ci"], told["gates"]["verify"]), ("ci", False, True))  # there is none that could do it
+        workflow = self.h.repo / ".github" / "workflows" / "ci.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("on: pull_request\n", encoding="utf-8")
+        told = self.get("overview")
+        self.assertEqual((told["stories"]["ci"], told["gates"]["verify"], told["team"]["verify"]), (True, False, False))
         self.assertEqual(self.post("stories", action="checks", text="nowhere")[0], 409)
+
+    def test_whether_the_checks_work_in_a_copy(self) -> None:
+        (self.h.repo / "overseer.json").write_text(json.dumps({"verify_command": "make test"}), encoding="utf-8")
+        self.assertEqual(self.post("stories", action="checks", text="copy")[0], 200)
+        self.assertEqual((self.told()["checks"], self.told()["copy_fails"]), ("copy", False))
+        self.book.tried_in_copy("make test", False)
+        self.assertTrue(self.told()["copy_fails"])
+        self.post("stories", action="checks", text="copy")
+        self.assertFalse(self.told()["copy_fails"])  # it is tried once more
+        self.book.tried_in_copy("make all", False)
+        self.assertFalse(self.told()["copy_fails"])  # those were other checks
 
     def test_the_branch_of_a_story_is_not_the_branch_of_the_project(self) -> None:
         self.plan("A", approved=True)

@@ -24,7 +24,7 @@
 - **Goes on when one hits its limit.** The next agent takes over in the middle of the task, with the context and the unfinished changes.
 - **Has another agent review every commit.** With only one agent left, that one reviews its own work in a new session, and Overseer says so.
 - **Works through your plan.** It follows a document in your repository, step after step, and piles up the decisions that need you.
-- **Or builds it story by story.** You write epics, or it takes the phases of your plan as epics. An agent divides each one into stories, and they are delivered one at a time: straight to your branch, or as a pull request that is merged when CI passes. [Epics and stories](docs/stories.md)
+- **Or builds it story by story.** You write epics, or it takes the phases of your plan as epics. An agent divides each one into stories, and they are delivered one at a time: straight to your branch, or as a pull request that is merged when its checks pass. [Epics and stories](docs/stories.md)
 - **Connects your tools to all of them.** Figma, Linear, or anything else that speaks MCP, from one page. [Connect a service](docs/panel.md#connect-a-service)
 - **Shows what goes on,** in the terminal, in the browser and on your phone.
 

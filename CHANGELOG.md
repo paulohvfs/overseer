@@ -15,14 +15,16 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - What a reviewer sends back is in the story, one problem after the other in plain words, each with what the author did about it: fixed, or not changed and why. The next reviewer gets those reasons.
 - An agent that finds out something that another story needs leaves a note on that story, for whoever builds it.
 - A card on the board shows how many comments its story has.
-- You choose where the checks of a pull request run: on this computer before CI, as until now, or only in CI. Then the agents wait less, a mistake shows up later, and each fix runs your CI again. It is where you start a run, on the team card while one goes on, and in the terminal: `/stories checks ci`. Without CI for pull requests the checks run here all the same.
+- The checks of a story can run in a copy of the project while the agents go on: one reviews the story, and the next one is built. Nothing gets a pull request before its checks pass and it is approved. When they fail, an agent gets what they said. The first time, the agents wait until the checks passed in the copy once, and if they only pass in the project they go on there. [In a copy](docs/stories.md#how-they-are-delivered)
+- You choose where the checks of a pull request run: in the project, as until now, in a copy, or only in CI. Only in CI the agents don't wait either, but a mistake shows up later, and each fix runs your CI again. It is where you start a run, on the team card while one goes on, and in the terminal: `/stories checks copy`. Without CI for pull requests the checks run on this computer all the same.
 - Links at the top of a project, next to its repository: its file in Figma, its board, any web address. "Add a page or a link" takes them, and the pencil there renames or removes one. Pages can have another name there too.
 
 ### Changed
 
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
 - A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have up to four stories at the same time, and the next one is built meanwhile, also while one that is built waits for room there. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
-- The overview has a row for each story under way, with its own steps from writing to merging, instead of one row of steps for all of them. The one that is merged next is at the top.
+- The overview has a row for each story under way, with its own steps from writing to merging, instead of one row of steps for all of them. The one that is merged next is at the top. Two steps can be at work at the same time, a step that waits has a clock, and one that failed is red.
+- A project without CI for pull requests has no step "CI" any more: not on the overview, on the board or in the terminal.
 - A clip that a phone cannot play, or that is too heavy for one away from home, plays there as a light copy. The panel makes it when `ffmpeg` is on the computer, and the clip itself stays as it is. "Play the original" is next to it.
 - What you add or answer while the run waits for CI is built at once.
 - Answers that only have to be recorded, such as "All is well", go together in one change and one pull request, instead of a story, a review and a run of CI for each.

@@ -116,6 +116,28 @@ class TestRows(BoardCase):
         self.book.update(3, stage="later")
         self.assertIn("       It is built, and waits for its turn in CI\n", "\n".join(self.rows(doing=Doing(2, stages, "CI", ""))))
 
+    def test_checks_that_run_in_a_copy_meanwhile(self) -> None:
+        self.fill()
+        self.book.update(2, stage="checks", pr=None)
+        self.book.update(3, status="doing", stage="")
+
+        def said(state: str, *, role: str = "review", ci: bool = False, **more: Any) -> str:
+            live = {"phase": "turn", "role": role, "provider": "codex", "story": 3, "place": "copy", "ci": ci, "copies": [{"story": 2, "state": state}, {"story": 3, "state": "waiting"}],
+                    "ahead": [{"story": 2, "pull": 0, "done": 0, "of": 0, "back": "", **more}]}  # fmt: skip
+            return "\n".join(self.rows(doing=doing_now(live, {**self.book.read(), "deliver": "pr", "merge": "overseer"}, checks=True, review=True, push=True)))
+
+        text = said("running")
+        self.assertIn("       Write ─ Review ─ Checks run ─ Merge\n       Its checks run in a copy of the project\n", text)
+        self.assertIn("  ◈ 3  Stars over the bay\n       Write ─ Codex reviews ─ Checks wait ─ Merge", text)  # both at the same time
+        self.assertIn("       Codex writes ─ Review ─ Check ─ CI ─ Merge", said("running", role="implement", ci=True))
+        first = {"phase": "verify", "story": 3, "place": "first", "ci": False, "copies": [{"story": 3, "state": "running"}]}  # the agents wait until it is known to work
+        text = "\n".join(self.rows(doing=doing_now(first, {**self.book.read(), "deliver": "pr"}, checks=True, review=True, push=True)))
+        self.assertIn("       Write ─ Checks run ─ Review ─ Merge", text)
+        self.assertIn("       Its checks passed, and its pull request opens next\n", said("passed"))
+        self.assertIn("       Write ─ Review ─ Checks failed ─ Merge\n       The checks do not pass. An agent goes back to it after the story that is built now\n", said("failed", back="The checks do not pass"))
+        self.book.update(2, stage="ci", pr={"number": 14, "url": "https://x/14"})
+        self.assertIn("       Write ─ Review ─ Check ─ Merging\n       It is about to be merged\n", said("passed", pull=14))  # there is no CI to wait for
+
     def test_two_in_ci_while_a_third_is_built(self) -> None:
         self.fill()
         self.book.update(3, status="doing", stage="ci", pr={"number": 15, "url": "https://x/15"})
@@ -288,7 +310,8 @@ class TestCommands(BoardCase):
         self.assertEqual(self.do("merge overseer", running=True), "  ✓ Overseer merges a pull request once it passes  From the next run on")
         self.do("merge me")
         self.assertEqual(self.do("checks ci", running=True), "  ✓ The checks of a pull request run only in CI  From the next checks on")
-        self.assertIn("Usage: /stories checks <here|ci>", self.do("checks nowhere"))
+        self.assertEqual(self.do("checks copy"), "  ✓ The checks of a pull request run in a copy of the project, and the agents go on meanwhile")
+        self.assertIn("Usage: /stories checks <here|copy|ci>", self.do("checks nowhere"))
         self.assertEqual(self.do("epic add Boats | They come home."), "  ✓ Added: “Boats” is epic 3 now  /stories epics")
         self.assertEqual(self.do("epic down 3"), "  ✓ Moved: “Boats” is epic 4 now  /stories epics")
         self.assertEqual(self.do("epic UP 4", shell=True), "  ✓ Moved: “Boats” is epic 3 now  overseer stories epics")
