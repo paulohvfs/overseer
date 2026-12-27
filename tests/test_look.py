@@ -152,6 +152,12 @@ class RoomTests(unittest.TestCase):
         self.assertIn("? 'next' : 'at'", self.script)
         self.assertEqual([(selector, key) for selector, key, _ in rules("panel.css") for one in selector.split(",") if one.strip() in (".past", ".at", ".bad", ".next") and key != "color"], [])
 
+    def test_nothing_ends_behind_the_navigation_of_a_phone(self) -> None:
+        # What is given for one page wins over the room that every page leaves for the bar at the bottom
+        last = {selector: value for selector, key, value in rules("panel.css") if key == "padding-bottom" and selector.startswith("#view")}
+        self.assertIn("#view:has(.board)", last)
+        self.assertEqual([selector for selector, value in last.items() if "var(--bar)" not in value], [])
+
     def test_what_went_out_went_out_whole(self) -> None:
         named = re.findall(r"^(?:async )?function (\w+)|^(?:const|let) (\w+) =", self.script, re.M)
         self.assertEqual([name for pair in named for name in pair if name and len(re.findall(rf"(?<![\w.$]){name}\b", self.script)) < 2], [])
