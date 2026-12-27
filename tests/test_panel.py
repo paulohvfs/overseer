@@ -326,7 +326,7 @@ class TestWhileItRuns(PanelCase):
         seen = self.get("overview")
         self.assertEqual((seen["running"], seen["live"]["phase"], seen["live"]["provider"], seen["live"]["step"], seen["live"]["goal"]), (True, "turn", "codex", 1, "Build feature"))
         self.assertEqual({a["name"]: a["state"] for a in seen["agents"]}["codex"], "working")
-        self.assertEqual(seen["now"]["headline"], "Codex is building the next piece (step 1).")
+        self.assertEqual([(work["provider"], work["now"]["headline"]) for work in seen["works"]], [("codex", "Codex is building the next piece (step 1).")])
         turn = self.get("turn", agent="codex")
         self.assertTrue(turn["turn"]["running"])
         self.assertEqual((turn["story"]["said"], turn["story"]["now"]["command"]), ("I will draw it.", "draw lamp.svg"))
