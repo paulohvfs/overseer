@@ -630,18 +630,24 @@ def free_models(raw_json: str) -> FrozenSet[str]:
     return frozenset(str(v.get("model_uid")) for v in variants if str(v.get("cost_tier")).lower() == "free")
 
 
+def only_the_free_ones(raw_json: str) -> str:
+    """The same list without the rest, which is a megabyte for each copy of a project."""
+    return json.dumps({"families": [{"variants": [{"model_uid": name, "cost_tier": "free"} for name in sorted(free_models(raw_json))]}]})
+
+
 class Asked(NamedTuple):
     """A CLI that tells its usage when it is asked, and not in its turns."""
 
     called: str
     words: Tuple[str, ...]
     parse: Callable[[str, float], Windows]
+    keep: Callable[[str], str] = str  # what of its answer is written down
 
 
 _ASKED = {
     "antigravity": Asked("agy", ("usage", "--json"), lambda raw, now: (*parse_agy_usage_json(raw, now), None)),
     "opencode": Asked("opencode", ("api", "--standalone", "get", "/api/experimental/usage/limits"), parse_opencode_usage),
-    "devin": Asked("devin", ("models", "list", "--format", "json"), parse_devin_models),
+    "devin": Asked("devin", ("models", "list", "--format", "json"), parse_devin_models, only_the_free_ones),
 }
 
 
@@ -676,7 +682,7 @@ def _query_usage(
         try:
             with contextlib.suppress(NoPlan):
                 asked.parse(out, now)
-            entry.update(raw=out, raw_at=now)
+            entry.update(raw=asked.keep(out), raw_at=now)
         except Exception as exc:
             entry["error"] = f"failed to parse {asked.called} usage: {exc}"
     if cache_path:

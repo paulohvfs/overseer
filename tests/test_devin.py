@@ -8,7 +8,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from overseer import connections
@@ -88,8 +88,8 @@ class Here(unittest.TestCase):
         prompt.write_text("Check this", encoding="utf-8")
         return adapter.run(role, prompt, self.out, timeout=30)
 
-    def quota(self) -> ProviderQuota:
-        return collect_all_quotas(self.config, home_dir=self.home, provider_envs={"devin": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))["devin"]
+    def quota(self, cache_dir: Optional[pathlib.Path] = None) -> ProviderQuota:
+        return collect_all_quotas(self.config, cache_dir=cache_dir, home_dir=self.home, provider_envs={"devin": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))["devin"]
 
 
 class TestATurn(Here):
@@ -148,6 +148,15 @@ class TestItsQuota(Here):
         self.tell("models", models(swe_2_1="Free"))
         quota = self.quota()
         self.assertEqual((quota.status, quota.free, quota.five_hour, quota.weekly), ("available", True, None, None))
+
+    def test_only_the_free_ones_are_written_down(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        self.assertTrue(self.quota(self.root / "kept").free)
+        kept = (self.root / "kept" / "devin_usage_cache.json").read_text(encoding="utf-8")
+        self.assertIn("swe-2-1-high", kept)
+        self.assertNotIn("claude-opus", kept)
+        self.tell("models", "nothing")  # the next question is for later: what is there says it
+        self.assertTrue(self.quota(self.root / "kept").free)
 
     def test_a_model_that_costs_is_not_free(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
