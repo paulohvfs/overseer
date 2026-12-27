@@ -323,9 +323,10 @@ class DecisionStore:
             return ""
         return f"{self.answers_path.name} is not valid: decisions already answered in it are shown as open. The next answer moves it aside."
 
-    def unread_warning(self) -> str:
-        """The same for both files: a list that could not be read must not pass for an empty one."""
-        items = "" if self._read_items()[1] else f"{self.items_path.name} is not valid: the decisions in it are not shown. Fix the file, or ask an agent to."
+    def unread_warning(self, *, at_work: bool = False) -> str:
+        """The same for both files: a list that could not be read must not pass for an empty one. Not of the list while an
+        agent is `at_work` here: it may be writing it, or resolving a conflict in it, and it is told to repair it."""
+        items = "" if at_work or self._read_items()[1] else f"{self.items_path.name} is not valid: the decisions in it are not shown. Fix the file, or ask an agent to."
         return " ".join(filter(None, (items, self.answers_warning())))
 
     @property

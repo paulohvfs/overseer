@@ -53,6 +53,13 @@ class TestUnreadableFile(DecisionsCase):
                 self.assertIn("Repair the file", self.store.summary_for_prompt())
                 self.assertEqual(self.items.read_text(encoding="utf-8"), content)
 
+    def test_the_panel_waits_with_that_while_an_agent_may_be_at_the_list(self) -> None:
+        self.items.write_text("<<<<<<< HEAD\n[]\n", encoding="utf-8")
+        self.store.answers_path.write_text("{", encoding="utf-8")
+        self.assertIn("decisions.json is not valid", self.store.unread_warning())
+        self.assertNotIn("decisions.json", self.store.unread_warning(at_work=True))
+        self.assertIn("answers.json is not valid", self.store.unread_warning(at_work=True))  # no agent writes that one
+
     def test_nothing_is_said_about_a_valid_or_missing_file(self) -> None:
         self.assertEqual((self.store.unread_warning(), self.store.summary_for_prompt()), ("", ""))
         self.items.write_text("[]", encoding="utf-8")

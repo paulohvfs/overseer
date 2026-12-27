@@ -647,7 +647,7 @@ class Project:
         problems = [detail for name, detail in (usage["problems"] if usage else {}).items() if not (setup and name == "any_provider")]
         return {
             "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(problems),
-            "running": self.running(), "live": live, "agents": agents, "works": works, "turns": turns[:14], "decisions": self._decisions(store, live), "unread": store.unread_warning(),
+            "running": self.running(), "live": live, "agents": agents, "works": works, "turns": turns[:14], "decisions": self._decisions(store, live), "unread": store.unread_warning(at_work=live["phase"] == "turn" and live.get("role") not in REVIEWS),
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct, "monthly": config.weekly_limit_pct},
             "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit, "command": config.verify_command.strip() if config.run_verify else ""},
