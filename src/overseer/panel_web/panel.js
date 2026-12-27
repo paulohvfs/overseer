@@ -1204,7 +1204,7 @@ function when(o, e) {
     return [says, e.total && `${plural(e.total, 'story', 'stories')} so far`, e.by === 'user' && 'Yours'].filter(Boolean).join(' · ');
   }
   const last = o.stories.deliver === 'pr' ? 'last merge' : 'last one done';
-  return [e.began && `${e.done || e.doing ? 'Started' : 'Divided'} ${clock(e.began)}`, e.ended ? `${last} ${clock(e.ended)}` : e.total && `nothing ${merges(o)} yet`, e.more && 'more stories to come', e.ideas > 0 && `${plural(e.ideas, 'idea')} to add or dismiss`].filter(Boolean).join(' · ');
+  return [e.began && `${e.done || e.doing ? 'Started' : 'Divided'} ${clock(e.began)}`, e.ended ? `${last} ${clock(e.ended)}` : e.total && `nothing ${merges(o)} yet`, e.more && 'more stories to come', e.ideas > 0 && !leftToDecide(e) && `${plural(e.ideas, 'idea')} to add or dismiss`].filter(Boolean).join(' · ');
 }
 function drawEpics(o) {
   const t = o.stories;
@@ -1217,7 +1217,7 @@ function drawEpics(o) {
     const at = later.indexOf(e);
     const says = e.goal ? h('p', {}, inline(e.goal)) : firstOf(e.about);
     const mark = stateOfEpic(o, e);
-    return h('li', { class: 'opens', vars: hueOf(e), onclick: (event) => { if (!event.target.closest('a, button')) location.hash = link(o.id, STORIES, EPIC, String(e.id)); } }, h('div', { class: 'title' }, h('i'), h('a', { class: 'name', href: link(o.id, STORIES, EPIC, String(e.id)), 'data-k': `epic-${e.id}` }, e.title), /is-(hold|next)/.test(mark.className) ? mark : ''),
+    return h('li', { class: 'opens', vars: hueOf(e), onclick: (event) => { if (!event.target.closest('a, button')) location.hash = link(o.id, STORIES, EPIC, String(e.id)); } }, h('div', { class: 'title' }, h('i'), h('a', { class: 'name', href: link(o.id, STORIES, EPIC, String(e.id)), 'data-k': `epic-${e.id}` }, e.title), /is-(hold|next)/.test(mark.className) || leftToDecide(e) ? mark : ''),
       at >= 0 && later.length > 1 ? h('span', { class: 'moves' }, move(e, 'up', 'i-up', 'Build it earlier', at === 0), move(e, 'down', 'i-down', 'Build it later', at === later.length - 1)) : '', says, e.state === 'later' || e.state === 'done' ? '' : farOf(e), h('p', { class: 'soft small' }, e.state === 'done' ? [e.total && plural(e.total, 'story', 'stories'), e.ended && `done ${clock(e.ended)}`].filter(Boolean).join(' · ') : when(o, e)));
   };
   const list = (epics) => h('ul', { class: 'epics' }, epics.map(row));
