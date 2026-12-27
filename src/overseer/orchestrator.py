@@ -3443,12 +3443,21 @@ class Overseer:
         told, since, on_time = "", time.monotonic(), True
         while on_time and not self._somebody_can_build():
             locked = sorted(self.store.failed_logins(self._now()))
-            why = f"{listed([name_of(n) for n in locked])} need{'s' if len(locked) == 1 else ''} a new login, and nobody else can work now" if locked else "Everyone is out of quota"
+            why = f"{listed([name_of(n) for n in locked])} need{'s' if len(locked) == 1 else ''} a new login, and nobody else can work now" if locked else self._out_of_quota()
             news = f"{why}. {self._first_back() or f'Overseer looks again every {span(QUOTA_LOOK_SECONDS)}'}"
             soonest = min(self._back().values(), default=float("inf")) - self._now() + BACK_MARGIN_SECONDS
             on_time = self._wait_for_next_round(min(QUOTA_LOOK_SECONDS, max(soonest, BACK_MARGIN_SECONDS)), why, "login" if locked else "quota", news if news != told else "", since)
             told = "" if self._asked_to_try else news  # it looks from time to time, and says it again only when asked
         return on_time
+
+    def _out_of_quota(self) -> str:
+        """Who has none left. Not everyone, when the user chose that one who has some does not build."""
+        quotas = self.quotas()
+        builds = load_team(self.repo_root).quotas_for("implement", quotas)
+        out = [name_of(name) for name, quota in builds.items() if quota.status not in ("left_out", "unpaid", "unavailable")]
+        if not out or not any(builds[name].status == "left_out" and quota.status == "available" for name, quota in quotas.items()):
+            return "Everyone is out of quota"
+        return f"{listed(out)} {'is' if len(out) == 1 else 'are'} out of quota, and nobody else builds"
 
     def _goes_on(self) -> bool:
         with self._live_lock:

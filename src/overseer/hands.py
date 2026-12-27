@@ -21,12 +21,13 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Proto
 from .copy_checks import CopyProblem, Git, make_copy, without_hooks
 from .live import LIVE_NAME, project_dir, read_json, send_request, take_requests, works_for
 from .providers import start_process, stop_process_tree
-from .state import STATE_DIR_NAME, owner_is_running, private_dir
+from .state import STATE_DIR_NAME, atomic_write_json, owner_is_running, private_dir
 from .ui import plain_line
 
 HANDS_DIR = "hands"
 TURNS_NAME = "hand-{}"  # the folder with the files of the turns of a hand, next to those of the run
 LOG_NAME = "said.log"
+SETTINGS_NAME = "settings.json"  # those of the run, which may have keys of the user in them, so no other user may read them
 DID_NAME = "did.json"  # how many turns each agent had there, for what the run says at its end
 STARTS_SECONDS = 60.0  # until it is known which agent works there: the next hand takes another one
 STOPS_SECONDS = 30.0  # after a /stop
@@ -172,9 +173,10 @@ class Hands:
         busy, roots = [hand.number for hand in self.busy], hand_roots(self._project)
         return next(n for n in range(1, len(busy) + len(roots) + 2) if n not in busy and not (n in roots and self._run(roots[n], "status", "--porcelain")[1]))
 
-    def begin(self, number: int, story: int, sha: str, *, of: int, **work: Any) -> None:
+    def begin(self, number: int, story: int, sha: str, *, of: int, settings: Mapping[str, Any], **work: Any) -> None:
         """`sha` is what the files are when a worktree has to be made. That is done for all `of` them before the first one begins:
-        what is committed in a worktree that was there already is not taken for the work of another one. Raises CopyProblem."""
+        what is committed in a worktree that was there already is not taken for the work of another one. The `settings` are those
+        of the run, because the file in the checkout is that of the branch that it happens to be on. Raises CopyProblem."""
         for each in sorted({number, *range(1, of + 1)}):
             if each not in self._all:
                 root = hand_root(self._project, each)
@@ -189,6 +191,7 @@ class Hands:
         hand.story, hand.began, hand.begun_at = story, time.monotonic(), time.time()
         hand.since = hand.begun_at
         try:
+            atomic_write_json(hand.root.parent / SETTINGS_NAME, dict(settings))
             hand.program = self._begin(hand.root, {"project": str(self._project), "worktree": str(hand.root), "hand": number, "story": story, **work})
         except OSError as exc:
             raise CopyProblem(f"it does not start: {exc}") from exc

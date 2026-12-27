@@ -409,7 +409,7 @@ class TestAgentThatCannotRun(LiveCase):
         def impl(_role: str, _p: pathlib.Path, _out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
             raise FileNotFoundError(2, "No such file or directory", "codex")
 
-        h = self.harness(impl=impl, max_consecutive_failures=2)
+        h = self.harness(impl=impl, review=impl, max_consecutive_failures=2)  # nobody that takes over can run either
         outcomes = h.ov.run_autonomous_loop("Build feature", max_steps=5)
         self.assertEqual([o.status for o in outcomes], ["ERROR", "ERROR"])
         self.assertIn("No such file or directory: 'codex'", outcomes[-1].pause_reason)

@@ -28,6 +28,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - A story that is done stays in the line when GitHub or the network does not answer, and is merged once it does. One failed answer could leave it to you to merge, and 5 minutes without one set it aside. The run tells you when that takes long.
 - When something else was merged at the same moment, Overseer tries the merge again. If that left a conflict, an agent resolves it. The pull request waited for you.
 - Two built stories do not stop a run when one of them waits for a story that has to go first. With more agents at the same time, nobody was given that one: the run went from one branch to the other about once a second, without end, and a question that is only on one of them came and went in the panel. A run that finds nothing new now also waits a moment before it looks again.
+- The wait for quota names who is out of it when another agent has some and you chose that it does not build. It said "Everyone is out of quota".
+- With more agents at the same time, each has the settings that the run began with. It read them from the branch that was checked out at that moment, so an older limit there could leave an agent waiting for quota that it had.
 - Three questions in a row do not make a nonstop run rest. Only stories that could not be finished do.
 - A plan that could not be made does not end a nonstop run. It tries again after a rest, or as soon as you change something in the plan.
 - When a run ends because of failures, it names the last one, and not only how many there were.

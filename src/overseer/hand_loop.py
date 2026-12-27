@@ -12,9 +12,9 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from .comments import Comments
-from .config import load_config
+from .config import as_told
 from .decisions import DecisionStore
-from .hands import DID_NAME, TURNS_NAME, at_work
+from .hands import DID_NAME, SETTINGS_NAME, TURNS_NAME, at_work
 from .live import works_for
 from .pull_watch import Verdict
 from .state import STATE_DIR_NAME, atomic_write_json
@@ -139,11 +139,9 @@ def main() -> int:
     from .orchestrator import Overseer  # noqa: PLC0415
 
     told = json.loads(sys.argv[1])
-    works_for(pathlib.Path(told["worktree"]), pathlib.Path(told["project"]))
-    config = load_config(pathlib.Path(told["project"]))
-    config.repo_root = pathlib.Path(told["worktree"])
-    config.run_verify, config.cross_review = bool(told["run_verify"]), bool(told["cross_review"])
-    overseer = Overseer(config)
+    worktree = pathlib.Path(told["worktree"])
+    works_for(worktree, pathlib.Path(told["project"]))
+    overseer = Overseer(as_told(worktree, json.loads((worktree.parent / SETTINGS_NAME).read_text(encoding="utf-8"))))
 
     def with_the_run() -> None:
         """Nobody writes there: it ends when the run is gone. Not with `sys.stdin`, whose lock Python wants when it ends."""

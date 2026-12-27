@@ -393,23 +393,37 @@ class TestFullDisk(CliCase):
 
 
 class TestWhenTheRecordCannotBeMade(PendingCase):
-    def test_the_state_directory_replaced_by_a_file(self) -> None:
+    def replaced(self, turns: int) -> Harness:
+        """The first of these turns makes a commit, and after each of them a file is where the state was."""
+
         def turn(h: Harness, n: int) -> Optional[str]:
-            if n > 1:
+            if n > turns:
                 _write(h, "next.txt")
                 return None
-            _agent_commit(h, "half.txt")
+            if n == 1:
+                _agent_commit(h, "half.txt")
             shutil.rmtree(h.repo / ".overseer")
             (h.repo / ".overseer").write_text("x", encoding="utf-8")
             return None  # and the answer, which goes in there, cannot be written
 
-        h = self.loop(turn)
+        return self.loop(turn)
+
+    def test_the_state_directory_replaced_by_a_file(self) -> None:
+        h = self.replaced(2)  # by the one that takes over too
         base = h.head()
         h.run()
         self.assertTrue((h.repo / ".overseer").is_dir())
-        self.assertEqual(len(h.ov.store.get_pending_reviews()), 1)
+        self.assertEqual((len(h.ov.store.get_pending_reviews()), h.origin_ref()), (1, base))
         h.run()
         self.assertEqual(self.ranges(h), [f"{base}..{h.head()}"])
+
+    def test_the_one_that_takes_over_does_not_hide_what_the_other_one_left(self) -> None:
+        h = self.replaced(1)
+        base = h.head()
+        h.run()
+        self.assertTrue((h.repo / ".overseer").is_dir())
+        self.assertEqual(self.ranges(h), [f"{base}..{h.head()}"])
+        self.assertEqual((git(h.repo, "rev-list", "--count", f"{base}..HEAD"), h.origin_ref()), ("2", h.head()))
 
     def test_nothing_is_pushed_until_git_tells_what_the_turn_changed(self) -> None:
         broken = {"on": False}

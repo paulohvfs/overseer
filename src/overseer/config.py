@@ -8,7 +8,7 @@ import json
 import math
 import os
 import pathlib
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .specialists import SPECIALISTS
 
@@ -251,6 +251,16 @@ def _object_without_repeats(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
             raise ConfigError(f"`{key}` appears twice in the same object, and only one of them would count")
         data[key] = value
     return data
+
+
+def told_of(config: OverseerConfig) -> Dict[str, Any]:
+    """The settings of a run, for another program that works for it. See `as_told`."""
+    return {name: value for name, value in dataclasses.asdict(config).items() if name != "repo_root"}
+
+
+def as_told(repo_root: pathlib.Path, told: Mapping[str, Any]) -> OverseerConfig:
+    providers = {name: ProviderSettings(**settings) for name, settings in told["providers"].items()}
+    return OverseerConfig(repo_root=repo_root, **{**told, "providers": providers, "forbidden_email_markers": tuple(told["forbidden_email_markers"])})
 
 
 def load_config(repo_root: pathlib.Path) -> OverseerConfig:

@@ -674,6 +674,11 @@ function goesOnAt(o, rest) {
   const known = rest.cause === 'quota' ? o.agents.filter((a) => a.state === 'resting' && o.team.jobs[a.name]?.build).map((a) => a.quota.back_at || a.no_builds_until).filter((at) => at > Date.now() / 1000) : [];
   return known.length ? Math.min(...known) : rest.until;
 }
+// Not everyone, when one that has some left was chosen not to build
+function outOfQuota(o) {
+  const builds = (a) => o.team.jobs[a.name]?.build, here = o.agents.filter((a) => a.state !== 'gone'), out = here.filter(builds).map((a) => nameOf(a.name));
+  return out.length && here.some((a) => !builds(a) && a.state !== 'resting') ? `${listed(out)} ${out.length === 1 ? 'is' : 'are'} out of quota, and nobody else builds` : 'Everyone is out of quota';
+}
 // Why nobody works, and what ends that
 function pauseOf(o) {
   const live = restOf(o);
@@ -683,7 +688,7 @@ function pauseOf(o) {
   if (locked) return [locked.length ? `${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.', `Nobody else can work now. Without you, it tries again at ${clock(live.until)}.`];
   if (HELD[live.cause]) return HELD[live.cause](live);
   if (o.agents.every((a) => a.state === 'gone')) return [GONE[look].all, ''];
-  if (broke) return ['Everyone is out of quota.', `It ${goesOnAt(o, live) === live.until ? 'looks again' : 'goes on by itself'} at ${clock(goesOnAt(o, live))}.`];
+  if (broke) return [`${outOfQuota(o)}.`, `It ${goesOnAt(o, live) === live.until ? 'looks again' : 'goes on by itself'} at ${clock(goesOnAt(o, live))}.`];
   return needsOf(o).length ? ['It waits for your answers.', `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.`] : ['Two rounds without a commit, so Overseer takes a break.', `It tries again at ${clock(live.until)}, or sooner if you send a message.`];
 }
 function underWayRows(o) {

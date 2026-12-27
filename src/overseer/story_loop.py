@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional,
 
 from . import both_sides, copy_checks
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
+from .config import told_of
 from .copy_checks import CheckRun, CopyChecks, CopyProblem
 from .decisions import _question_digest, items_in
 from .elsewhere import ALL, Chosen, computer_named, computers, this_computer
@@ -760,8 +761,8 @@ class StoryLoop:
                     return False
             with o._spinner("", "A worktree for one more agent") if waits else contextlib.nullcontext():
                 self._hands.begin(
-                    number, story["id"], o._git("rev-parse", "--verify", f"{self._there}^{{commit}}")[1], of=self.book.read()["agents"], base=self._base, remote=self._remote, no_review=o.no_review, run_verify=o.config.run_verify,
-                    cross_review=o.config.cross_review, cooldowns=o.store.get_cooldowns(o._now()), pinned=str(o.session.load().get("pinned_provider") or ""),
+                    number, story["id"], o._git("rev-parse", "--verify", f"{self._there}^{{commit}}")[1], of=self.book.read()["agents"], settings=told_of(o.config), base=self._base, remote=self._remote, no_review=o.no_review,
+                    cooldowns=o.store.get_cooldowns(o._now()), pinned=str(o.session.load().get("pinned_provider") or ""),
                 )  # fmt: skip
         except CopyProblem as exc:
             self._hands.problem = f"there is no worktree for another one: {plain_line(str(exc))}"

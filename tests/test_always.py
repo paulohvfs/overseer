@@ -122,6 +122,14 @@ class TestAlways(unittest.TestCase):
         self.assertIn("draw a cat", h.prompts[0][2])
         self.assertIn("Nothing is left to do", h.notices())
 
+    def test_the_wait_names_who_builds_when_another_one_has_quota(self) -> None:
+        h = Harness(self.root, one_commit, claude_5h=95.0, codex_5h=15.0)
+        save_team(h.repo, Team(spared={"codex": frozenset({"build"}), "antigravity": frozenset({"build"})}))
+        with self.running(h):
+            self.assertTrue(wait_for(lambda: self.told(h, "phase") == "waiting"), h.notices())
+            self.assertRegex(h.notices(), r"Claude is out of quota, and nobody else builds\. Claude is back (at|on) ")
+        self.assertEqual(h.calls, [])
+
     def test_it_looks_for_quota_from_time_to_time(self) -> None:
         h = Harness(self.root, one_commit, codex_5h=95.0, agy=(99.0, 99.0))
         with mock.patch.object(orchestrator, "QUOTA_LOOK_SECONDS", 0.05), self.running(h) as thread:

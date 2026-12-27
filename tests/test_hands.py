@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
 from overseer import hand_loop, hands, history, live, panel, story_loop
+from overseer.config import told_of
 from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
 from overseer.state import _pid_alive
@@ -669,6 +670,17 @@ class TestAsPrograms(HandCase):
         self.assertEqual(len(places), 2)
         self.assertEqual({(t["hand"], t["role"]) for t in history.turns_of(self.h.repo / ".overseer") if t["role"] != "plan"}, {(1, "implement"), (1, "review"), (2, "implement"), (2, "review")})
 
+    def test_they_have_the_settings_of_the_run_and_not_of_the_branch_that_is_checked_out(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        (self.h.repo / "overseer.json").write_text(json.dumps({"providers": {name: {"enabled": False} for name in ("claude", "codex", "antigravity")}}), encoding="utf-8")
+        git(self.h.repo, "add", "overseer.json")
+        git(self.h.repo, "commit", "-qm", "chore: nobody works on this branch")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "done"}, 25), self.said())
+        [kept, *_] = [path for path in self.root.rglob(hands.SETTINGS_NAME) if path.parent.parent.name == hands.HANDS_DIR]
+        self.assertEqual(kept.stat().st_mode & 0o077, 0)
+
     def test_nothing_goes_on_without_the_run(self) -> None:
         (self.there / "sleeps").touch()
         root = hands.hand_root(self.h.repo, 1)
@@ -676,7 +688,7 @@ class TestAsPrograms(HandCase):
         story = self.book.add(PIER)
         self.book.choose(way="stories")
         many = hands.Hands(self.h.repo, self.h.ov._git_bytes)
-        many.begin(1, story["id"], self.h.head(), of=1, base="main", remote="origin", no_review=False, run_verify=False, cross_review=True, cooldowns={}, pinned="")
+        many.begin(1, story["id"], self.h.head(), of=1, base="main", remote="origin", settings=told_of(self.h.ov.config), no_review=False, cooldowns={}, pinned="")
         [hand] = many.busy
         self.addCleanup(hand.program.end)
         self.assertTrue(wait_for(lambda: (self.there / "pid").exists(), 30), self.said())
