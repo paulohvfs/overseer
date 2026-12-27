@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import pathlib
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ from .helpers import git, wait_for
 SSH = """#!/bin/sh
 while [ "$1" != -- ] && [ "$1" != -T -o "$#" -gt 0 ]; do case "$1" in -T) shift;; -o) shift 2;; -*) shift;; *) break;; esac; done
 [ "$1" = -- ] && shift
-echo "$*" >> '{log}'
+echo "$*" >> '{log}'; echo $$ >> '{pids}'
 [ -e '{away}' ] && {{ echo "ssh: connect to host $1 port 22: Operation timed out" >&2; exit 255; }}
 shift
 case "$*" in {refuses}) echo "'$1' is not recognized" >&2; exit 1;; esac
@@ -41,9 +42,14 @@ def fake_ssh(root: pathlib.Path, *, refuses: str = "nothing-*", setsid: bool = F
     if setsid:  # Linux has it, and a Mac does not
         (there / "setsid").write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \"$@\"\n", encoding="utf-8")
         (there / "setsid").chmod(0o755)
-    (here / "ssh").write_text(SSH.format(log=root / "ssh.log", away=root / "away", refuses=refuses, home=home, path=f"{there}:{os.environ['PATH']}"), encoding="utf-8")
+    (here / "ssh").write_text(SSH.format(log=root / "ssh.log", pids=root / "ssh.pids", away=root / "away", refuses=refuses, home=home, path=f"{there}:{os.environ['PATH']}"), encoding="utf-8")
     (here / "ssh").chmod(0o755)
     return home
+
+
+def cut(root: pathlib.Path) -> None:
+    """The connection of that `ssh` that is open ends in the middle, and no other one on this computer."""
+    os.kill(int((root / "ssh.pids").read_text(encoding="utf-8").split()[-1]), signal.SIGKILL)
 
 
 class ElsewhereCase(unittest.TestCase):
@@ -151,7 +157,7 @@ class TestPlace(ElsewhereCase):
     def test_a_connection_that_ends_says_nothing_about_them_either(self) -> None:
         sha = self.commit("a.txt", "one\n")
         self.assertTrue(self.place.send(sha, f"touch '{self.root}/began'; sleep 60", lambda: False))
-        threading.Thread(target=lambda: (wait_for((self.root / "began").exists, 20), subprocess.run(["pkill", "-KILL", "-f", f"{elsewhere.FOLDER}/.*/run.sh {sha}"], check=False))).start()
+        threading.Thread(target=lambda: (wait_for((self.root / "began").exists, 20), cut(self.root))).start()
         with self.assertRaisesRegex(Unreachable, "the connection ended before the checks did"):
             self.place.run(sha, 60, lambda: False)
 

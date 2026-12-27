@@ -163,7 +163,7 @@ def far(epic: Mapping[str, Any]) -> str:
     """How far an epic is, in a few words."""
     count = f"{epic['done']} of {epic['total']} done" if epic["total"] and epic["state"] != "later" else plural(epic["total"], "story", "stories") + " so far" if epic["total"] else ""
     needs = f"{epic['needs']} {'needs' if epic['needs'] == 1 else 'need'} you" if epic["needs"] else ""
-    return ", ".join(filter(None, (count, needs, "more to come" if epic["more"] else "", f"{plural(epic['ideas'], 'idea')} to decide" if epic["ideas"] else "")))
+    return ", ".join(filter(None, (count, needs, "more to come" if epic["more"] else "", f"{plural(epic['ideas'], 'idea')} to add or dismiss" if epic["ideas"] else "")))
 
 
 def epic_rows(told: Mapping[str, Any], *, cols: int, shell: bool, color: bool) -> List[str]:

@@ -4,19 +4,18 @@ from __future__ import annotations
 
 import os
 import pathlib
-import subprocess
 import time
 import unittest
 from typing import Any, Callable, Dict, List
 from unittest import mock
 
 from overseer import live, story_loop
-from overseer.elsewhere import FOLDER, add_computer
+from overseer.elsewhere import add_computer
 from overseer.forge import Pull
 from overseer.providers import ProviderResult
 
 from .helpers import REVIEW_ROLES, Harness, git, reply, wait_for
-from .test_elsewhere import fake_ssh
+from .test_elsewhere import cut, fake_ssh
 from .test_story_run import FAILED, PASSED, StoryCase, a_plan, title_in
 
 PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
@@ -159,7 +158,7 @@ class TestChecksMeanwhile(StoryCase):
             self.assertTrue(wait_for(lambda: self.ran.exists()))
             seen.extend([self.live("copies")[0]["on"], self.live("place")])
             (self.root / "away").touch()  # it goes away in the middle, which its connection notices
-            subprocess.run(["pkill", "-KILL", "-f", f"{FOLDER}/.*/run.sh"], check=False)
+            cut(self.root)
             self.assertTrue(wait_for(lambda: self.live("away")))
             seen.extend([self.live("away")["on"], self.live("copies")[0]["on"]])
             (self.root / "away").unlink()

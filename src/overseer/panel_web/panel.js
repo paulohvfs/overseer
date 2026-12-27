@@ -1180,7 +1180,7 @@ function stateOfEpic(o, e) {
   if (isPlanning(o) && t.divided === e.id && !t.epics.some((other) => other.writing)) return chip('next', `${nameOf(o.live.provider)} is dividing it`, 'i-plan');
   if (e.needs || (e.id === t.epic && t.proposed.length)) return chip('hold', e.needs ? `${e.needs} on hold` : 'To approve', 'i-hold');
   if (e.state === 'later') return e.id === t.divided ? chip('next', 'Up next') : chip('backlog', 'Backlog', 'i-backlog');
-  if (leftToDecide(e)) return chip('hold', `${plural(e.ideas, 'idea')} to decide`, 'i-hold');
+  if (leftToDecide(e)) return chip('done', `Built, ${plural(e.ideas, 'idea')} left`, 'i-idea');
   return e.state === 'done' ? chip('done', 'Done', 'i-done') : chip('working', 'Working', 'i-working');
 }
 // How much of an epic is there, in the colors of the columns
@@ -1204,7 +1204,7 @@ function when(o, e) {
     return [says, e.total && `${plural(e.total, 'story', 'stories')} so far`, e.by === 'user' && 'Yours'].filter(Boolean).join(' · ');
   }
   const last = o.stories.deliver === 'pr' ? 'last merge' : 'last one done';
-  return [e.began && `${e.done || e.doing ? 'Started' : 'Divided'} ${clock(e.began)}`, e.ended ? `${last} ${clock(e.ended)}` : e.total && `nothing ${merges(o)} yet`, e.more && 'more stories to come', e.ideas > 0 && `${plural(e.ideas, 'idea')} to decide`].filter(Boolean).join(' · ');
+  return [e.began && `${e.done || e.doing ? 'Started' : 'Divided'} ${clock(e.began)}`, e.ended ? `${last} ${clock(e.ended)}` : e.total && `nothing ${merges(o)} yet`, e.more && 'more stories to come', e.ideas > 0 && `${plural(e.ideas, 'idea')} to add or dismiss`].filter(Boolean).join(' · ');
 }
 function drawEpics(o) {
   const t = o.stories;
@@ -1274,7 +1274,7 @@ function drawEpic(o) {
   paint(parts.list, [page?.stories, id, e?.state, waits, o.stories.ideas, around(o)], () => {
     const ideas = id ? ideasOf(o, id) : [];
     const says = e?.state === 'later' ? `When its turn comes, an agent divides it into stories by what it says here.${page?.stories.length ? '' : ' You can add some yourself before that.'}` : !page?.stories.length && !waits ? 'There are no stories.' : '';
-    return [ideas.length ? h('section', { class: 'card column is-backlog' }, h('header', {}, icon('i-idea'), h('h2', {}, 'Ideas to decide'), h('span', { class: 'num soft' }, String(ideas.length))), h('p', { class: 'soft small' }, `The agents noticed ${ideas.length === 1 ? 'this' : 'these'} in this epic. It stays open until you add or dismiss ${ideas.length === 1 ? 'it' : 'each'}.`), h('ul', {}, ideas.map((s) => ideaCard(o, s)))) : '', columnsOf(o, page?.stories || []), says ? h('p', { class: 'soft small' }, says) : ''];
+    return [ideas.length ? h('section', { class: 'card column is-backlog' }, h('header', {}, icon('i-idea'), h('h2', {}, 'Ideas from the agents'), h('span', { class: 'num soft' }, String(ideas.length))), h('p', { class: 'soft small' }, `${e && leftToDecide(e) ? 'Every story of this epic is done. ' : ''}The agents noticed ${ideas.length === 1 ? 'this' : 'these'} on the way. ${ideas.length === 1 ? 'Add it as a story, or dismiss it' : 'Add each as a story, or dismiss it'}: the epic closes once nothing is left here.`), h('ul', {}, ideas.map((s) => ideaCard(o, s)))) : '', columnsOf(o, page?.stories || []), says ? h('p', { class: 'soft small' }, says) : ''];
   });
   if (shows('facts', Boolean(e && page))) {
     const begun = page.stories.some((s) => ['doing', 'ready', 'done'].includes(s.status) || s.branch);
