@@ -629,6 +629,7 @@ function drawTop(o) {
   const { live } = o, off = !live.talks;
   const send = (action, done) => act(() => call('/api/control', { project: o.id, action }), done);
   const forUser = ['approve', 'stories', 'merge', 'login'].includes(live.cause);
+  if (o.setup) { paint(parts.top, [o.id, o.name, 'setup'], () => h('div', { class: 'what' }, h('h1', {}, `Set up ${o.name}`), h('p', { class: 'soft' }, 'Three questions, and the first story begins.'))); return; }
   paint(parts.top, [o.id, o.name, o.running, live.phase, live.cause, live.until, live.began, live.pausing, live.talks, live.step, live.max_steps], () => {
     const says = !o.running ? ['Not running'] : live.pausing === 'stop' ? ['Stopping'] : live.pausing ? ['Pausing after this step'] : live.phase === 'waiting' ? [forUser ? 'Waiting for you' : `Waiting until ${clock(live.until)}`] : live.began ? ['Running for ', timer(live.began), live.max_steps ? `, step ${live.step} of ${live.max_steps}` : ''] : ['Running'];
     const button = (key, sign, name, press, main) => h('button', { class: `btn${main ? ' main' : ''}`, disabled: off, 'data-k': key, onclick: press }, icon(sign), name);
@@ -723,10 +724,12 @@ function drawOverview(o) {
   paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`)], () => (worth ? welcomeBack(o, was) : ''));
   drawTop(o);
   drawNeeds(o);
-  parts.now.classList.toggle('card', !o.running);
-  paint(parts.now, [o.id, o.running, look, o.works.map(({ now: _, ...w }) => w), copies(o), inCopy(o), o.gates, live.phase, live.since, live.until, live.always, live.cause, live.detail, live.story, live.goal, live.ahead, live.place, live.away, live.ended, live.talks, o.agents.map((a) => [a.state, Boolean(a.login)]), o.stories, needsOf(o).length, o.running ? null : [o.guide, o.goal, ...['way', 'always'].map((name) => drafts.get(`${o.id}/${name}`))]], () => (o.running ? underWayRows(o) : starter(o)));
+  const first = !o.setup && firstStory(o);
+  parts.now.classList.toggle('card', !o.running && !first);
+  parts.now.parentNode.parentNode.classList.toggle('new', Boolean(o.setup)); // then there is nothing else to show
+  paint(parts.now, [o.id, o.running, look, o.works.map(({ now: _, ...w }) => w), copies(o), inCopy(o), o.gates, live.phase, live.since, live.until, live.always, live.cause, live.detail, live.story, live.goal, live.ahead, live.place, live.away, live.ended, live.talks, o.agents.map((a) => [a.state, Boolean(a.login)]), o.stories, needsOf(o).length, o.running ? null : [o.setup, asksOf(o), first && [o.turns.length, alerts.on], o.guide, o.goal, ...['way', 'always'].map((name) => drafts.get(`${o.id}/${name}`))]], () => (o.running ? underWayRows(o) : o.setup ? firstUse(o) : first ? firstDone(o, first) : starter(o)));
   drawMade(o);
-  if (worth) parts.made.hidden = true; // the same merges are in what was done meanwhile
+  if (worth || first) parts.made.hidden = true; // the same is in what was done meanwhile
   drawCrew(o);
   drawLinksOf(o);
 }
@@ -860,6 +863,86 @@ function drawRunSettings(o) {
     runRows(o, waits || Boolean(live.always), press), live.stories ? storyRows(o, waits || live.always) : '',
     h('div', { class: 'acts' }, h('button', { class: 'btn stop', disabled: !live.talks || live.pausing === 'stop', 'data-k': 'stop', onclick: () => stopNow(o) }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : 'Stop now'))]);
 }
+// --- The first use of a project: three questions, one after the other, and the first story begins. An answer that was
+// given is one line, and the questions that come later are only named.
+const setUp = (o, action, body, done) => act(() => call('/api/setup', { project: o.id, action, ...body }), done);
+const asksOf = (o) => ['question', 'command', 'first'].map((name) => drafts.get(`${o.id}/${name}`));
+function firstUse(o) {
+  const { setup: s } = o, ready = s.agents.filter((a) => a.state === 'ready').map((a) => a.name);
+  const given = [s.seen && ready.length > 0, Boolean(s.command) || s.untested, false];
+  const at = drafts.get(`${o.id}/question`) ?? given.indexOf(false);
+  const goTo = (n) => { if (n === undefined) drafts.delete(`${o.id}/question`); else drafts.set(`${o.id}/question`, n); draw(); parts.now.querySelector('.at h2')?.focus(); };
+  const tests = s.trial?.state === 'passed' && s.trial.command === s.command ? ', which passes now.' : '.';
+  const questions = [
+    ['Who works here?', 'The coding agents of this computer', `${names(ready)}. ${ready.length > 1 ? 'One writes, and another one reviews.' : 'It writes, and reviews that in a new session.'}`, () => whoWorks(o, ready, goTo)],
+    ['How do you see that it works?', 'The command that runs the tests', s.command ? [h('code', {}, s.command), tests] : 'There are no tests yet, so only the review decides.', () => howItWorks(o, goTo)],
+    ['What comes first?', 'One small thing, to see how it goes', '', () => whatFirst(o)],
+  ];
+  return h('ol', { class: 'setup' }, questions.map(([title, brief, answer, ask], n) => {
+    const done = n !== at && given[n];
+    return h('li', { class: n === at ? 'at' : done ? 'given' : '', 'aria-current': n === at ? 'step' : null }, h('span', { class: 'nr num' }, done ? icon('i-ok') : String(n + 1)),
+      h('div', { class: 'txt' }, h('h2', { tabindex: '-1' }, title), n === at ? ask() : h('p', { class: 'soft' }, done ? answer : brief)),
+      done ? h('button', { class: 'btn bare', 'data-k': `ask-${n}`, 'aria-label': `Change: ${title}`, onclick: () => goTo(n) }, 'Change') : '');
+  }));
+}
+function whoWorks(o, ready, goTo) {
+  const { agents } = o.setup;
+  const says = { ready: (a) => (a.email ? `Ready, as ${a.email}` : 'Ready'), login: () => 'Installed, but no login was found. Type this once in a terminal:', missing: () => 'Not installed', off: () => 'Not used in this project' };
+  const end = { ready: () => signFor('i-ok', 'good'), missing: (a) => h('a', { class: 'btn', href: a.link, target: '_blank', rel: 'noopener noreferrer', 'data-k': `get-${a.name}`, 'aria-label': `How to install ${nameOf(a.name)}` }, 'How to install', outside()), off: () => '',
+    login: (a) => h('span', { class: 'type' }, h('code', {}, a.command), navigator.clipboard ? h('button', { class: 'btn bare', 'data-k': `copy-${a.name}`, 'aria-label': `Copy ${a.command}`, onclick: () => navigator.clipboard.writeText(a.command).then(() => toast('Copied'), () => toast('The browser did not let it be copied', true)) }, 'Copy') : '') };
+  const again = h('button', { class: `btn ${ready.length ? 'bare' : 'main'}`, 'data-k': 'look-again', onclick: () => setUp(o, 'look', {}, 'Looked again') }, icon('i-again'), 'Look again');
+  return [h('p', { class: 'soft' }, 'Overseer uses the coding agents of this computer, with your own subscriptions. One is enough. With two, each one reviews what the other wrote. They run commands in this project without asking you.'),
+    agents.length ? h('div', { class: 'set-list' }, agents.map((a) => h('div', { class: 'set' }, face(a.name, { state: a.state === 'ready' ? '' : a.state === 'login' ? 'locked' : 'left_out' }), h('div', { class: 'txt' }, h('b', {}, nameOf(a.name)), h('p', { class: 'soft small' }, says[a.state](a))), end[a.state](a)))) : h('p', { class: 'soft tried' }, icon('i-hourglass'), 'Looking for them'),
+    h('div', { class: 'acts' }, ready.length ? h('button', { class: 'btn main', 'data-k': 'go-on', onclick: async () => { if (await setUp(o, 'agents')) goTo(); } }, `Go on with ${ready.length > 2 ? `these ${ready.length}` : names(ready)}`) : '', again)];
+}
+function howItWorks(o, goTo) {
+  const { command, found, trial } = o.setup, key = `${o.id}/command`;
+  const field = h('input', { type: 'text', class: 'mono', 'aria-label': 'Command that runs the tests', placeholder: 'npm test', maxLength: 2000, spellcheck: false, autocapitalize: 'off', autocomplete: 'off', 'data-k': 'command', oninput: () => { drafts.set(key, field.value); show(); } });
+  field.value = drafts.get(key) ?? (command || trial?.command || found.command);
+  const from = h('p', { class: 'soft' }), result = h('div'), acts = h('div', { class: 'acts' });
+  const attempt = () => setUp(o, 'try', { command: field.value });
+  const use = async () => { if (await setUp(o, 'use', { command: field.value }, ({ file }) => `Kept in ${file}. Commit it with the project.`)) { drafts.delete(key); goTo(); } };
+  const none = async () => { if (await setUp(o, 'untested')) { drafts.delete(key); goTo(); } };
+  const button = (name, words, press, cls = '', sign = '') => h('button', { class: `btn ${cls}`, 'data-k': name, disabled: name !== 'no-tests' && !field.value.trim(), onclick: press }, sign ? icon(sign) : '', words);
+  const line = (cls, sign, ...words) => h('p', { class: `tried ${cls}`, role: 'status' }, icon(sign), h('span', {}, words));
+  const show = () => {
+    const text = field.value.trim(), its = trial?.command === text ? trial.state : '', took = trial?.seconds >= 1 ? span(trial.seconds) : '';
+    const said = trial?.said.length ? h('pre', { class: 'cmd', tabindex: '0', 'aria-label': 'The end of what it said' }, trial.said.join('\n')) : '';
+    from.replaceChildren('Overseer runs this command after each change, and nothing counts as done before it passes.', ...(text && text === found.command ? [' This one comes from ', h('code', {}, found.file), '.'] : []));
+    result.replaceChildren(...[{ running: line('soft', 'i-hourglass', 'It runs now, ', timer(trial?.since)), passed: line('good', 'i-ok', `It passes now${took && `, in ${took}`}`), stopped: line('soft', 'i-stop', 'Stopped'),
+      failed: [line('bad', 'i-warn', `It fails now${took && `, after ${took}`}. If you use it, the first story has to make it pass too.`), said], slow: [line('bad', 'i-warn', `It had not ended after ${took}, so it was stopped`), said] }[its] || ''].flat().filter(Boolean));
+    acts.replaceChildren(...(its === 'running' ? [button('stop-try', 'Stop', () => setUp(o, 'stop'), '', 'i-stop')]
+      : its === 'passed' ? [button('use', 'Use it', use, 'main'), button('try', 'Try it again', attempt)]
+        : [button('try', its ? 'Try it again' : 'Try it', attempt, 'main'), its === 'failed' ? button('use', 'Use it anyway', use) : '', button('no-tests', 'There are no tests yet', none, 'bare')]).filter(Boolean));
+  };
+  show();
+  return [from, field, result, acts];
+}
+function whatFirst(o) {
+  const key = `${o.id}/first`, main = o.stories.deliver !== 'pr';
+  const words = h('textarea', { 'aria-label': 'What comes first', placeholder: 'A search field above the list. It finds things by name.', maxLength: 4000, 'data-k': 'first', oninput: () => { drafts.set(key, words.value); start.disabled = !words.value.trim() && !o.guide.there; } });
+  words.value = drafts.get(key) || '';
+  const begin = async () => { if (await setUp(o, 'start', { text: words.value }, 'Started')) drafts.delete(key); };
+  const start = h('button', { class: 'btn main', 'data-k': 'start', disabled: !words.value.trim() && !o.guide.there, onclick: begin }, icon('i-play'), 'Start');
+  return [h('p', { class: 'soft' }, 'One small thing, to see how it goes. The large ones come after that.'), words,
+    o.guide.there ? h('p', { class: 'soft small' }, 'Or leave it empty to follow ', h('button', { class: 'name', 'data-k': 'guide-read', onclick: () => readGuide(o) }, o.guide.path)) : '',
+    h('div', { class: 'begin' }, h('p', { class: 'soft small' }, main ? ['It becomes a commit on ', h('b', {}, o.stories.base || 'the branch'), o.gates.push ? ', and is pushed. ' : ', on this computer. Nothing is pushed. '] : `${howDelivered(o)} `, h('a', { href: link(o.id, SETTINGS), 'data-k': 'to-settings' }, 'Change')), start)];
+}
+// The only story that was ever built here, until something else is planned or done
+const firstStory = (o) => { const { stories: all, epics, proposed } = o.stories; return !o.running && all.length === 1 && all[0].status === 'done' && !epics.length && !proposed.length && o.turns.every((t) => t.story === all[0].title) ? all[0] : null; };
+function firstDone(o, s) {
+  const took = o.turns.filter((t) => t.ended && String(t.role).startsWith('implement')).reduce((sum, t) => sum + t.ended - t.began, 0);
+  const did = (sign, ...words) => h('li', {}, sign, h('span', {}, words));
+  const next = (sign, title, about, control) => h('div', { class: 'set' }, signFor(sign, 'waits'), h('div', { class: 'txt' }, h('b', {}, title), h('p', { class: 'soft small' }, about)), control);
+  const button = (key, words, press, cls = '') => h('button', { class: `btn ${cls}`, 'data-k': key, onclick: press }, words);
+  const docs = 'https://github.com/paulohvfs/overseer/blob/main/docs/panel.md#on-your-phone';
+  return [h('div', { class: 'card first-done' }, h('header', {}, h('span', { class: 'nr ok' }, icon('i-ok')), h('div', { class: 'txt' }, h('h2', {}, 'Your first story is done'), h('p', { class: 'soft' }, inline(s.title))), s.sha ? button('changed', 'See what changed', () => showCommit(o, { sha: s.sha, at: s.ended })) : ''),
+    h('ul', {}, s.built_by.length ? did(face(s.built_by[0]), `${names(s.built_by)} wrote it${took ? ` in ${span(took)}` : ''}`) : '', s.reviewed_by.length ? did(face(s.reviewed_by[0]), `${names(s.reviewed_by)} reviewed and approved it`) : '', o.gates.verify && o.gates.command ? did(signFor('i-test'), h('code', {}, o.gates.command), ' passes') : '')),
+  h('h2', {}, 'What next?'), h('div', { class: 'set-list' },
+    o.guide.there ? next('i-plan', 'Say what else you want', `It goes before what ${o.guide.path} has`, button('more', 'Add a story', () => writeStory(o))) : next('i-plan', 'Say what else you want', 'An agent writes a plan from a few words of yours, and you read it first', button('more', 'Write a plan', () => writeGuide(o, 'Write a plan'), 'main')),
+    next('i-again', 'Let it go on by itself', `${o.guide.there ? 'When a story is done, the next one begins' : 'With a plan, the next story begins when one is done'}, also while you sleep`, o.guide.there ? button('nonstop', 'Run nonstop', () => act(() => call('/api/start', { project: o.id, way: STORIES, always: true }), 'Started'), 'main') : ''),
+    onThisComputer ? next('i-bell', 'Follow it on your phone', 'It tells you there when something needs you', h('a', { class: 'btn', href: docs, target: '_blank', rel: 'noopener noreferrer', 'data-k': 'phone' }, 'How to', outside())) : alerts.on ? '' : next('i-bell', 'Know when it needs you', 'An alert on this device, also with this page closed', button('phone', 'Set up', openAlerts)))];
+}
 // Nothing runs here: what it takes to begin. How a story is delivered is a setting, so here one line tells it.
 function starter(o) {
   const t = o.stories, nonstop = `${o.id}/always`;
@@ -873,7 +956,7 @@ function starter(o) {
   if (way === STORIES) {
     if (isBlank(o)) return [head, sayFirst(o)];
     const held = t.proposed.length && !t.changes && !t.stories.some((s) => s.status === 'doing' || s.next);
-    return [head, o.guide.there ? '' : guide(o), h('div', { class: 'set-list' }, runRows(o, always, turn), storyRows(o, always)),
+    return [head, !o.guide.there ? guide(o) : o.guide.fresh ? guideLine(o) : '', h('div', { class: 'set-list' }, runRows(o, always, turn), storyRows(o, always)),
       h('div', { class: 'begin' }, h('p', { class: 'soft small' }, `${howDelivered(o)} `, h('a', { href: link(o.id, SETTINGS), 'data-k': 'to-settings' }, 'Change')), held ? h('a', { class: 'btn main', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : start(() => begin({})))];
   }
   const key = `${o.id}/goal`, keeping = `${o.id}/keep`;
@@ -906,12 +989,12 @@ const guide = (o) => h('div', { class: 'guide none' }, icon('i-read'), h('div', 
 const isBlank = (o) => !o.guide.there && !o.stories.epics.length && !o.stories.stories.some((s) => s.status !== 'dropped');
 const sayFirst = (o) => h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, 'What should be built here?'), h('p', { class: 'soft small' }, 'Nothing says it yet. A guide has what you want, in its order, and each phase of it becomes an epic. An agent writes one from a few words of yours, and you read it before anything runs. Or begin with an epic of your own.'),
   h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'guide-write', onclick: () => writeGuide(o) }, icon('i-edit'), 'Write the guide'), h('button', { class: 'btn', 'data-k': 'epic-first', onclick: () => writeEpic(o) }, icon('i-plus'), 'Add an epic'))));
-function writeGuide(o) {
+function writeGuide(o, title = 'Write the project guide') {
   const key = `${o.id}/about`;
   const about = h('textarea', { placeholder: 'A shop for board games. The catalog works; next comes the cart, then payment.', 'aria-label': 'About the project', maxLength: 10000, oninput: () => drafts.set(key, about.value) });
   about.value = drafts.get(key) || '';
   const ask = async (event) => { event.preventDefault(); if (await act(() => call('/api/guide', { project: o.id, about: about.value }), (r) => `${nameOf(r.agent)} is writing it`)) { drafts.delete(key); sheet.close(); } };
-  openSheet('Write the project guide', h('form', { class: 'stack say plain', onsubmit: ask }, h('p', {}, `An agent reads the project and writes ${o.guide.new}: what it is, what to do now, and what comes later. You read it before anything runs with it.`),
+  openSheet(title, h('form', { class: 'stack say plain', onsubmit: ask }, h('p', {}, `An agent reads the project and writes ${o.guide.new}: what it is, what to do now, and what comes later. You read it before anything runs with it.`),
     h('label', { class: 'small soft' }, 'What is it, and what do you want next? (optional)', about), h('div', { class: 'acts' }, h('button', { class: 'btn main' }, icon('i-edit'), 'Write it'))));
   about.focus();
 }

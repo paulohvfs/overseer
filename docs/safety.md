@@ -14,7 +14,7 @@ Run Overseer only in repositories, and on machines, where you would let an agent
 
 ## `overseer.json` is code
 
-Its `verify_command`, provider binaries, and `extra_env` are used when you start a turn, so read it before running Overseer in a repository you do not trust, as you would read a Makefile.
+Its `verify_command`, provider binaries, and `extra_env` are used when you start a turn, so read it before running Overseer in a repository you do not trust, as you would read a Makefile. The panel can look for the command of your tests in a new project, and runs it only when you press "Try it".
 
 A turn runs the `binary` you name there, also one inside the repository, or the CLI found in the `PATH` of its `extra_env`; when that `PATH` does not have it, the one in yours. `overseer doctor` and `overseer quotas` run no executable that lives inside the repository, unless the repository is your home directory or contains it; the usage of an `agy` that only a turn may run is not read.
 

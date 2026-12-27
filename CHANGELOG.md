@@ -6,6 +6,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Added
 
+- A first use with three questions, in a project where Overseer never ran: who works there, with what each agent still needs, how your tests are run, and what comes first. It finds the command of your tests, tries it when you ask, and keeps it in `overseer.json`. After the first story it shows who did what and what you can do next. [The first use](docs/panel.md#the-first-use)
 - OpenCode, as a fourth agent, with the models of the plan OpenCode Go. It appears by itself when it is installed and logged in, with its limits of 5 hours, week and month. At first it only reviews: turn on "Writes" for it on the Agents page when you trust its model with that. You choose the model and the effort of each role on its page. What you wrote for Claude Code is kept from it, and the free models, which may be trained with your code, are left out. [OpenCode](docs/configuration.md#opencode)
 - A live conversation with each agent. Its page shows what it says and does as it happens, after its last turns in short, with a field for your message below. Claude and Codex read a message while they work, as soon as the command that they are in ends, answer it there, and go on. Antigravity reads it when its step ends.
 - Each message says where it is, in the conversation and on the Activity page: it waits, an agent has it, or it has an answer. The agent answers in a few sentences what it does about it, and you can open all that it did.

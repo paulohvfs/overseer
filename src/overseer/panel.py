@@ -31,6 +31,7 @@ from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
+from .first_use import INSTALL, Trial, clean_command, find_command, first_sentence, keep_command, note, said_so_far
 from .elsewhere import ALL, SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
 from .forge import has_workflows, home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
@@ -44,9 +45,9 @@ from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
-from .preflight import build_provider_env, find_executable
+from .preflight import NATIVE_BINARIES, build_provider_env, find_executable
 from .router import held_until, select_provider
-from .signed_in import signed_in_as
+from .signed_in import has_login, signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import owner_is_running, process_start
 from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, pass_on, questions_of, unsettled, view
@@ -204,6 +205,7 @@ class Project:
         self._home: Tuple[float, str, Optional[Dict[str, str]]] = (-1e9, "", None)
         self._logins: Dict[Tuple[str, str], connections.Login] = {}  # to services, by agent and name
         self._signed_in: Tuple[Dict[str, str], Optional[_Kept]] = ({}, None)  # for these accounts
+        self._trial: Optional[Trial] = None  # of the command of the tests, before the first run
         self._changes = _Kept(self._read_changes, CHANGES_SECONDS, first_wait=4.0)
         self._commits = _Kept(lambda: commits_of(self._git, COMMITS_KEPT), CHANGES_SECONDS, first_wait=4.0)
         self._models: Dict[str, _Kept] = {}
@@ -230,7 +232,7 @@ class Project:
         overseer = self._overseer()
         report = overseer.preflight()
         quotas = overseer.quotas(report)
-        return {"quotas": quotas, "env": report.provider_env, "problems": [c.detail for c in report.checks if c.fatal and not c.ok]}
+        return {"quotas": quotas, "env": report.provider_env, "problems": {c.name: c.detail for c in report.checks if c.fatal and not c.ok}}
 
     def _emails(self, config: OverseerConfig, envs: Dict[str, Dict[str, str]]) -> Dict[str, str]:
         """Whose account each agent uses, as far as it is known by now: the page does not wait for it."""
@@ -640,16 +642,101 @@ class Project:
                            "resets": resets.in_words(account, now) if name == resets.PROVIDER and state not in ("gone", "away") else None})
         store = DecisionStore(self.root, decisions_dir=config.decisions_dir)
         changes = self._changes.get() or {"paths": {}, "branch": ""}
+        setup = self._setup(usage, emails, bool(turns))
+        # The first use asks for an agent itself, with how to get one
+        problems = [detail for name, detail in (usage["problems"] if usage else {}).items() if not (setup and name == "any_provider")]
         return {
-            "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(usage["problems"] if usage else []),
+            "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(problems),
             "running": self.running(), "live": live, "agents": agents, "works": works, "turns": turns[:14], "decisions": self._decisions(store, live), "unread": store.unread_warning(),
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct, "monthly": config.weekly_limit_pct},
-            "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
+            "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit, "command": config.verify_command.strip() if config.run_verify else ""},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.needs_a_look(live, turns, works), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
             "messages": self.messages(live), "stories": self.stories(changes.get("branch") or "", live), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
+            "setup": setup,
         }
+
+    # --- The first use, until the first run begins
+
+    def _setup(self, usage: Optional[Dict[str, Any]], emails: Mapping[str, str], worked: bool) -> Optional[Dict[str, Any]]:
+        """What the page asks before the first run in this project, or None once something was built, planned or started."""
+        said = said_so_far(self.root)
+        if worked or said["done"] or self.running() or not is_blank(StoryBook(self.root).read()):
+            return None
+        config, found, trial = self.config(), find_command(self.root), self._trial
+        return {
+            "agents": [self._who(name, config, usage, emails) for name in NATIVE_BINARIES] if usage else [], "seen": said["agents"],
+            "command": config.verify_command.strip(), "untested": said["untested"], "found": {"command": found.command, "file": found.file}, "trial": trial.to_dict() if trial else None,
+        }
+
+    def _who(self, name: str, config: OverseerConfig, usage: Dict[str, Any], emails: Mapping[str, str]) -> Dict[str, Any]:
+        """Whether this agent can work here, and what is missing."""
+        quota: Optional[ProviderQuota] = usage["quotas"].get(name)
+        chosen = config.providers.get(name)
+        if chosen and not chosen.enabled:
+            return {"name": name, "state": "off"}
+        if quota is None or quota.status == "unavailable":
+            return {"name": name, "state": "missing", "link": INSTALL[name]}
+        env = usage["env"].get(name, {})
+        if quota.status in ("unpaid", "left_out"):
+            return {"name": name, "state": "off"}
+        if quota.status != "login_failed" and (emails.get(name) or quota.windows() or quota.status in ("limit_reached", "cooldown") or has_login(name, config, env)):
+            return {"name": name, "state": "ready", "email": emails.get(name, "")}
+        return {"name": name, "state": "login", "command": login_command(name, config, account_of(name, config, env))}
+
+    def set_up(self, action: str, command: str, text: str) -> Dict[str, Any]:
+        """What the user does in the first use. The command goes into overseer.json, and `start` begins with one story."""
+        if self.running():
+            raise Refused("Overseer already runs here", 409)
+        if action == "look":
+            self._usage.renew()
+            self._signed_in = ({}, None)
+        elif action == "agents":
+            note(self.root, agents=True)
+        elif action in ("try", "use"):
+            try:
+                command = clean_command(command)
+                if action == "try":
+                    self._try(command)
+                else:
+                    name = keep_command(self.root, command)
+                    note(self.root, untested=False)
+                    return {"file": name}
+            except (ValueError, OSError) as exc:  # ConfigError is a ValueError
+                raise Refused(str(exc), 409) from exc
+        elif action == "stop":
+            if self._trial:
+                self._trial.stop()
+        elif action == "untested":
+            if self.config().verify_command.strip():
+                keep_command(self.root, "")
+            note(self.root, untested=True)
+        elif action == "start":
+            self._begin_first(text)
+        else:
+            raise Refused(f"unknown action: {action}")
+        remember_project(self.root)
+        return {}
+
+    def _try(self, command: str) -> None:
+        with self._lock:
+            if self._trial and self._trial.state == "running":
+                raise Refused("it is being tried already", 409)
+            self._trial = Trial(self.root, command, self.config().verify_timeout_seconds)
+
+    def _begin_first(self, text: str) -> None:
+        """With words of the user they are the first story, and without any the guide says what comes first."""
+        book, story = StoryBook(self.root), None
+        with _in_words_of_the_book():
+            story = book.add("\n".join(first_sentence(text))) if text.strip() else None
+        try:
+            self.begin("", None, False, way="stories")
+        except Refused:
+            if story:  # it did not begin, so the page asks again, with the words still there
+                book.remove(story["id"])
+            raise
+        note(self.root, done=True)
 
     def _checks_here(self, live: Dict[str, Any]) -> bool:
         """Whether the checks run on this computer: a run says so, and the next one does as the user chose."""
@@ -985,7 +1072,7 @@ class Project:
             raise Refused("`always` is true or false, and has no number of steps")
         self.config()
         usage = self._usage.get()
-        problem = self.problem or "; ".join(usage["problems"] if usage else [])
+        problem = self.problem or "; ".join(usage["problems"].values() if usage else ())
         if problem:
             raise Refused(f"Overseer cannot start here: {problem}", 409)
         quotas = usage["quotas"].values() if usage else ()
@@ -1059,6 +1146,8 @@ class Project:
     def close(self) -> None:
         for login in self._logins.values():
             login.cancel()
+        if self._trial:
+            self._trial.stop()
 
     def change_stories(self, action: str, number: Any, told: Callable[[str], str], epic: Any = None, after: Any = None, into: Any = None) -> Dict[str, Any]:
         """What the user does with the stories and the epics. A run that waits for it sees it by itself."""
@@ -1320,6 +1409,8 @@ class Panel:
             return project.change_pages(told("action"), told("path"), told("name"))
         if path == "/api/guide":
             return {"agent": project.write_guide(told("about"))}
+        if path == "/api/setup":
+            return project.set_up(told("action"), told("command"), told("text"))
         if path == "/api/control":
             return project.control(told("action"))
         if path == "/api/answer":

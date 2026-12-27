@@ -489,7 +489,7 @@ class TestStart(PanelCase):
         self.open_panel(self.h.repo)
 
     def test_it_starts_the_loop_in_a_process_of_its_own(self) -> None:
-        with mock.patch.object(tell, "_run") as ran, mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": []}):
+        with mock.patch.object(tell, "_run") as ran, mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": {}}):
             for goal, steps, said in (("Draw", 3, "3"), ("", None, "")):
                 self.assertEqual(self.post("start", goal=goal, steps=steps)[0], 200)
                 ran.assert_called_with([str(self.h.repo), "--loop", said], goal)
@@ -505,13 +505,13 @@ class TestStart(PanelCase):
     def test_what_waited_in_a_run_of_an_older_version_goes_to_the_next(self) -> None:
         (self.h.repo / ".overseer").mkdir(exist_ok=True)
         (self.h.repo / ".overseer" / live.LIVE_NAME).write_text(json.dumps({"phase": "idle", "queue": [{"text": "Paint it", "to": "codex", "role": ""}, {"text": " "}, 3]}), encoding="utf-8")
-        with mock.patch.object(tell, "_run"), mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": []}):
+        with mock.patch.object(tell, "_run"), mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": {}}):
             self.assertEqual(self.post("start", goal="Draw")[0], 200)
         self.assertEqual([(m["text"], m["to"], m["state"]) for m in self.get("overview")["messages"]], [("Paint it", "codex", "waits")])
 
     def test_always_may_begin_without_quota_and_not_without_agents(self) -> None:
         def quotas(status: str) -> Dict[str, Any]:
-            return {"quotas": {"codex": ProviderQuota(provider="codex", status=status, reason="why")}, "env": {}, "problems": []}
+            return {"quotas": {"codex": ProviderQuota(provider="codex", status=status, reason="why")}, "env": {}, "problems": {}}
 
         for status, always, code in (("limit_reached", False, 409), ("limit_reached", True, 200), ("cooldown", True, 200), ("unavailable", True, 409), ("unpaid", True, 409)):
             with self.subTest(status=status, always=always), mock.patch.object(tell, "_run") as ran:
@@ -564,7 +564,7 @@ class TestStories(PanelCase):
         self.h = Harness(self.root, implement_then_approve, claude_5h=10.0)
         self.open_panel(self.h.repo)
         self.book = StoryBook(self.h.repo)
-        usage = mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": []})
+        usage = mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": {}})
         usage.start()
         self.addCleanup(usage.stop)
 

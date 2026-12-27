@@ -52,6 +52,8 @@ overseer            # in the terminal
 overseer continue "Work through docs/plan.md task by task"     # straight to work
 ```
 
+In a new project the panel asks three things: who works there, how your tests are run, and what comes first. [The first use](docs/panel.md#the-first-use)
+
 **In the terminal**, give it a prompt, or `/continue` with a goal. [All commands](docs/terminal.md)
 
 <p align="center">

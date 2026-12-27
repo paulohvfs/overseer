@@ -42,6 +42,8 @@ If none fits, the panel may not need it. If it still does, say which question of
 | Controls there, with those of the navigation | 30 |
 | Height of the overview then | One screen on a computer, two on a phone |
 
+In a project where nothing ran yet, the three questions of the first use take the place of the whole overview. One of them is open at a time.
+
 `tests/test_look.py` counts what is in the files. Words, controls and height are counted in the browser, [as below](#before-you-commit). When something new does not fit, something else goes out first. Raising a number is a decision of its own, with its reason in the commit.
 
 ## Say it once
@@ -68,6 +70,18 @@ If none fits, the panel may not need it. If it still does, say which question of
 - An icon has one meaning, and a meaning has one icon. Look in `art/icons.svg` before you draw one. An icon alone needs a name for screen readers, and is only for what everybody knows, such as a cross or a bell.
 - Both looks have the same content, sizes and places. `pro.css` changes colors, corners, the letter and the characters.
 - Nothing moves without a reason, and nothing at all when the system asks for less motion.
+
+## What gives a page away
+
+A page that agents helped to make tends to get the same ornaments, and then it looks like all the others. The panel has none of them:
+
+- Gradients, glows and glass on what is written, pressed or filled in. Light and shade are for the characters.
+- Emoji, a sparkle for whatever an agent does, and labels in capitals.
+- Exclamation marks, greetings ("Welcome back, Ana") and words that sell, such as "seamless" or "powerful".
+- A number that does not say what it is part of, and a small chart next to each number.
+- Something that breathes or moves while nothing is at work.
+
+`tests/test_look.py` looks for those that can be found in the files. This list is adapted from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky, CC BY 4.0.
 
 ## Phone and computer
 

@@ -132,6 +132,21 @@ class RoomTests(unittest.TestCase):
                 self.assertGreater(found, 1)
                 self.assertLessEqual(found, room)
 
+    def test_no_ornament_gives_the_page_away(self) -> None:
+        styles = re.sub(r"/\*.*?\*/", "", "".join((WEB / name).read_text(encoding="utf-8") for name in ("panel.css", "pro.css")), flags=re.S)
+        page = self.script + (WEB / "index.html").read_text(encoding="utf-8")
+        for what, sign, where in (
+            ("labels in capitals", r"text-transform:\s*uppercase", styles),
+            ("glows", r"text-shadow|box-shadow:[^;}]*(?<!0 )\b0 0 [1-9]", styles),
+            ("letters filled with a gradient", r"background-clip:\s*text", styles),
+            ("everything that changes moves", r"transition:\s*all", styles),
+            ("emoji", "[\U0001f300-\U0001faff\u2728\u2b50]", page),
+            ("exclamation marks", r"""[a-z]!['"`<]""", page),
+            ("words that sell", r"(?i)supercharge|seamless|effortless|powerful|magical|welcome back,", page),
+        ):
+            with self.subTest(what):
+                self.assertEqual(re.findall(sign, where), [])
+
     def test_what_went_out_went_out_whole(self) -> None:
         named = re.findall(r"^(?:async )?function (\w+)|^(?:const|let) (\w+) =", self.script, re.M)
         self.assertEqual([name for pair in named for name in pair if name and len(re.findall(rf"(?<![\w.$]){name}\b", self.script)) < 2], [])

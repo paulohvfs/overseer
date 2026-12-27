@@ -23,6 +23,16 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 They are on the left on a computer, and at the bottom on a phone. What you change while a run goes on is in its "Run settings".
 
+## The first use
+
+In a project where Overseer never ran, the overview asks three things. You can leave them at any time and come back.
+
+1. **Who works here.** Which of the four agents are installed and logged in on this computer, and what the others need. One is enough.
+2. **How do you see that it works.** The command that runs your tests. Overseer finds it in files such as `package.json`, `pyproject.toml`, `Makefile` or `Cargo.toml`, and you can change it. It runs only when you press "Try it". "Use it" puts it into your [`overseer.json`](configuration.md) as `verify_command`, for you to commit. Without tests yet, only the review decides whether something is done.
+3. **What comes first.** A few words are enough. They become [a story](stories.md), which one agent builds and another one reviews. With a [guide](how-it-works.md#the-guide-of-a-project) in the project you can leave it empty.
+
+When that story is done, the overview shows who did what, what changed, and what you can do next.
+
 ## Start a run
 
 **Projects.** Choose one on the left, or under its name at the top on a phone. "Add a project" has every repository where Overseer ran, one where it runs now, and the other repositories next to those or in folders such as `~/Projects`. Several can work at the same time, and one panel follows them all.

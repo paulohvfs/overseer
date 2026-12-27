@@ -297,7 +297,7 @@ class TestHands(HandCase):
             before(h, prompt)
             with mock.patch.object(panel, "owner_is_running", lambda _owner: True):
                 project = panel.Project(self.h.repo)
-                project._usage.get = lambda: {"quotas": self.h.ov.quotas(self.h.ov.preflight()), "env": {}, "problems": []}  # type: ignore[method-assign]
+                project._usage.get = lambda: {"quotas": self.h.ov.quotas(self.h.ov.preflight()), "env": {}, "problems": {}}  # type: ignore[method-assign]
                 seen.update(project.overview(), brief=project.brief(), seen=project.seen())
                 seen["turn"] = project.turn_detail(self.who[PIER][0])["turn"]
             at = self.h.out.tell()

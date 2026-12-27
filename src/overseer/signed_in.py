@@ -43,6 +43,16 @@ def signed_in_as(provider: str, config: OverseerConfig, env: Mapping[str, str]) 
     return _told_by(provider, *_ASKED[provider], config, dict(env)) if provider in _ASKED else ""
 
 
+def has_login(provider: str, config: OverseerConfig, env: Mapping[str, str]) -> bool:
+    """Whether a key or a file says that this CLI can work. False only means that none was found."""
+    if any(env.get(key, "").strip() for key in _KEYS.get(provider, ())):
+        return True
+    if provider == "claude":
+        folder = env.get("CLAUDE_CONFIG_DIR", "").strip() or os.path.join(env.get("HOME", "").strip() or str(pathlib.Path.home()), ".claude")
+        return bool(_of_claude(env)) or os.path.exists(os.path.join(folder, ".credentials.json"))
+    return provider == "codex" and bool(read_json(config.codex_home_dir(env=dict(env)) / "auth.json"))
+
+
 def _address(value: Any) -> str:
     found = _ADDRESS_RE.search(value) if isinstance(value, str) else None
     return found.group() if found and len(found.group()) <= 254 else ""

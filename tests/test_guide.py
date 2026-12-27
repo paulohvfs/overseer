@@ -113,7 +113,7 @@ class TestInThePanel(PanelCase):
         self.assertIn("Task 4", self.get("text", path=shown["file"])["text"])
 
     def test_an_agent_writes_the_one_that_is_missing(self) -> None:
-        usage = {"quotas": self.h.ov.quotas(), "env": {}, "problems": []}
+        usage = {"quotas": self.h.ov.quotas(), "env": {}, "problems": {}}
         with mock.patch("overseer.panel.Project._read_usage", lambda _self: usage), mock.patch("overseer.panel.Project.send") as sent:
             code, reply = self.post("guide", about="A shop for board games")
             self.assertEqual((code, reply["agent"]), (200, sent.call_args[0][0]))
@@ -125,7 +125,7 @@ class TestInThePanel(PanelCase):
             self.assertEqual(sent.call_count, 1)
 
     def test_the_goal_is_kept_only_when_the_user_says_so(self) -> None:
-        usage = {"quotas": self.h.ov.quotas(), "env": {}, "problems": []}
+        usage = {"quotas": self.h.ov.quotas(), "env": {}, "problems": {}}
         with mock.patch("overseer.tell._run"), mock.patch("overseer.panel.Project._read_usage", lambda _self: usage):
             for keep, kept in ((None, ""), (True, "Draw"), (None, "Draw"), (False, "")):
                 body = {} if keep is None else {"keep": keep}
