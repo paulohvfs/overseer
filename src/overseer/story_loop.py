@@ -10,6 +10,7 @@ that only have to be recorded go together.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -434,6 +435,7 @@ class StoryLoop:
                     continue
                 if not self.by_pull:
                     return self._finish(story)
+                story = self._beside_what_is_merged(story)
                 first = self._before(story)
                 if first:
                     self.book.update(story["id"], stage="later")
@@ -509,7 +511,7 @@ class StoryLoop:
                 both, problem = self._merge_into(story, base)
                 made = o.head_sha()
         elif o._is_settled(old, work):
-            messages = o._git("log", "--reverse", "--format=%B", f"{old}..{work}")[1]
+            messages = o._git("log", "--first-parent", "--no-merges", "--reverse", "--format=%B", f"{old}..{work}")[1]
             if self._tree(old) != self._tree(base):
                 # With this commit in the place of the base, git sees what is new there beyond the story under this one, and
                 # not the work of that one a second time.
@@ -540,6 +542,10 @@ class StoryLoop:
     def _tree(self, commit: str) -> str:
         return self.o._git("rev-parse", "--verify", f"{commit}^{{tree}}")[1]
 
+    def _same_files(self, one: str, other: str) -> bool:
+        """Also when they are not the same commit: what CI said of the one holds for the other."""
+        return one == other or bool(one and other and self._tree(one) and self._tree(one) == self._tree(other))
+
     def _withdraw(self, story: Story, under: str) -> bool:
         """The pull request has the work of a story that is not merged. False when the run has to end."""
         o, number = self.o, story["pr"]["number"]
@@ -561,12 +567,50 @@ class StoryLoop:
         o, tree = self.o, self._tree("HEAD")
         made, problem = parents[0], ""
         if tree != self._tree(parents[0]) or len(parents) > 1:
-            signs = ["-S"] if o._git("config", "--type=bool", "--get", "commit.gpgsign")[1] == "true" else []
-            rc, made, problem = o._git("commit-tree", *signs, tree, *(part for parent in parents for part in ("-p", parent)), "-m", message)
-            if rc != 0:
-                return "", problem or "git did not commit it"
+            made, problem = self._commit(tree, message, *parents)
+            if problem:
+                return "", problem
         rc, _, problem = o._git("reset", "--soft", made)
         return made, "" if rc == 0 else problem or "git did not move the branch"
+
+    def _commit(self, tree: str, message: str, *parents: str) -> Tuple[str, str]:
+        signs = ["-S"] if self.o._git("config", "--type=bool", "--get", "commit.gpgsign")[1] == "true" else []
+        rc, made, problem = self.o._git("commit-tree", *signs, tree, *(part for parent in parents for part in ("-p", parent)), "-m", message)
+        return (made, "") if rc == 0 else ("", problem or "git did not commit it")
+
+    def _beside_what_is_merged(self, story: Story, *, push: bool = False) -> Story:
+        """GitHub runs no CI on a pull request with a conflict. To git there is one once a story further down is merged, or
+        has something new under it: that is another commit, with changes in the same places as the old ones that this story was
+        built on. So it becomes a parent of this story too. Only when both have the same files: then no file of this
+        story is different, and its review holds."""
+        o, data = self.o, self.book.read()["stories"]
+        if not (self._merges and self._github and self._github.stacks and story["built"] and story["upon"] and self.book.goes_before(story["id"])):
+            return story
+        below, old, new = story, "", ""
+        while below["upon"] and old == new:
+            old, number = below["upon"]["sha"], below["upon"]["story"]
+            under = next((s for s in data if s["id"] == number), None)
+            if not under:
+                return story
+            new, direct, below = under["sha"] if under["status"] == "done" else under["built"], below is story, under
+        if not new or old == new or (not self._tree(new) and not self._fetch()) or self._tree(old) != self._tree(new) or o._is_settled(new, story["built"]):
+            return story
+        made, problem = self._commit(f"{story['built']}^{{tree}}", f"Bring {story['branch']} together with what was merged", story["built"], new)
+        if problem:
+            return story
+        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
+        if push:  # the run has only begun: no agent of it could change where the branch of this story goes
+            o._remember_destinations()
+            o._own_branches.add(f"refs/heads/{story['branch']}")
+            if not o._push(made, story["branch"], color=supports_color(o.out)):
+                o.loop_failed = False  # it goes on as it is
+                return story
+        if o._git("update-ref", f"refs/heads/{story['branch']}", made, story["built"])[0] != 0 and not push:
+            return story
+        if o.current_branch() == story["branch"]:
+            self._moved()
+        self._tell(f"{story['branch']} has what was merged under it next to its own work, so that CI can begin", about="push")
+        return self.book.update(story["id"], built=made, upon={**story["upon"], "sha": new} if direct else story["upon"])
 
     def _still_marked(self, names: List[str]) -> List[str]:
         """Which of these files still have the markers of a conflict."""
@@ -740,7 +784,7 @@ class StoryLoop:
         self._show_line()
 
     def _show_line(self) -> None:
-        self.o.live.tell(ahead=[{"story": w.story, "pull": w.number, "done": w.done, "of": w.of, "back": w.back, "agent": w.to_agent} for w in self._line.open] or None)
+        self.o.live.tell(ahead=[{"story": w.story, "pull": w.number, "done": w.done, "of": w.of, "back": w.back, "agent": w.to_agent, "waits": w.held} for w in self._line.open] or None)
 
     def _look_at(self, watch: PullWatch) -> None:
         """In the background: whether it can be merged, or what else becomes of it."""
@@ -752,7 +796,7 @@ class StoryLoop:
             under = next((s for s in self.book.read()["stories"] if s["id"] == watch.upon), None)
             title = under["title"] if under else "the story under it"
             merged = back.result == CHANGED and bool(under and under["status"] == "done")
-            as_it_was = bool(under and story["upon"] and under["built"] == story["upon"]["sha"])
+            as_it_was = bool(under and story["upon"] and self._same_files(under["built"], story["upon"]["sha"]))
             watch.to_agent = not merged
             watch.back = (
                 "You commented on it" if back.result == COMMENTS else f"CI does not pass: {back.check.name}" if back.check else f"It has a conflict with {self._base}" if back.result != CHANGED
@@ -777,7 +821,7 @@ class StoryLoop:
         if not watch.alone:
             watch.alone = True
             under = next((s for s in self.book.read()["stories"] if s["id"] == watch.upon), None)
-            if not under or under["status"] != "done" or under["built"] != story["upon"]["sha"]:
+            if not under or under["status"] != "done" or not self._same_files(under["built"], story["upon"]["sha"]):
                 watch.verdict = Verdict(CHANGED)
             elif not story["upon"]["made"]:
                 watch.look_again()  # it may have waited for long
@@ -792,14 +836,22 @@ class StoryLoop:
         """What CI had when the last run ended."""
         if not (self.by_pull and self._github):
             return
-        for story in self.book.read()["stories"]:
-            if story["status"] != "doing" or story["stage"] not in ("ci", "merge") or not story["built"] or not story["pr"] or not story["pr"]["number"]:
-                continue
+        again = [s for s in self.book.read()["stories"] if s["status"] == "doing" and s["stage"] in ("ci", "merge") and s["built"] and s["pr"] and s["pr"]["number"]]
+        for story in sorted(again, key=lambda s: int(s["pr"]["number"])):  # each after the one that it was built on
+            if story["upon"] and not story["upon"]["made"] and self._never_began(story["pr"]["number"]):
+                story = self._beside_what_is_merged(story, push=True)
             self._tell(f"Pull request {story['pr']['number']} is looked at again, for “{story['title']}”", about="push")
             watch = self._watch(story, Comments(self.book, story["id"]))
             if story["upon"] and story["upon"]["made"]:
                 watch.verdict = Verdict(PASSED)  # or it would not have got that far
             self._line_up(watch)
+
+    def _never_began(self, number: int) -> bool:
+        """Whether GitHub runs no CI on it because of a conflict."""
+        with contextlib.suppress(ForgeError):
+            seen = self._github.look(number) if self._github else None
+            return bool(seen and seen.state == "OPEN" and seen.conflicts and not seen.checks)
+        return False
 
     def _drop_landed(self) -> None:
         """Those that CI is through with, and those that wait in the list again."""
@@ -1079,7 +1131,7 @@ class StoryLoop:
 
     def _own_message(self, story: Story) -> Tuple[str, str]:
         """GitHub would also take the messages of the story under it, whose commits are there too."""
-        said = [text.strip() for text in self.o._git("log", "--reverse", "--format=%B%x00", f"{story['upon']['sha']}..{story['built']}")[1].split("\0") if text.strip()]
+        said = [text.strip() for text in self.o._git("log", "--first-parent", "--no-merges", "--reverse", "--format=%B%x00", f"{story['upon']['sha']}..{story['built']}")[1].split("\0") if text.strip()]
         title, _, body = said[0].partition("\n") if len(said) == 1 else (story["title"], "", "\n\n".join(f"* {text}" for text in said))
         return f"{title} (#{story['pr']['number']})", body.strip()
 

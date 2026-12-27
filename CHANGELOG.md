@@ -20,6 +20,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 - While the checks or CI run, an agent is "Waiting" and not "Ready", and its card says for what.
 - A nonstop run with pull requests goes on building while CI runs, instead of waiting. CI can have up to four stories at the same time, and the next one is built meanwhile. They are still merged in their order, and the second one needs no other run of CI when the first one is merged as it was. If CI fails, or you comment on a story in CI, an agent goes back to that one. The overview, the board and `/stories` show all of them.
+- The overview has a row for each story under way, with its own steps from writing to merging, instead of one row of steps for all of them. The one that is merged next is at the top.
+- A clip that a phone cannot play, or that is too heavy for one away from home, plays there as a light copy. The panel makes it when `ffmpeg` is on the computer, and the clip itself stays as it is. "Play the original" is next to it.
 - What you add or answer while the run waits for CI is built at once.
 - Answers that only have to be recorded, such as "All is well", go together in one change and one pull request, instead of a story, a review and a run of CI for each.
 - The page of an agent has a small header, and room for the conversation. The numbers of a turn and the files that it edited are under "Commands", and "Retire" is under "Roles and effort".
@@ -30,6 +32,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- A clip that is only there to watch, and not to choose, did not open when you pressed it.
+- When a story was merged while another one was built two places further up, GitHub saw a conflict in that one and ran no CI on it until those before it were merged. CI begins at once now.
 - A message that waited was lost when the run ended, or began again with a new version. It stays for the next run now.
 - A message was lost when nobody could work in the step that took it, or when the agent failed in it. The next step gets it.
 - A pull request that was merged just when the run ended is seen as merged by the next run, and not opened again.

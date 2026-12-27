@@ -138,6 +138,7 @@ You choose it at the start, and it is remembered for the project.
 
 - When Overseer merges, each story begins on top of the one before it, so it has what that one made. Its pull request says so, and shows the changes of both until the first one is merged.
 - If the first one is merged as CI saw it, the second one goes after it without another run of CI. CI runs again if the first one had to be fixed, if something else was merged meanwhile, or if the rules of your repository ask for checks on the last commit.
+- GitHub runs no CI on a pull request with a conflict, and it sees one in each story that is on top of one that was merged. So a story gets what was merged under it as a parent, next to its own work, before its pull request opens. No file is different after that.
 - If CI fails, or you comment on a story that is in CI, an agent goes back to it once the one that is built now is ready. A check that fails for both is first a matter of the first one.
 - If the first one ends up waiting for you, the second one goes on without it. That one's work is taken out of the branch, an agent and the reviewer look at what is left, and the story gets a new pull request. A story that needs the other one ("After …") waits with it instead.
 - When you merge, each story begins from your branch, because a pull request may wait for you for long.

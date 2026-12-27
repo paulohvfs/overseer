@@ -88,6 +88,43 @@ class TestTwoInCI(StoryCase):
         self.assertIn("CI has pull request 1 and pull request 2. Meanwhile the next story is built", self.h.notices())
         self.assertEqual(len(self.h.review_prompts()), 3)
 
+    def merged_while_the_third_is_built(self) -> List[int]:
+        """The first one is merged while an agent builds the third, and CI has the second one until it has the third too."""
+        looked: List[int] = []
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.says[1] = lambda _sha: PASSED if LAMP in self.ahead else RUNNING
+        self.says[2] = lambda _sha: PASSED if looked else RUNNING
+        self.says[3] = lambda _sha: looked.append(3) or PASSED  # type: ignore[func-returns-value]
+        self.when[LAMP] = lambda: self.assertTrue(wait_for(lambda: 1 in self.landed()))
+        return looked
+
+    def test_one_that_was_merged_meanwhile_does_not_keep_ci_from_the_next(self) -> None:
+        self.merged_while_the_third_is_built()
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == dict.fromkeys((PIER, BELL, LAMP), "done"), 60), self.h.notices())
+        self.assertTrue(wait_for(lambda: self.news("main") == [PIER, BELL, LAMP]))
+        self.assertEqual((self.built(), [len(heads) for heads in self.heads.values()]), ([PIER, BELL, LAMP], [1, 1, 1]))
+        self.assertEqual(self.log(), ["Light the pier", "feat: ring the bell (#2)", "feat: paint the lamp (#3)"])
+        self.assertNotIn("goes to CI again", self.h.notices())
+        self.assertEqual(len(self.h.review_prompts()), 3)
+
+    def test_a_run_that_begins_again_lets_ci_begin_with_what_had_a_conflict(self) -> None:
+        looked = self.merged_while_the_third_is_built()
+        with mock.patch.object(story_loop.StoryLoop, "_beside_what_is_merged", lambda _self, story, **_how: story):
+            thread = self.in_background()
+            self.assertTrue(wait_for(lambda: any(w["story"] == 3 and w["waits"] for w in self.line())), self.h.notices())
+            self.h.ov.handle_live_line("/stop")
+            thread.join(30)
+        self.assertEqual((looked, self.status()), ([], {PIER: "done", BELL: "doing", LAMP: "doing"}))
+        self.h.new_overseer(self.turn_with_news)
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((self.built(), len(self.github.pulls)), ([PIER, BELL, LAMP], 3))
+        self.assertIn("overseer/paint-the-lamp has what was merged under it next to its own work, so that CI can begin", self.h.notices())
+
+    def line(self) -> List[Dict[str, Any]]:
+        return (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("ahead") or []
+
     def count_open(self) -> List[int]:
         """How many pull requests were open each time that one was opened."""
         found: List[int] = []

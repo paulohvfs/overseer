@@ -33,7 +33,7 @@ A Mac stays awake while the loop runs, with the screen off if you like; on Linux
 
 ## See what happens
 
-**Overview.** Who works and in which role, the 5h and weekly quotas, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions. You can pause or stop the loop.
+**Overview.** Who works and in which role, the 5h and weekly quotas, the stories under way with the step that each is in, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions. You can pause or stop the loop.
 
 While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you.
 
@@ -54,6 +54,8 @@ When you come back after 20 minutes or more, a card tells what was done since yo
 A decision that is about an image, a video or a sound shows it, with its versions side by side. Enlarge one and go from version to version in the same place, listen to each sound, choose a version of each piece, and answer. Until an agent has read an answer you can take it back.
 
 A clip has a picture from inside it, its length, and a mark when it was made without sound. It begins to play before all of it is loaded. Next to it are the clips of the other answers, and the button that chooses this one.
+
+A phone plays H.264 only with `yuv420p`, and a heavy clip not everywhere. There the panel shows a light copy instead, no wider than 1280 pixels, when `ffmpeg` is on the computer that runs it. It takes a few seconds the first time. The copies are in `~/.local/state/overseer/clips`, the last 24 of them.
 
 <details>
 <summary>How an agent writes a decision with pictures, clips or sounds</summary>

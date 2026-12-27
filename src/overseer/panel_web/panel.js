@@ -504,7 +504,7 @@ function draw() {
     view.replaceChildren(...(route.agent === LINKS ? [part('top', 'header', 'top'), part('problem', 'div'), part('list', 'div', 'services')] : route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), ...(route.tab === EPIC ? [h('div', { class: 'two' }, h('div', { class: 'stack' }, part('far', 'section', 'card'), part('what', 'section', 'card about-epic'), part('list', 'div', 'columns')), h('div', { class: 'stack' }, part('facts', 'section', 'card'), part('decided', 'section', 'card'), part('history', 'section', 'card')))]
       : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')])] : route.agent
       ? [part('problem', 'div'), part('who', 'section', `who ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent)), part('say', 'section', `compose ${ownOf(route.agent)}`)]
-      : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('path', 'ol', 'card path'),
+      : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('ways', 'section', 'card journeys'),
         h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('told', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team')))]));
     scrollTo(0, 0);
     if (route.agent === LINKS) askServices(o);
@@ -603,20 +603,14 @@ function drawOverview(o) {
   paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks], () => team(o));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
-  // Nothing gets to CI before a review approved it
   const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
-  // The stories that CI has are there besides the one that is written now
-  const besidesAt = (step) => aheadOf(o).filter((at) => !at.back && (at.s.stage === 'merge' ? 'merge' : 'ci') === step).length;
-  const also = { ci: besidesAt('ci'), merge: besidesAt('merge') };
-  const stepSays = (key, label) => (also[key] ? `${label} · ${also[key] + (phase === key ? 1 : 0)}` : label);
-  paint(parts.path, [phase, also, byPull, o.gates, o.waiting_commits, o.changed], () => [
-    ...[['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-eye'], ...(byPull ? [['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].map(([key, label, on, sign]) => h('li', { class: `${phase === key ? 'at' : also[key] ? 'also' : ''}${on ? '' : ' off'}`, 'aria-current': phase === key && 'step', title: on ? also[key] ? aheadOf(o).map((at) => at.s.title).join('\n') : '' : 'Off for this project' }, h('span', {}, icon(sign), stepSays(key, label), on ? '' : ' is off'))),
-    h('li', { class: 'end small' }, [passed && 'Approved', o.waiting_commits && `${plural(o.waiting_commits, 'commit')} to review`, o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · ') || 'Nothing changed yet'),
-  ]);
+  const ways = byPull || live.stories ? underWay(o) : [];
+  parts.ways.setAttribute('aria-label', ways.length ? 'What is under way' : 'The steps of the work');
+  paint(parts.ways, [phase, ways.map((s) => [s.id, s.title, s.pr, goingOf(o, s)]), byPull, o.gates, o.waiting_commits, o.changed], () => (ways.length ? h('ol', {}, ways.map((s) => wayOf(o, s, byPull))) : stepsOf(o, { byPull, at: phase, passed, all: true })));
   const worker = o.agents.find((a) => a.state === 'working');
   parts.now.className = `card ${worker ? ownOf(worker.name) : 'of-overseer'}`;
   const why = worker && live.why ? whyOf(o, worker.name, live.why, /review/.test(live.role || '') ? 'review' : 'build') : '';
-  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, aheadOf(o), o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => [rightNow()].flat().concat(besides(o)));
+  paint(parts.now, [o.id, o.running, o.now, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`)]], () => rightNow());
   function rightNow() {
     if (!o.running) return starter(o);
     if (live.phase === 'waiting') {
@@ -861,10 +855,33 @@ const inCi = (o, s) => aheadOf(o).find((at) => at.s === s || at.story === s.id);
 function checksOf(o, at) {
   const line = aheadOf(o);
   const before = o.stories.merge === 'overseer' && at.done === at.of && line[line.findIndex((other) => other.story === at.story) - 1];
-  return at.of ? `${at.done} of ${plural(at.of, 'check')} finished${before ? `, and PR ${before.pull} goes first` : ''}` : 'CI is about to begin';
+  if (!at.of) return before && at.waits ? `CI begins once PR ${before.pull} is merged` : 'CI is about to begin';
+  return `${at.done} of ${plural(at.of, 'check')} finished${before ? `, and PR ${before.pull} goes first` : ''}`;
 }
-const besides = (o) => aheadOf(o).map((at) => h('div', { class: `doing besides${at.back ? ' back' : ''}` }, icon(at.back ? 'i-again' : 'i-ci'),
-  h('div', {}, h('b', {}, `“${at.s.title}” ${!at.back ? 'is in CI' : at.agent === false ? 'goes to CI again after this story' : 'goes back to an agent after this story'}`), h('p', { class: 'soft small' }, `${at.back || checksOf(o, at)} · `, pullOf(at.s)))));
+// The stories of the run that are not done, the one that is merged next at the top
+function underWay(o) {
+  if (!o.running) return [];
+  const line = aheadOf(o).map((at) => at.s);
+  const later = o.stories.stories.filter((s) => s.status === 'doing' && s.stage === 'later' && !line.includes(s));
+  const now = o.stories.stories.find((s) => s.id === o.live.story && s.status === 'doing' && !line.includes(s) && !later.includes(s));
+  const before = now?.pr?.number && line.some((s) => now.pr.number < s.pr?.number); // an agent went back to one that others are on top of
+  return [before && now, ...line, ...later, !before && now].filter(Boolean);
+}
+// Each of them has its own way from writing to the end
+const wayOf = (o, s, byPull) => {
+  const { step, says, back } = goingOf(o, s);
+  const mine = s.id === o.live.story && (step === 'write' || step === 'review');
+  const pull = s.pr?.number && pullOf(s, `PR ${s.pr.number}`);
+  return h('li', { class: `journey${back ? ' returned' : ''}` }, h('div', {}, nameOfStory(o, s), h('p', { class: 'soft small' }, pull ? [pull, says ? ' · ' : ''] : '', back ? icon('i-again') : '', [says, mine && o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · '))),
+    stepsOf(o, { byPull, at: s.stage === 'later' ? 'ci' : step, waits: s.stage === 'later' || Boolean(back) }));
+};
+// The steps with where it is. `waits` is when nothing happens in that step yet, and `all` has those that are off too
+function stepsOf(o, { byPull, at, waits, passed, all }) {
+  const steps = [['write', 'Write', true, 'i-code'], ['verify', 'Check', o.gates.verify, 'i-test'], ['review', 'Review', o.gates.review, 'i-eye'], ...(byPull ? [['ci', 'CI', true, 'i-ci'], ['merge', 'Merge', true, 'i-merge']] : [['push', 'Push', o.gates.push, 'i-push']])].filter(([, , on]) => on || all);
+  const here = steps.findIndex(([key]) => key === at);
+  return h('ol', { class: 'path' }, steps.map(([key, label, on, sign], i) => h('li', { class: `${i === here ? (waits ? 'next' : 'at') : i < here && !all ? 'past' : ''}${on ? '' : ' off'}`, 'aria-current': i === here && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon(i < here && !all ? 'i-ok' : sign), h('i', {}, label), on ? '' : ' is off'))),
+    all ? h('li', { class: 'end small' }, [passed && 'Approved', o.waiting_commits && `${plural(o.waiting_commits, 'commit')} to review`, o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · ') || 'Nothing changed yet') : '');
+}
 // Where the work is between writing and the end
 function stepOf(o) {
   const live = o.live;
@@ -1213,7 +1230,7 @@ const builders = (s) => [...s.built_by.map((a) => [a, `Built by ${nameOf(a)}`]),
 function goingOf(o, s) {
   const live = o.live;
   const at = inCi(o, s);
-  if (at) return { mine: true, step: s.stage === 'merge' ? 'merge' : 'ci', says: at.back ? `${at.back}. ${at.agent === false ? 'It goes to CI again' : 'An agent goes back to it'} after “${live.goal}”.` : at.of ? `In CI: ${checksOf(o, at)}` : checksOf(o, at) };
+  if (at) return { mine: true, back: at.back, step: s.stage === 'merge' ? 'merge' : 'ci', says: at.back ? `${at.back}. ${at.agent === false ? 'It goes to CI again' : 'An agent goes back to it'} after “${live.goal}”.` : at.of ? `In CI: ${checksOf(o, at)}` : checksOf(o, at) };
   const first = o.running && s.stage === 'later' && (aheadOf(o)[0]?.s || o.stories.stories.find((other) => other.status === 'doing' && other.id !== s.id));
   if (first) return { mine: false, step: '', says: `It is built. It goes next, once ${o.stories.merge === 'overseer' ? `“${first.title}” is merged` : `CI is through with “${first.title}”`}.` };
   const mine = o.running && live.story === s.id;
@@ -2129,7 +2146,7 @@ function versions(o, piece, gone, chosen, pick, clips) {
   const marks = [];
   clips ||= piece.versions.filter((v) => v.video && !gone.has(v.video)).map((v) => ({
     shown: v, ref: v.video, name: [piece.name, v.label].filter(Boolean).join(' · '), mark: v.label || v.id,
-    take: piece.choose && pick && (() => { const on = chosen.get(piece.id)?.[1] === v.id; return { text: on ? 'Chosen' : 'Choose', on, press: () => { pick(piece, v.id, v.label); mark(); } }; }),
+    take: !piece.choose || !pick ? null : () => { const on = chosen.get(piece.id)?.[1] === v.id; return { text: on ? 'Chosen' : 'Choose', on, press: () => { pick(piece, v.id, v.label); mark(); } }; },
   }));
   const mark = () => marks.forEach(([button, id]) => { const on = chosen.get(piece.id)?.[1] === id; button.setAttribute('aria-pressed', String(on)); button.lastChild.textContent = on ? 'Chosen' : id === piece.suggested ? 'Choose (suggested)' : 'Choose'; });
   for (const v of piece.versions) {
@@ -2174,6 +2191,16 @@ function clipOf(o, ref) {
   }
   return clipsOf.get(ref);
 }
+// What a phone does not play, or only at home, it gets as a copy that the panel makes. "" when there is none
+const forPhone = (about) => touch.matches && about.copies && (about.plain === false || about.heavy);
+async function copyOf(o, ref, wanted) {
+  while (wanted()) {
+    const { copy, making } = await call(query('/api/clip', { project: o.id, path: ref, copy: 1 })).catch(() => ({}));
+    if (copy || !making) return copy || '';
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  return '';
+}
 const lasts = (seconds) => `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}`;
 const silent = () => [icon('i-mute'), 'No sound'];
 function clipTile(o, clips, clip) {
@@ -2181,9 +2208,12 @@ function clipTile(o, clips, clip) {
   const twin = clips.slice(0, clips.indexOf(clip)).find((c) => c.ref === clip.ref);
   const facts = h('p', { class: 'lengths small soft' }, twin ? `The same clip as ${twin.mark}` : '');
   pic.load = async () => {
-    const { url, seconds, sound } = await clipOf(o, clip.ref);
+    const about = await clipOf(o, clip.ref);
+    const { url, seconds, sound } = about;
     // A moment from inside it: many begin in black
-    if (url) pic.prepend(h('video', { src: `${url}#t=${((seconds || 5) / 5).toFixed(1)}`, preload: 'metadata', muted: true, playsinline: true, tabindex: '-1', 'aria-hidden': 'true' }));
+    const still = (from) => { if (from) pic.prepend(h('video', { src: `${from}#t=${((seconds || 5) / 5).toFixed(1)}`, preload: 'metadata', muted: true, playsinline: true, tabindex: '-1', 'aria-hidden': 'true', onerror: (event) => event.target.remove() })); };
+    if (forPhone(about)) copyOf(o, clip.ref, () => pic.isConnected).then((copy) => still(copy || url)); // it is ready by the time you open it
+    else still(url);
     facts.prepend(...[seconds ? h('span', { class: 'num' }, lasts(seconds)) : '', sound === false ? h('span', { class: 'mute' }, silent()) : ''].filter(Boolean));
   };
   near.observe(pic);
@@ -2194,18 +2224,30 @@ function watch(o, clips, first) {
   const show = (clip) => {
     const place = h('div', { class: 'big' }, h('p', { class: 'empty' }, 'Loading the clip'));
     const mute = h('p', { class: 'mute small soft', role: 'status' });
+    const original = h('button', { class: 'btn', hidden: true, onclick: () => play(false, 'as it is') }, 'Play the original');
     const take = clip.take?.();
     zoom.replaceChildren(place, h('div', { class: 'row' }, h('div', { class: 'titled' }, h('b', {}, clip.name), mute), h('div', { class: 'acts' },
       clips.length > 1 ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Clips' }, clips.map((each) => h('button', { 'aria-pressed': String(each === clip), 'data-k': `clip-${each.mark}`, onclick: () => show(each) }, each.mark))) : '',
-      take ? h('button', { class: `btn${take.on === undefined ? ' main of-overseer' : ''}`, 'aria-pressed': take.on === undefined ? null : String(take.on), onclick: () => { take.press(); if (zoom.open) show(clip); } }, take.text) : '',
+      original, take ? h('button', { class: `btn${take.on === undefined ? ' main of-overseer' : ''}`, 'aria-pressed': take.on === undefined ? null : String(take.on), onclick: () => { take.press(); if (zoom.open) show(clip); } }, take.text) : '',
       h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => zoom.close() }, icon('i-close')))));
-    const play = async (again) => {
-      const { url, sound } = await clipOf(o, clip.ref);
-      const from = url || await picture(o, { path: clip.ref, at: 0, bytes: 0 });
+    const play = async (again, how) => {
+      const about = await clipOf(o, clip.ref);
+      const { url, sound } = about;
+      const light = how ? how === 'copy' : forPhone(about);
+      const here = () => zoom.open && place.isConnected;
+      if (light) place.replaceChildren(h('p', { class: 'empty', role: 'status' }, 'Making a copy that plays here. It takes a moment, and only the first time.'));
+      const copy = light ? await copyOf(o, clip.ref, here) : '';
+      if (!here()) return;
+      const from = copy || url || await picture(o, { path: clip.ref, at: 0, bytes: 0 });
       // The panel gives other addresses after it was closed and opened again
-      const cannot = () => { if (url && !again) { clipsOf.delete(clip.ref); play(true); } else place.replaceChildren(h('p', { class: 'empty' }, 'This clip can’t be played here')); };
+      const cannot = () => {
+        if (url && !again && !(about.plain === false && !copy)) { clipsOf.delete(clip.ref); play(true, how); }
+        else if (!light && about.copies) play(false, 'copy');
+        else place.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'This clip can’t be played on this device.'), h('p', { class: 'small' }, about.plain === false ? `It is in a format for computers.${about.copies ? '' : ' With ffmpeg on the computer that runs Overseer, the panel makes a copy that plays here.'}` : 'Its file may be damaged, or in a format that this browser does not know.')));
+      };
       if (!from) { cannot(); return; }
-      if (sound === false) mute.replaceChildren(icon('i-mute'), 'This clip was made without sound');
+      mute.replaceChildren(...[sound === false ? [icon('i-mute'), 'This clip was made without sound'] : [], copy ? [sound === false ? ' · ' : '', 'A light copy for this device'] : []].flat().filter(Boolean));
+      original.hidden = !copy || about.plain === false;
       place.replaceChildren(h('video', { controls: true, autoplay: true, playsinline: true, 'aria-label': clip.name, src: from, onerror: cannot }));
     };
     play();

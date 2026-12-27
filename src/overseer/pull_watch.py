@@ -42,6 +42,7 @@ class PullWatch:
         self.verdict: Optional[Verdict] = None
         self.alone = False  # looked at since the one under it is merged
         self.landed = ""  # what became of the story, when the run has not to take it up again
+        self.held = False  # CI cannot begin before the one under it is merged
         self.back, self.to_agent = "", True  # why it has to, and whether an agent is needed for that
         self.stuck = False  # it waits for the run to do so
         self.fixes = 0  # how often an agent went back to it already
@@ -79,12 +80,13 @@ class PullWatch:
             return Verdict(COMMENTS)
         running = sum(check.state == "running" for check in seen.checks)
         self.done, self.of = len(seen.checks) - running, len(seen.checks)
+        self.held = bool(self.upon and seen.conflicts and not seen.checks)
         self.told()
         if seen.state != "OPEN":
             return Verdict(CLOSED, pull=seen)
         if seen.head and seen.head != self.sha:
             return Verdict(ASIDE, "Somebody pushed to its branch since it was approved") if waited >= HEAD_SECONDS else None
-        if seen.conflicts and not self.alone:  # with what was merged under it that is only how it looks, until both are together
+        if seen.conflicts and not (seen.checks and self.upon):  # with what was merged under it that is only how it looks, until both are together
             return Verdict(CONFLICTS, pull=seen)
         if seen.checks and not running:
             return self._of(seen)

@@ -28,7 +28,7 @@ from .about import Models, Text, instructions_of, models_of, read_text, skills_o
 from .accounts import account_of, end_plan, ended_plans, login_answered, login_command, lost_logins, renew_plan
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
-from .clips import Clips, about_clip, part_of
+from .clips import Clips, Copies, about_clip, part_of
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
 from .forge import home_of
@@ -42,7 +42,7 @@ from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
-from .preflight import build_provider_env
+from .preflight import build_provider_env, find_executable
 from .router import held_until, select_provider
 from .signed_in import signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
@@ -1089,6 +1089,8 @@ class Panel:
     def __init__(self, roots: List[pathlib.Path], alerts: Optional[Alerts] = None) -> None:
         self.alerts = alerts or Alerts()
         self.clips = Clips()
+        home = user_state_dir()
+        self.copies = Copies(home / "clips" if home else None)
         self.updates = Updates()
         self._projects: Dict[str, Project] = {}
         self._lock = threading.Lock()
@@ -1204,7 +1206,9 @@ class Panel:
             return project.media(query.get("id", ""), query.get("story", ""), query.get("question", ""))
         if path == "/api/clip":
             clip = project.clip(query.get("path", ""))
-            return {"url": self.clips.address(clip), **about_clip(clip)}
+            ffmpeg = find_executable("ffmpeg", os.environ.get("PATH"), project.root)
+            copy, making = self.copies.of(clip, ffmpeg) if query.get("copy") == "1" else (None, False)
+            return {"url": self.clips.address(clip), **about_clip(clip), "copies": bool(ffmpeg), "copy": self.clips.address(copy) if copy else "", "making": making}
         if path == "/api/commit":
             return project.commit(query.get("sha", ""))
         if path == "/api/since":

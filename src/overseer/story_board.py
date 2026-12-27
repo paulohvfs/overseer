@@ -234,7 +234,9 @@ def _in_ci(doing: Doing, number: int) -> str:
     if one.get("back"):
         return f"{plain_line(one['back'])}. {'It goes to CI again' if one.get('agent') is False else 'An agent goes back to it'} after the story that is built now"
     waits = f", and pull request {doing.ahead[at - 1]['pull']} goes first" if at and doing.in_order and one["of"] == one["done"] else ""
-    return f"{one['done']} of {plural(one['of'], 'check')} finished{waits}" if one.get("of") else "CI is about to begin"
+    if one.get("of"):
+        return f"{one['done']} of {plural(one['of'], 'check')} finished{waits}"
+    return f"CI begins once pull request {doing.ahead[at - 1]['pull']} is merged" if at and one.get("waits") else "CI is about to begin"
 
 
 def asked_by(story: Mapping[str, Any]) -> Mapping[str, Any]:

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from unittest import mock
 
 from overseer import live, pull_watch, story_loop
@@ -70,6 +70,7 @@ class FakeGitHub:
         self.hidden: Tuple[str, ...] = ()
         self.stacks = True
         self.needs_checks = False  # by the rules of the repository, on the last commit
+        self.ran: Set[str] = set()  # the commits that CI began with: it does not, as long as there is a conflict
         self.slow = 0  # how many looks it takes to see that a pull request has no conflict any more
         self.merged_heads: List[str] = []
         self.withdrawn: List[int] = []
@@ -80,12 +81,22 @@ class FakeGitHub:
     def open(self, *, branch: str, base: str, title: str, body: str) -> Pull:
         number = next((n for n, p in self.pulls.items() if p["branch"] == branch and p["state"] == "OPEN"), len(self.pulls) + 1)
         self.pulls.setdefault(number, {"branch": branch, "base": base, "title": title, "body": body, "state": "OPEN", "merged": ""})
+        self.begin(self.pulls[number], git(self.origin, "rev-parse", f"refs/heads/{branch}", check=False))
         return Pull(number, f"https://github.com/a/b/pull/{number}")
+
+    def begin(self, pull: Dict[str, object], head: str) -> bool:
+        """CI begins with that commit, unless there is a conflict."""
+        clash = bool(head and pull["state"] == "OPEN" and self.clash(pull, head))
+        if not clash:
+            self.ran.add(head)
+        return clash
 
     def look(self, number: int) -> Pull:
         pull = self.pulls[number]
         head = git(self.origin, "rev-parse", f"refs/heads/{pull['branch']}", check=False)
-        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), self.checks(number, head), self.conflicts() or bool(head and pull["state"] == "OPEN" and (self.clash(pull, head) or self.still(pull))))  # type: ignore[arg-type]
+        clash = self.begin(pull, head) or (pull["state"] == "OPEN" and self.still(pull))
+        checks = self.checks(number, head) if head in self.ran else ()
+        return Pull(number, f"https://github.com/a/b/pull/{number}", str(pull["state"]), head, str(pull["merged"]), checks, self.conflicts() or clash)  # type: ignore[arg-type]
 
     def still(self, pull: Dict[str, object]) -> bool:
         left = pull.get("stale")
@@ -128,6 +139,7 @@ class FakeGitHub:
         made = git(self.origin, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit-tree", tree, "-p", sha, "-p", merged, "-m", "Bring them together [skip ci]")
         git(self.origin, "update-ref", f"refs/heads/{branch}", made, sha)
         self.pulls[number]["stale"] = self.slow
+        self.ran.add(made)
         return made
 
     def withdraw(self, number: int, branch: str, _why: str) -> None:
@@ -941,7 +953,7 @@ class TestTheNextOneMeanwhile(StoryCase):
         self.when_second = lambda h: there.append((h.repo / "light-the-pier.txt").exists())
         self.go(always=True)
         self.assertEqual(self.status(), {"Light the pier": "done", "Ring the bell": "done"}, self.h.notices())
-        self.assertEqual(self.shown, [[{"story": 1, "pull": 1, "done": 1, "of": 2, "back": "", "agent": True}]])
+        self.assertEqual(self.shown, [[{"story": 1, "pull": 1, "done": 1, "of": 2, "back": "", "agent": True, "waits": False}]])
         self.assertEqual((there, self.built()), ([True], ["Light the pier", "Ring the bell"]))
         self.assertEqual(self.seen_in, {1: ["feat: light the pier"], 2: ["feat: ring the bell"]})  # and nothing of the first a second time
         self.assertEqual(git(self.h.origin, "log", "--format=%s", "-2", "main").splitlines(), ["Ring the bell", "Light the pier"])

@@ -10,10 +10,11 @@ import shutil
 import tempfile
 import unittest
 from typing import Any, Dict, List, Tuple
+from unittest import mock
 
 from overseer.media import Gallery, has_media, packed_file
 
-from .helpers import Harness, git, implement_then_approve
+from .helpers import Harness, git, implement_then_approve, system_path, wait_for
 from .test_clips import mp4
 from .test_panel import PanelCase
 
@@ -169,6 +170,24 @@ class TestInThePanel(PanelCase):
         reply = connection.getresponse()
         return reply.status, reply.read(), dict(reply.getheaders())
 
+    def test_a_copy_for_a_phone_has_an_address_of_its_own(self) -> None:
+        clip = self.h.repo.resolve() / "a.mp4"
+        clip.write_bytes(mp4(b"vide"))
+        self.decide([{"id": "cut", "title": "Which cut?", "options": [{"id": "a", "text": "This", "media": "a.mp4"}]}])
+        self.get("media", id="cut")
+        tools = self.h.repo.parent / "tools"
+        tools.mkdir()
+        (tools / "ffmpeg").write_text('#!/bin/sh\nfor last; do :; done\nprintf light > "${last#file:}"\n', encoding="utf-8")
+        (tools / "ffmpeg").chmod(0o755)
+        with mock.patch.dict("os.environ", {"PATH": f"{tools}:{system_path()}"}):
+            self.assertEqual({k: v for k, v in self.get("clip", path=str(clip)).items() if k in ("copies", "copy")}, {"copies": True, "copy": ""})
+            self.assertTrue(wait_for(lambda: bool(self.get("clip", path=str(clip), copy="1")["copy"])))
+            told = self.get("clip", path=str(clip), copy="1")
+        self.assertNotEqual(told["url"], told["copy"])
+        self.assertEqual((self.fetch(told["copy"])[:2], self.fetch(told["url"])[1]), ((200, b"light"), clip.read_bytes()))
+        with mock.patch.dict("os.environ", {"PATH": str(self.h.repo.parent / "none")}):
+            self.assertFalse(self.get("clip", path=str(clip))["copies"])
+
     def test_a_clip_that_a_decision_shows_is_sent_in_parts_without_the_key(self) -> None:
         clip = self.h.repo.resolve() / "a.mp4"
         clip.write_bytes(mp4(b"vide"))
@@ -179,6 +198,7 @@ class TestInThePanel(PanelCase):
         self.assertEqual((told["seconds"], told["sound"]), (90.0, False))
         code, body, headers = self.fetch(told["url"])
         self.assertEqual((code, body, headers["Content-Type"], headers["Accept-Ranges"], headers["Cache-Control"]), (200, clip.read_bytes(), "video/mp4", "bytes", "no-store"))
+        self.assertEqual((told["plain"], told["heavy"], told["copy"], told["making"]), (None, False, "", False))
         size = len(body)
         code, part, headers = self.fetch(told["url"], Range="bytes=4-11")
         self.assertEqual((code, part, headers["Content-Range"]), (206, body[4:12], f"bytes 4-11/{size}"))
