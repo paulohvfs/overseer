@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/overseer-panel.png" alt="The panel of Overseer: one character per agent with its account and quotas, the current step, the new drawings of a story, and what waits for an answer" width="100%" />
+  <img src="docs/overseer-panel.png" alt="The overview of the panel: two questions that need an answer, two stories under way with the agent at each, what was merged today, and how much of its 5 hours and of its week each agent has used" width="100%" />
 </p>
 
 ## What it does
@@ -63,17 +63,17 @@ In a new project the panel asks three things: who works there, how your tests ar
 **In the browser, as an app on your computer, and on your phone**, see who works on what, talk to an agent while it works, read what was done while you were away, write epics and stories, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
 
 <p align="center">
-  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories on a board: one that waits for another, one that is being built, one that needs an answer, and those that are merged" width="100%" />
+  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories on a board: one that waits for another, three that can start, two that are being reviewed, and one that needs an answer" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/overseer-phone.png" alt="The panel on a phone: what was done while you were away, the board of the stories, and a question with two drawings to choose from" width="100%" />
+  <img src="docs/overseer-phone.png" alt="The panel on a phone: the overview, the board of the stories, and a question with two drawings to choose from" width="100%" />
 </p>
 
 <details>
 <summary>It also has a playful look, with drawn mascots that dress for the job</summary>
 <p align="center">
-  <img src="docs/overseer-playful.png" alt="The same page in the playful look: the drawn mascots next to what each agent has left, the one at work with the hat and the tool of its role" width="100%" />
+  <img src="docs/overseer-playful.png" alt="The same page in the playful look: the drawn mascots next to what each agent has left, those at work with the hat and the tool of their role" width="100%" />
 </p>
 </details>
 
