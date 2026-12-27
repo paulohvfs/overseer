@@ -726,7 +726,7 @@ const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h
 function drawCrew(o) {
   paint(parts.crew, [o.id, o.agents.map((a) => [a.name, a.state, a.role, a.login, a.quota, a.next]), o.limits, look], () => [h('h2', {}, h('a', { href: link(o.id, TEAM), 'data-k': 'crew' }, 'Agents')), h('ul', {}, o.agents.map((a) => {
     const all = a.state === 'gone' || a.state === 'away' ? [] : windowsOf(a.quota, o.limits), at = a.quota.back_at;
-    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : 'Not known yet';
+    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : 'Not known yet';
     return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), says ? h('span', { class: 'num small' }, says) : '', all.length ? h('span', { class: 'wins' }, all.map(([key, name, w]) => h('span', { class: 'win' }, h('span', {}, name), h('span', { class: 'num' }, w ? `${w.used.toFixed(0)}%` : 'Not known'), barOf(w ? w.used : 0, w && w.used >= o.limits[key] ? 'full' : '')))) : ''));
   }))]);
 }

@@ -238,7 +238,9 @@ def _devin_models(config: OverseerConfig, env: Dict[str, str]) -> Models:
         family, effort = split_agy_model(name)
         if effort:
             maker = variant.get("of") or {}
-            called = str(maker.get("family_label") or "") if maker.get("family_uid") == family else ""
+            if maker and str(maker.get("family_uid")).replace(".", "-") != family:
+                continue  # one of the hundreds that it makes out of others, such as a pair of two models or a faster one
+            called = str(maker.get("family_label") or "")
             free = ", free" if str(variant.get("cost_tier")).lower() == "free" else ""
             families.setdefault(family, {"id": family, "label": f"{called or plain_model(family)}{free}", "efforts": []})["efforts"].append(effort)
     for entry in families.values():

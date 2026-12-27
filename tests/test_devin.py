@@ -191,6 +191,14 @@ class TestWhatItHas(Here):
         self.tell("models", models(swe_2_1="Free"))
         self.assertEqual([(m["id"], m["label"]) for m in models_of("devin", self.config, self.env)], [("swe-2-1", "SWE-2.1, free"), ("claude-opus-5-6", "Claude Opus 5.6")])
         self.assertEqual(plain_model("swe-2-1"), "SWE-2.1")
+
+    def test_what_it_makes_out_of_other_models_is_not_in_the_list(self) -> None:
+        def family(uid: str, label: str, *names: str) -> dict:  # type: ignore[type-arg]
+            return {"family_label": label, "family_uid": uid, "variants": [{"model_uid": name, "cost_tier": "High cost"} for name in names]}
+
+        told = [family("claude-opus-4.8", "Claude Opus 4.8", "claude-opus-4-8-low", "claude-opus-4-8-fast-low"), family("fusion", "Fusion", "fusion-claude-opus-4-8-sidekick-swe-2-high")]
+        self.tell("models", json.dumps({"families": told}))
+        self.assertEqual([(m["id"], m["label"], m["efforts"]) for m in models_of("devin", self.config, self.env)], [("claude-opus-4-8", "Claude Opus 4.8", ["low"])])
         self.assertEqual(get_specialist("review").describe_for("devin"), "SWE-2.1/high")
 
     def test_it_reads_what_the_user_wrote_for_claude_code_until_its_settings_say_no(self) -> None:
