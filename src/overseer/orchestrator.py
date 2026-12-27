@@ -2852,7 +2852,7 @@ class Overseer:
                 if (profile.write_access or profile.requires_cross_review) and result.status not in UNMEASURED_ENDS and not asked_only:
                     ended = self._now()
                     if prov in told and told[prov].account:
-                        costs.ended(told[prov].measured_as, job_of(profile.role), ended)
+                        costs.ended(told[prov].measured_as, job_of(profile.role), ended, began=began)
                     if before:
                         self._unmeasured[prov] = costs.Turn(job_of(profile.role), before, began, ended)
                         self.quotas(pf)

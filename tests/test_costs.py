@@ -34,6 +34,7 @@ class CostsCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
         env.start()
         self.addCleanup(env.stop)
+        self.measured = 0
 
 
 class TestMeasuring(CostsCase):
@@ -42,7 +43,9 @@ class TestMeasuring(CostsCase):
     def took(self, job: str, five_hour: float, weekly: float) -> None:
         before = {name: (10.0, ends) for name, ends in self.ENDS.items()}
         after = {"five_hour": (10.0 + five_hour, self.ENDS["five_hour"]), "weekly": (10.0 + weekly, self.ENDS["weekly"])}
-        costs.learn("me", Turn(job, before, NOW, NOW + 60), after)
+        began = NOW + self.measured * 120
+        self.measured += 1
+        costs.learn("me", Turn(job, before, began, began + 60), after)
 
     def test_it_is_the_average_of_each_job(self) -> None:
         for used in (4, 8):
@@ -60,6 +63,44 @@ class TestMeasuring(CostsCase):
         found = costs.usual("me")
         self.assertAlmostEqual(found["build"].weekly or 0, 3 * 1 / 18)
         self.assertAlmostEqual(found["review"].weekly or 0, 1.5 * 1 / 18)
+
+    def test_when_a_turn_began_is_kept(self) -> None:
+        costs.learn("me", Turn("build", {"five_hour": (10.0, 1000)}, 10, 110), {"five_hour": (12.0, 1000)})
+        costs.ended("me", "review", 210, began=150)
+        self.assertEqual(costs._turns("me")[0]["began"], 10)
+        self.assertEqual(costs._kept("me", "ended")[0]["began"], 150)
+
+    def test_two_turns_at_the_same_time_share_what_they_took(self) -> None:
+        for job, began, ended in (("build", 0, 100), ("review", 50, 150)):
+            costs._keep("me", "turns", {"job": job, "at": ended, "began": began, "did": True, "five_hour": 6.0})
+        found = costs.usual("me")
+        self.assertEqual((found["build"].five_hour, found["review"].five_hour), (4.5, 4.5))
+
+    def test_a_turn_that_only_ended_counts_for_the_sharing(self) -> None:
+        costs._keep("me", "turns", {"job": "build", "at": 100, "began": 0, "did": True, "five_hour": 6.0})
+        costs.ended("me", "review", 150, began=50)
+        self.assertEqual(costs.usual("me")["build"].five_hour, 4.5)
+
+    def test_the_same_turn_is_not_two_for_the_sharing(self) -> None:
+        measured = {"job": "build", "at": 100, "began": 0, "did": True, "five_hour": 6.0}
+        costs._keep("me", "turns", measured)
+        costs._keep("me", "ended", {"job": "build", "at": 100, "began": 0})
+        costs._keep("me", "turns", {"job": "review", "at": 150, "began": 50, "did": True, "five_hour": 6.0})
+        self.assertEqual(costs.usual("me")["build"].five_hour, 4.5)
+
+    def test_turns_of_an_older_version_do_not_count_for_the_sharing(self) -> None:
+        costs._keep("me", "ended", {"job": "build", "at": 100})
+        costs._keep("me", "turns", {"job": "review", "at": 150, "began": 50, "did": True, "five_hour": 6.0})
+        self.assertEqual(costs.usual("me")["review"].five_hour, 6.0)
+
+    def test_the_week_keeps_the_measured_ratio_to_the_5_hours(self) -> None:
+        for job, began, ended, weekly in (("build", 0, 100, 1.0), ("review", 50, 150, 3.0)):
+            costs._keep("me", "turns", {"job": job, "at": ended, "began": began, "did": True, "five_hour": 6.0, "weekly": weekly})
+        costs._keep("me", "ended", {"job": "build", "at": 200, "began": 100})
+        found = costs.usual("me")
+        self.assertEqual((found["build"].five_hour, found["review"].five_hour), (4.5, 3.0))
+        self.assertAlmostEqual(found["build"].weekly or 0, 1.5)
+        self.assertAlmostEqual(found["review"].weekly or 0, 1.0)
 
     def test_what_an_older_version_measured_counts_until_there_is_enough(self) -> None:
         for n in range(costs.KEPT_TURNS):  # it also kept the turns that did nothing
@@ -165,7 +206,7 @@ class TestEachGetsAPart(CostsCase):
     def test_the_last_turns_are_kept_also_when_nobody_tells_what_they_took(self) -> None:
         for at in range(costs.KEPT_TURNS + 5):
             costs.ended("me", "review", NOW + at)
-        costs.ended("me", "build", NOW)
+        costs.ended("me", "build", NOW, began=NOW - 60)
         costs.learn("me", Turn("build", {"five_hour": (10.0, NOW + HOUR)}, NOW - 60, NOW), {"five_hour": (12.0, NOW + HOUR)})  # the same one
         found = costs.lately("me")
         self.assertEqual((found["build"], len(found["review"]), found["review"][-1]), ([NOW], costs.KEPT_TURNS, NOW + costs.KEPT_TURNS + 4))

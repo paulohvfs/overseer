@@ -46,6 +46,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - The overview does not warn that the list of decisions is not valid while an agent is at work in it, such as when it resolves a conflict there.
 - When only stories that wait for you are left, the run says so once. It said it twice.
 - Turns that only say that they wait for you do not count in what a build of an agent usually takes. They made a build look cheaper than it is.
+- Turns of the same account that run at the same time share what was used in that time. Each one counted all of it, so with two stories at once a build looked almost twice as expensive as it is.
 - When every agent is at its limit, the run goes on seconds after the first limit starts again. It could take up to 10 minutes to see it.
 - With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.
 - When you choose more agents at the same time, the next one begins at once. It waited until the story that was being built was done.
