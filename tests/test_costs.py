@@ -19,7 +19,7 @@ from overseer.quotas import ProviderQuota, WindowQuota
 from overseer.router import select_provider
 from overseer.words import why
 
-from .helpers import NOW, Harness, implement_then_approve, write_claude_quota, write_codex_quota
+from .helpers import NOW, Harness, implement_then_approve, reply, write_claude_quota, write_codex_quota
 from .test_panel import PanelCase
 
 HOUR = 3600.0
@@ -60,6 +60,15 @@ class TestMeasuring(CostsCase):
         found = costs.usual("me")
         self.assertAlmostEqual(found["build"].weekly or 0, 3 * 1 / 18)
         self.assertAlmostEqual(found["review"].weekly or 0, 1.5 * 1 / 18)
+
+    def test_what_an_older_version_measured_counts_until_there_is_enough(self) -> None:
+        for n in range(costs.KEPT_TURNS):  # it also kept the turns that did nothing
+            costs._keep("me", "turns", {"job": "build", "at": NOW + n, "five_hour": 1.0, "weekly": 0.0})
+        for _ in range(costs.ENOUGH_TURNS - 1):
+            self.took("build", 11, 1)
+        self.assertEqual(costs.usual("me")["build"].five_hour, 3.0)  # 16 of 1, and 4 of 11
+        self.took("build", 11, 1)
+        self.assertEqual(costs.usual("me")["build"].five_hour, 11.0)
 
     def test_turns_that_took_nothing_that_shows_say_nothing(self) -> None:
         self.took("build", 0, 0)
@@ -211,6 +220,25 @@ class TestInARun(CostsCase):
         self.assertEqual(found["claude"], {})
         did = {name: {job: len(times) for job, times in q.lately.items()} for name, q in h.ov.quotas(wait=True).items()}
         self.assertEqual((did["codex"]["build"], did["antigravity"]["review"], did["claude"]), (1, 1, {}))
+
+
+    def test_a_turn_that_only_waits_for_the_user_is_not_what_a_build_takes(self) -> None:
+        used, asks = [15.0], [False]
+
+        def works(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            used[0] += 1
+            write_codex_quota(h.home, used[0], 21.0)
+            h.clock += 120
+            if asks[0]:
+                h.ov.decisions.items_path.write_text('[{"id": "beam", "title": "Which beam?"}]', encoding="utf-8")
+            return reply(provider, role, out, "OVERSEER_NEXT: PAUSE_FOR_USER: which beam?\n")
+
+        h = Harness(self.root, works)
+        for asks[0], turns in ((False, 0), (True, 1), (True, 1)):  # one that asks something did its work, and the next one finds it there
+            with self.subTest(asks=asks[0], turns=turns):
+                h.run(max_steps=1)
+                self.assertEqual(h.calls[-1], ("codex", "implement"))
+                self.assertEqual(len(h.ov.quotas(wait=True)["codex"].lately.get("build", [])), turns)
 
 
 class TestInThePanel(PanelCase):

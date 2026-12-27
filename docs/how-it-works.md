@@ -6,7 +6,7 @@ Overseer reads live usage from Claude Code, Codex, Antigravity and OpenCode, com
 
 Each one gets a part of the work as large as that: with room for three reviews in one and for one in another, the second does one of four. The last 20 turns of each kind count, in every repository that uses the account. One that never worked gets a turn soon, and its cost is known from then on. A second review of the same work stays with the agent that sent it back, and a fix with the one that wrote it.
 
-For that it measures what each turn takes: the usage after it, less the usage before. A build may take 3% of the 5 hours of one subscription and more than half of those of another, and a review usually takes less, so the two are measured apart. The average of the last 20 of each counts, for the account, in every repository. Until an agent has done one, it counts as the average of the others. Work that you do with the same account at the same time is counted too.
+For that it measures what each turn takes: the usage after it, less the usage before. A build may take 3% of the 5 hours of one subscription and more than half of those of another, and a review usually takes less, so the two are measured apart. The average of the last 20 of each counts, for the account, in every repository. A turn that changed nothing and only says that it waits for you does not count. Until an agent has done one, it counts as the average of the others. Work that you do with the same account at the same time is counted too.
 
 When one more build would take an agent past a limit, it only gets reviews, until that quota begins again. If nobody else can build, it still does. One whose builds take a whole window builds when a new one begins.
 
@@ -39,6 +39,7 @@ The loop has no step limit unless you pass `--max-steps`. See also [when no othe
 With one provider installed, or with quota left only on providers that wrote part of the work, the loop goes on by itself:
 
 - One of those providers reviews the commit, in a new, read-only session that does not get the conversation in which the work was done. The one that wrote last is chosen only when no other can.
+- When none of them can either, because of its limits or because you chose that it does not review, a nonstop run waits for the first one that is back. What is built stays as it is, and nobody builds it again. Letting an agent review on the Agents page, or turning cross-review off, ends the wait.
 - Overseer decides this again at each review. As soon as a provider that wrote none of the work has quota again, that one reviews.
 - When such a review starts, and when it approves, Overseer says that the reviewer wrote the work. The verify command runs as always.
 - It is weaker than a cross-review: a model tends to miss its own mistakes. What was approved this way is not reviewed again later.

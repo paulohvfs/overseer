@@ -116,6 +116,7 @@ PANEL_POLL_SECONDS = 0.5
 QUOTA_LOOK_SECONDS = 600.0
 BACK_MARGIN_SECONDS = 5.0  # after a limit starts again
 FRUITLESS_REST_SECONDS = 1800.0
+MAX_REST_SECONDS = 7200.0  # when agents wait for the user: an answer ends the rest, and until then a round finds nothing new
 WAIT_TICK_SECONDS = 5.0
 # How a turn ends that says nothing of what one usually takes.
 UNMEASURED_ENDS = ("STEERED", "CRASH", "TIMEOUT", "AUTH_ERROR", "PLAN_ENDED")
@@ -773,6 +774,11 @@ class Overseer:
             turn["authors"] = sorted({*turn["authors"], *still_open["authors"]})
         return turn
 
+    @staticmethod
+    def _stopped_for_user(result: ProviderResult, out_path: pathlib.Path) -> bool:
+        said = out_path.read_text(encoding="utf-8", errors="ignore") if out_path.is_file() else ""
+        return result.status in ("BLOCKED", "NEEDS_CONTEXT") or parse_control_signal(said)[0] == "PAUSE_FOR_USER"
+
     def _track_turn(self, turn: Dict[str, Any]) -> List[str]:
         """Compares the tree, HEAD and the branches with what they were before a turn, and closes it.
 
@@ -786,11 +792,13 @@ class Overseer:
         uncommitted = self._user_edits(before, head_before, in_doubt=True) if before else set()
         known = set(self.store.get_agent_commits())
         after = self._tree_snapshot()
+        turn["changed"] = before is None or after != before
         try:
             head = self._hold_new_commits(head_before, authors, turn)
             told = bool(head) or not head_before or self._git("rev-parse", "--verify", "--quiet", "HEAD")[0] == 1  # no commit yet
         except GitDidNotAnswer:
             head, told = self.head_sha(), False
+        turn["changed"] |= head != head_before
         # What the user had not committed and is not there any more: the agent may have moved it.
         gone = {p: before[p] for p in uncommitted if before[p] != "D" and p not in (after or ())} if before else {}
         missing = self._gone_from_disk(gone)  # the others are clean: committed where they are, or taken back
@@ -1831,6 +1839,14 @@ class Overseer:
         """Whether `verify_command` runs before a commit is reviewed, and not only in the CI of its pull request."""
         return self.config.run_verify and bool(self.config.verify_command.strip()) and not (self._story_loop and self._story_loop.checks_in_ci)
 
+    def _only_to_review(self) -> str:
+        """Who built what this story has, when only its review is missing: an earlier run ended before that, or nobody could
+        do it. An agent that builds would find nothing to do."""
+        if not self._story or not self._story.is_built(self.head_sha()) or self._dirty_agent_paths():
+            return ""
+        authors = self._unapproved_authors()
+        return authors[-1] if authors else ""
+
     def _tell_team(self, *, review: bool, color: bool) -> None:
         """What the user chose in the panel holds for the terminal too, where nothing else shows it."""
         team = load_team(self.repo_root)
@@ -2754,6 +2770,7 @@ class Overseer:
                     return interrupted(prov, "stopped, as you asked")
                 # With the turn before this one still to be read, nobody can tell what each of them took.
                 before = told[prov].windows() if self._unmeasured.pop(prov, None) is None and prov in told else {}
+                open_before = set(map(_question_digest, self.decisions.load_items()))
                 began = self._now()
                 try:
                     self.store.set_open_turn(turn)
@@ -2768,7 +2785,7 @@ class Overseer:
                         log=self.session.log_name(log_path),
                         why=reason,
                         listens=adapters[prov].listens,
-                        asked=[_question_digest(item) for item in self.decisions.load_items()],
+                        asked=sorted(open_before),
                         **({"step": autonomous_step} if autonomous_step is not None else {}),
                         **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
                     )
@@ -2817,7 +2834,8 @@ class Overseer:
                 if made:
                     self._emit(format_notice(f"The turn left a Git repository of its own inside this one: {_name_paths(made)}", kind="warn", more="It stays out of the commits, and nobody reviews it", color=color))
                 set_terminal_title(f"Overseer · {name_of(prov)}", self.out)
-                if (profile.write_access or profile.requires_cross_review) and result.status not in UNMEASURED_ENDS:
+                asked_only = profile.write_access and not turn["changed"] and set(map(_question_digest, self.decisions.load_items())) <= open_before and self._stopped_for_user(result, out_path)
+                if (profile.write_access or profile.requires_cross_review) and result.status not in UNMEASURED_ENDS and not asked_only:
                     ended = self._now()
                     if prov in told and told[prov].account:
                         costs.ended(told[prov].measured_as, job_of(profile.role), ended)
@@ -3327,7 +3345,8 @@ class Overseer:
                 fruitless = 0
                 on_time = self._wait_for_quota()
             elif fruitless >= 2:
-                on_time = self._wait_for_next_round(FRUITLESS_REST_SECONDS, "Two rounds in a row brought no commit", "fruitless")
+                rest = min(FRUITLESS_REST_SECONDS * 2 ** (fruitless - 2), MAX_REST_SECONDS) if self._waits_for else FRUITLESS_REST_SECONDS
+                on_time = self._wait_for_next_round(rest, "Two rounds in a row brought no commit", "fruitless")
             if not on_time or not self._goes_on():
                 break
             if len(self.decisions.open_and_answered()[1]) != answers:
@@ -3364,24 +3383,92 @@ class Overseer:
         # With nobody to work there is time to wait for what the CLIs say of their quota.
         return bool(self.current_route(self.quotas(wait=True), self._now())[0].provider)
 
-    def _back(self) -> Dict[str, float]:
-        """When each agent that builds can work again, as far as that is known."""
+    def _back(self, role: str = "implement") -> Dict[str, float]:
+        """When each agent that may do this can work again, as far as that is known."""
         now = self._now()
         locked = self.store.failed_logins(now)  # back when the user logs in, and not when the next try is due
-        quotas = load_team(self.repo_root).quotas_for("implement", self.quotas())
+        quotas = load_team(self.repo_root).quotas_for(role, self.quotas())
         return {name: at for name, quota in quotas.items() if name not in locked and (at := quota.back_at(now)) is not None}
 
-    def _first_back(self) -> str:
+    def _first_back(self, role: str = "implement") -> str:
         """Who can work before the others, when nobody can now, or nothing when that is not known."""
-        now, back = self._now(), self._back()
+        now, back = self._now(), self._back(role)
         if not back:
             return ""
         first = min(back, key=lambda name: back[name])
         return f"{name_of(first)} is back {when(back[first], now)}"
 
+    def _pick_reviewer(self, role: str, authors: List[str], sent_back_by: str) -> RouteDecision:
+        """Who sent it back knows what it asked for, so it goes first. Those that wrote in it go last. When there is nobody,
+        the CLIs are asked for what they have left now."""
+        for wait in (False, True):
+            quotas = load_team(self.repo_root).quotas_for(role, self.quotas(wait=wait))
+            same = {name: quota for name, quota in quotas.items() if name == sent_back_by}
+            decision = select_provider(role, same, exclude=authors, now=self._now())
+            if not decision.provider:
+                decision = select_provider(role, quotas, exclude=authors, now=self._now())
+            if not decision.provider:
+                decision = self._pick_author(role, quotas, authors, now=self._now())
+            if decision.provider:
+                break
+        return decision
+
+    def _review(
+        self, request: Callable[[], str], *, role: str, authors: List[str], sent_back_by: str, wanted: Callable[[], bool], color: bool
+    ) -> Optional[TurnOutcome]:
+        """The turn of a reviewer. When nobody can take it, a run that goes on by itself waits for one: what is built stays
+        built, and another turn of its author would find nothing to do. None when there is no review in the end."""
+        told, since = "", time.monotonic()
+        while True:
+            chosen = self._pick_reviewer(role, authors, sent_back_by)
+            if chosen.provider:
+                outcome = self.ask(
+                    request(),
+                    role=role,
+                    forced_provider=chosen.provider,
+                    forced_reason="no other provider is left" if chosen.provider in authors else f"cross-review (implementer: {', '.join(authors)})",
+                    record_user_turn=False,
+                    exclude_providers=authors,
+                    gate_turn="review",
+                )
+                if not (outcome.nobody and self._goes_on()) or self._pick_reviewer(role, authors, sent_back_by).provider:
+                    return outcome
+                since = time.monotonic()  # its quota ended in the middle of it, and it was the last one
+            elif not self._goes_on():
+                back = self._first_back(role)
+                self._emit(format_notice(f"Paused: {chosen.reason}{f'. {back}' if back else ''}", kind="warn", color=color))
+                return None
+            told = self._wait_for_reviewer(role, authors, sent_back_by, wanted, told, since)
+            if not (self._goes_on() and wanted()):
+                return None
+
+    def _wait_for_reviewer(self, role: str, authors: List[str], sent_back_by: str, wanted: Callable[[], bool], told: str, since: float) -> str:
+        """Until somebody can review, or the user wants no review any more. Returns what was told of it."""
+        team, looked = load_team(self.repo_root), time.monotonic()
+
+        def helped() -> bool:
+            nonlocal looked
+            if load_team(self.repo_root) != team or not wanted():
+                return True
+            if time.monotonic() - looked < QUOTA_LOOK_SECONDS:
+                return False
+            looked = time.monotonic()
+            return bool(self._pick_reviewer(role, authors, sent_back_by).provider)
+
+        back = self._back(role)
+        first = min(back, key=lambda name: back[name], default="")
+        why = f"Nobody can review before {name_of(first)} is back" if first else "Nobody can review now"
+        news = f"Nobody can review now. {self._first_back(role) or f'Overseer looks again every {span(QUOTA_LOOK_SECONDS)}'}"
+        seconds = max(back[first] - self._now() + BACK_MARGIN_SECONDS, BACK_MARGIN_SECONDS) if first else QUOTA_LOOK_SECONDS
+        self._wait_for_next_round(seconds, why, "review", news if news != told else "", since, helped=helped)
+        return "" if self._asked_to_try else news
+
     @contextlib.contextmanager
     def _listening(self) -> Iterator[LiveTerminalInput]:
         """What is typed meanwhile is about what runs."""
+        if self._live_input is not None:  # in the middle of a step, which listens already
+            yield self._live_input
+            return
         with LiveTerminalInput(self._typed_live, on_buffer_change=self._redraw_spinner) as live:
             self._live_input = live
             try:
@@ -3527,14 +3614,19 @@ class Overseer:
                     self._steps += 1
                     name = f"Step {step}" if max_steps is None else f"Step {step} of {max_steps}"
                     self._emit(Notice.of(format_rule(name, tail=clock(self._now(), self._now()), cols=self._cols(), color=color), f"{name} started", about="step"))
-                    outcome = self.ask(
-                        step_goal,
-                        autonomous_step=step,
-                        record_user_turn=record_turn,
-                        prefer_providers=writers(),
-                        given=queued,
-                        **(self._choice_of_user(queued[0]) if queued else {}),
-                    )
+                    built_by = self._only_to_review() if step == 1 and not queued else ""
+                    if built_by:
+                        self._emit(format_notice("It is built already, so it goes on with the review", kind="info", color=color))
+                        outcome = TurnOutcome(ok=True, provider=built_by, response_text="", status="DONE", control_signal="DONE")
+                    else:
+                        outcome = self.ask(
+                            step_goal,
+                            autonomous_step=step,
+                            record_user_turn=record_turn,
+                            prefer_providers=writers(),
+                            given=queued,
+                            **(self._choice_of_user(queued[0]) if queued else {}),
+                        )
                     outcomes.append(outcome)
 
                     self._tell_answer(outcome, color=color)
@@ -3648,18 +3740,10 @@ class Overseer:
                                 rev_role = "re_review" if rejections else "review"
                                 authors = self._unapproved_authors() or [impl_provider]
                                 authors = sorted(authors, key=lambda name: name == impl_provider)  # who wrote last goes last
-                                quotas = load_team(self.repo_root).quotas_for(rev_role, self.quotas())
-                                same = {name: quota for name, quota in quotas.items() if name == sent_back_by}  # it knows what it asked for
-                                rev_dec = select_provider(rev_role, same, exclude=authors, now=self._now())
-                                if not rev_dec.provider:
-                                    rev_dec = select_provider(rev_role, quotas, exclude=authors, now=self._now())
-                                if not rev_dec.provider:
-                                    rev_dec = self._pick_author(rev_role, quotas, authors, now=self._now())
-                                if not rev_dec.provider:
-                                    self._tell_pause(rev_dec.reason, nobody=True, color=color)
-                                    break
-                                rev_out = self.ask(
-                                    build_review_request(
+                                if self._story:
+                                    self._story.waits_for_review(judged_sha)
+                                rev_out = self._review(
+                                    lambda: build_review_request(
                                         task=step_goal.replace(goal, self._story.goal(review=True)) if self._story else step_goal,
                                         extra_rule=self._story.review_rule() if self._story else "",
                                         target=self._review_target(judged_sha),
@@ -3669,13 +3753,11 @@ class Overseer:
                                         left=self._story.left() if self._story else (),
                                         said=said_meanwhile,
                                     ),
-                                    role=rev_role,
-                                    forced_provider=rev_dec.provider,
-                                    forced_reason="no other provider is left" if rev_dec.provider in authors else f"cross-review (implementer: {', '.join(authors)})",
-                                    record_user_turn=False,
-                                    exclude_providers=authors,
-                                    gate_turn="review",
-                                )
+                                    role=rev_role, authors=authors, sent_back_by=sent_back_by, wanted=review_wanted, color=color,
+                                )  # fmt: skip
+                                if rev_out is None:
+                                    gate_ok = not (review_wanted() or self._stop_is_requested())  # the user may have turned it off meanwhile
+                                    break
                                 self._tell_answer(rev_out, color=color)
                                 if self._story_loop:
                                     self._story_loop.send_checked()  # what passed in the copy meanwhile

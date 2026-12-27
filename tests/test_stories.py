@@ -15,7 +15,7 @@ from overseer import stories
 from overseer.activity import TurnLog
 from overseer.decisions import _question_digest
 from overseer.history import closing_of, opening_of
-from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, epic_page, goal_of, ideas_in, is_heard, plan_request, read_epics, settled_by, slug, stories_of, to_divide, to_write_out, view, write_request
+from overseer.stories import Plan, PlanProblem, StoryBook, StoryRefused, as_decision, asks_of, done_when_in, epic_of, epic_page, goal_of, ideas_in, is_heard, nothing_new, plan_request, read_epics, settled_by, slug, stories_of, to_divide, to_write_out, view, write_request
 
 
 def read_plan(text: str, names: bool = True) -> Plan:
@@ -208,6 +208,51 @@ class TestTheBook(BookCase):
         self.assertEqual(self.book.wait_for_choices(d["id"], f"See #{a['id']}9", []), [])
         self.book.update(a["id"], status="done", ended=time.time())
         self.assertEqual(self.book.wait_for_choices(b["id"], "", [beam]), [])
+
+    def test_what_a_story_waited_for_is_not_waited_for_twice(self) -> None:
+        a, b = self.plan(planned("A", "B"))
+        self.book.update(a["id"], status="waiting")
+        for _ in range(2):  # the user is asked there, so not here too
+            self.assertEqual([s["title"] for s in self.book.wait_for_choices(b["id"], f"See #{a['id']}", [])], ["A"])
+        self.book.update(a["id"], status="doing", stage="later")  # it has its answer, and B may be built on top of it
+        self.assertEqual([s["title"] for s in (self.book.next(ahead=[a["id"]], under=[a["id"]]),) if s], ["B"])
+        self.assertEqual(self.book.wait_for_choices(b["id"], f"See #{a['id']}", []), [])
+
+    def test_one_that_stopped_twice_for_the_same_goes_on_only_with_the_user(self) -> None:
+        beam = {"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}]}
+        [a] = self.plan(planned("A"))
+
+        def stops(*asked: Dict[str, Any]) -> bool:
+            again, asks = self.book.stopped(a["id"], "Waits for `beam`", list(asked))
+            self.book.update(a["id"], status="waiting", why="Waits for `beam`", decisions=[one["id"] for one in asks])
+            self.assertEqual(asks, [beam])
+            return again
+
+        def now() -> Dict[str, Any]:
+            return self.book.read()["stories"][0]
+
+        self.assertFalse(stops(beam))
+        self.assertEqual([s["title"] for s in self.book.answered([])], ["A"])  # it is gone without an answer: an agent looks once
+        self.assertTrue(stops())  # and has nothing else to say
+        for _ in range(2):
+            self.assertEqual(self.book.answered([]), [])
+            self.assertEqual((now()["status"], now()["decisions"], now()["questions"]), ("waiting", [], [beam]))
+        self.assertTrue(nothing_new(now()))
+        self.assertEqual(self.book.reply(a["id"], "white")["status"], "todo")
+        self.assertFalse(nothing_new(now()))
+        for what, news in (
+            ("an answer", lambda: self.book.hear(a["id"], [{"item": beam, "answer": {"option": "white"}}])),
+            ("a comment", lambda: self.book.comment(a["id"], "White, I think")),
+            ("another text", lambda: self.book.edit(a["id"], title="A", about="A white one", done_when="")),
+            ("one more to wait for", lambda: self.book.update(a["id"], after=[99])),
+            ("another try", lambda: self.book.reply(a["id"], "")),
+        ):
+            with self.subTest(what):
+                self.assertFalse(stops(beam))
+                self.assertTrue(stops(beam))
+                self.assertTrue(nothing_new(now()))
+                news()
+                self.assertFalse(nothing_new(now()))
 
     def test_the_order_in_which_they_are_built(self) -> None:
         a, b, c = self.plan(planned("A", "B", "C", after={"B": [0]}))

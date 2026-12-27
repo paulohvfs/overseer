@@ -19,6 +19,8 @@ from .state import finite_number
 
 WINDOWS = ("five_hour", "weekly")
 KEPT_TURNS = 20  # of each job: a new model or effort shows in the average within a day
+# Among those that an older version kept are turns that did nothing. From this many new ones on, those are left out.
+ENOUGH_TURNS = 5
 SAME_WINDOW_SECONDS = 600.0
 # The CLI tells its usage with its last answers, and closes a moment later.
 JUST_BEFORE_SECONDS = 60.0
@@ -87,7 +89,7 @@ def _keep(account: str, what: str, turn: Dict[str, Any]) -> None:
 def learn(account: str, turn: Turn, after: Windows) -> None:
     taken = _taken(turn, after)
     if taken:
-        _keep(account, "turns", {"job": turn.job, "at": round(turn.ended), **taken})
+        _keep(account, "turns", {"job": turn.job, "at": round(turn.ended), "did": True, **taken})
 
 
 def ended(account: str, job: str, at: float) -> None:
@@ -119,6 +121,8 @@ def usual(account: str) -> Dict[str, Cost]:
     found = {}
     for job in {str(t.get("job")) for t in turns}:
         of_job = [t for t in turns if t.get("job") == job]
+        known = [t for t in of_job if t.get("did")]
+        of_job = known if len(known) >= ENOUGH_TURNS else of_job
         five_hour, weekly = (average(told(name, of_job)) for name in WINDOWS)
         if five_hour is not None and hours and weeks:
             weekly = five_hour * weeks / hours

@@ -45,11 +45,11 @@ The loop runs as with `overseer continue`, and goes on when you close the panel.
 
 A project without a guide has a button that asks an agent to write one, for you to read before anything runs with it.
 
-**Run nonstop.** A switch above Start, and in the run settings while the loop runs. When nobody has quota, Overseer waits and picks up again on its own.
+**Run nonstop.** A switch above Start, and in the run settings while the loop runs. When nobody has quota, or nobody can review what was built, Overseer waits and picks up again on its own.
 
 A decision that waits for you does not stop it: the agent leaves it open and takes other work that does not depend on it, also when the plan puts that work later, so the decisions pile up until you look.
 
-When everything left needs you, after two rounds in a row without a commit it rests for 30 minutes, or until you answer a pending decision or leave a message. It ends when a round finds nothing left to do, or when you stop it. In a terminal it is `overseer continue --always`.
+When everything left needs you, after two rounds in a row without a commit it rests for 30 minutes, or until you answer a pending decision or leave a message. While you say nothing to agents that wait for you, the next rest is 1 hour, and then each is 2 hours. It ends when a round finds nothing left to do, or when you stop it. In a terminal it is `overseer continue --always`.
 
 A Mac stays awake while the loop runs, with the screen off if you like; on Linux, set the computer not to sleep.
 

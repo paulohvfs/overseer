@@ -17,6 +17,7 @@ from overseer.decisions import DecisionStore
 from overseer.forge import Check, ForgeError, Place, Pull
 from overseer.media import Gallery
 from overseer.stories import StoryBook, pass_on, questions_of
+from overseer.team import Team, save_team
 
 from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
 
@@ -442,6 +443,38 @@ class TestStoryRun(StoryCase):
         store.answer("beam", "white", "")
         self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
 
+    def test_a_story_with_nothing_new_is_not_built_again(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.answers["Light the pier"] = ["only:OVERSEER_NEXT: PAUSE_FOR_USER: Choose in `beam` first"] * 9
+        store, turn = DecisionStore(self.h.repo), self.turn
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "implement":
+                store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                store.items_path.write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}]}]), encoding="utf-8")
+            return turn(h, provider, role, prompt, out)
+
+        def rests(times: int, *, built: int) -> Dict[str, Any]:
+            self.assertTrue(wait_for(lambda: self.h.notices().count("nothing else can go on. Next try at") == times and self.phase() == "waiting"), self.h.notices())
+            self.assertEqual((self.status(), len(self.built())), ({"Light the pier": "waiting"}, built), self.h.notices())
+            return self.book.read()["stories"][0]
+
+        self.h.new_overseer(asks)
+        self.in_background()
+        self.assertEqual(rests(1, built=1)["decisions"], ["beam"])
+        store.items_path.write_text("[]", encoding="utf-8")  # somebody took it out, and nobody answered
+        self.h.ov.handle_live_line("/resume")
+        self.assertEqual(rests(2, built=2)["decisions"], ["beam"])
+        store.items_path.write_text("{", encoding="utf-8")  # or nobody can read it now
+        self.h.ov.handle_live_line("/resume")
+        self.assertEqual([[o["id"] for o in q["options"]] for q in questions_of(rests(3, built=2))], [["white"]])  # with its choices
+        self.book.update(1, status="todo", why="", questions=[])  # whatever else puts it back
+        self.assertEqual(rests(4, built=2)["why"], "Choose in `beam` first")
+        self.answers["Light the pier"] = []
+        self.book.reply(1, "white")
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "done"}), self.h.notices())
+        self.assertEqual((len(self.built()), self.book.read()["stories"][0]["stop"]), (3, None))
+
     def test_unfinished_work_on_the_branch_itself_is_not_left_for_another_story(self) -> None:
         self.go()
         self.book.approve()
@@ -706,6 +739,62 @@ class TestPullRequests(StoryCase):
                 self.assertNotIn("needs you", self.h.notices())
                 self.assertIn("- `beam` — Which beam?: user chose `white`", self.h.prompts[1][2])
                 self.assertEqual([s["title"] for s in self.book.read()["stories"] if s["title"].startswith("Which")], [])  # no story is made of it
+
+    def nobody_reviews(self) -> None:
+        """Codex only builds, and no other agent has quota."""
+        save_team(self.h.repo, Team(None, {"codex": frozenset({"review"})}))
+        self.h.ov.store.set_cooldown("antigravity", self.h.clock + 3600)
+
+    def wait_for_a_reviewer(self) -> None:
+        self.assertTrue(wait_for(lambda: (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("cause") == "review"), self.h.notices())
+
+    def stopped_before_its_review(self, *, deliver: str = "pr") -> int:
+        """The run ended while the story waited for a reviewer. There is one by now."""
+        self.book.choose(deliver=deliver)
+        number = self.book.add("Light the pier")["id"]
+        self.nobody_reviews()
+        thread = self.in_background()
+        self.wait_for_a_reviewer()
+        self.h.ov.handle_live_line("/stop")
+        thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual((self.status(), self.built()), ({"Light the pier": "doing"}, ["Light the pier"]))
+        self.h.clock += 3600 + 1
+        self.h.new_overseer(self.turn)
+        return number
+
+    def goes_on(self, *, builds: int) -> None:
+        self.go()
+        story = self.book.read()["stories"][0]
+        self.assertEqual((story["status"], story["unreviewed"]), ("done", ""), self.h.notices())
+        self.assertEqual((len(self.built()), len(self.h.review_prompts())), (builds, 1), self.h.notices())
+        self.assertEqual("It is built already" in self.h.notices(), builds == 1)
+
+    def test_a_story_that_misses_only_its_review_is_not_built_again(self) -> None:
+        self.stopped_before_its_review()
+        self.goes_on(builds=1)
+
+    def test_the_same_without_pull_requests(self) -> None:
+        self.stopped_before_its_review(deliver="main")
+        self.goes_on(builds=1)
+
+    def test_what_others_merged_meanwhile_does_not_change_that(self) -> None:
+        self.stopped_before_its_review()
+        self.merged_by_others()
+        self.goes_on(builds=1)
+        self.assertIn("bell.txt", self.h.origin_files())
+
+    def test_a_comment_on_it_goes_to_an_agent_before_the_review(self) -> None:
+        self.book.comment(self.stopped_before_its_review(), "In amber, please")
+        self.goes_on(builds=2)
+
+    def merged_by_others(self) -> None:
+        there = self.root / "another"
+        git(self.root, "clone", "-q", str(self.h.origin), str(there))
+        (there / "bell.txt").write_text("It rings\n", encoding="utf-8")
+        git(there, "add", "bell.txt")
+        git(there, "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-qm", "feat: a bell")
+        git(there, "push", "-q", "origin", "HEAD:main")
 
     def test_a_story_waits_for_the_decision_that_its_reason_names(self) -> None:
         store = DecisionStore(self.h.repo)

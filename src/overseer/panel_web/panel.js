@@ -679,7 +679,7 @@ function underWayRows(o) {
   const stories = underWay(o), loners = turnsOf(o).filter((w) => !stories.some((s) => s.id === w.story));
   const rows = [...stories.map((s) => wayOf(o, s, byPull)), ...loners.map((w) => turnRow(o, w))];
   if (!stories.length && live.phase === 'verify') rows.push(h('li', { class: 'way' }, signFor('i-test'), h('div', { class: 'txt' }, h('b', { class: 'name' }, 'The checks of the project'), h('p', { class: 'soft small' }, `On ${o.stories.here}, `, timer(live.since))), alongOf(o, byPull, { at: 'verify' })));
-  const pause = pauseOf(o), next = live.always && o.stories.stories.find((s) => s.next && !stories.includes(s));
+  const pause = live.cause === 'review' && stories.some((s) => s.id === live.story) ? null : pauseOf(o), next = live.always && o.stories.stories.find((s) => s.next && !stories.includes(s));
   const idle = !pause && !turnsOf(o).length;
   const after = idle && (live.phase === 'verify' || live.phase === 'ci') ? (live.place === 'first' ? 'The agents go on once these checks pass. It is their first time in a copy.' : inCopy(o) || live.phase === 'ci' ? 'No other story can be built until then.' : 'The agents go on once the checks have passed.') : next ? ['Next: ', inline(next.title)] : idle && !rows.length ? 'Choosing who goes next.' : '';
   return [h('h2', {}, 'Under way'), rows.length ? h('ul', {}, rows) : '', pause ? h('div', { class: 'pause' }, inShort(pause[0], pause[1])) : '', after ? h('p', { class: `soft small${rows.length ? ' follows' : ''}` }, after) : ''];
@@ -1029,6 +1029,7 @@ const HELD = {
   stories: (o) => [sentence(o.live.detail), `It goes on as soon as you answer. Otherwise it looks again at ${clock(o.live.until)}.`],
   merge: (o) => [sentence(o.live.detail), 'It goes on as soon as one is merged.'],
   network: (o) => [sentence(o.live.detail), `It tries again at ${clock(o.live.until)}. There is nothing you need to do.`],
+  review: (o) => [sentence(o.live.detail), `It tries again at ${clock(o.live.until)}.`],
 };
 // The stories that CI has while an agent builds another one, in the order in which they are merged
 const aheadOf = (o) => (o.running ? [o.live.ahead || []].flat() : []).map((at) => ({ ...at, s: o.stories.stories.find((s) => s.id === at.story && s.status === 'doing') })).filter((at) => at.s);
@@ -1447,6 +1448,7 @@ function goingOf(o, s) {
   const first = o.running && s.stage === 'later' && (aheadOf(o)[0]?.s || o.stories.stories.find((other) => other.status === 'doing' && other.id !== s.id));
   if (first) return { mine: false, waits: true, check: check?.is, step: check && check.is !== 'passed' ? 'verify' : o.stories.ci ? 'ci' : 'merge', says: `It is built. It goes next, once ${o.stories.merge === 'overseer' ? `“${first.title}” is merged` : `CI is through with “${first.title}”`}.` };
   const mine = o.running && live.story === s.id;
+  if (mine && live.phase === 'waiting' && live.cause === 'review') return { mine, waits: true, step: 'review', says: HELD.review({ live }).join(' '), check: check?.is };
   const step = mine ? stepOf(o, live) : '';
   const who = nameOf(live.provider);
   const says = !mine ? 'It is not finished. The next run goes on with it.' : step === 'write' ? `${who} is building it` : step === 'review' ? `${who} is reviewing it${check ? `. ${check.says}` : ''}` : step === 'verify' ? 'The project’s checks are running' : step === 'ci' ? (live.detail ? `In CI: ${live.detail}` : 'CI is running') : step === 'merge' ? 'It is being merged'
@@ -1474,7 +1476,7 @@ function storyCard(o, s, tagged) {
   const { mine, step, says, waits, check } = goingOf(o, s);
   const stages = stagesOf(o, o.stories.deliver === 'pr').filter(([, , on]) => on);
   const marks = marksOf(stages, { at: step, waits, check });
-  const agent = step === 'write' || step === 'review';
+  const agent = !waits && (step === 'write' || step === 'review');
   return make(mine && agent ? [[live.provider, says]] : builders(s), '', mine ? h('ol', { class: 'bars', 'aria-label': 'How far it is' }, stages.map(([, label], i) => h('li', { class: marks[i], title: label, 'aria-current': marks[i] === 'at' && 'step' }, h('span', {}, label)))) : '',
     says ? h('p', { class: mine ? 'at-work' : '' }, says) : '');
 }

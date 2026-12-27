@@ -53,6 +53,8 @@ from .stories import (
     is_heard,
     named_in,
     names_epic,
+    nothing_new,
+    only_its_review,
     plan_request,
     read_epics,
     read_plan,
@@ -142,6 +144,7 @@ class StoryTurns:
             self._book.update(self.number, done_when=said)
         verdict = parse_review_verdict(answer) if review else ""
         if verdict:
+            self._book.update(self.number, unreviewed="")
             self.comments.reviewed(provider, answer, approved=verdict == "APPROVED", otherwise=closing_of(answer, "review"))
         elif not review:
             self.comments.resolved(provider, answer)
@@ -156,6 +159,14 @@ class StoryTurns:
         for idea in new:
             of = next((f" for “{s['title']}”" for s in self._book.read()["stories"] if s["id"] == idea["part_of"]), "")
             self._overseer._emit(format_notice(f"An idea from {name_of(provider)}{of}: {idea['title']}", kind="info", about="idea", more="/stories ideas", color=supports_color(self._overseer.out)))
+
+    def waits_for_review(self, sha: str) -> None:
+        """From here on only its review is missing, until there is a verdict."""
+        self._book.misses_only_review(self.number, sha)
+
+    def is_built(self, head: str) -> bool:
+        """Whether nothing but the review of this commit is missing. Not when somebody asked for something since."""
+        return not self.extra and only_its_review(self._story()[1], head) and not self.comments.waiting()
 
     def _is_through(self, last: "TurnOutcome") -> bool:
         """Whether a pause came when nothing was left to do for this story. Then the next run has no agent look at it again."""
@@ -872,6 +883,8 @@ class StoryLoop:
         """Returns done, ready (the user merges it), aside, stopped, ahead (CI has it, and the next one can begin), or later (it
         waits for the one that CI has). `back` is why it goes back to an agent, for the `fixes`th time."""
         o = self.o
+        if nothing_new(story):  # whatever put it back in the list: no agent begins for that
+            return "aside" if self._leave_to_user(story, story["stop"]["why"], story["stop"]["asked"]) else "stopped"
         o._emit("")
         o._emit(format_rule(f"Story: {plain_line(story['title'])}", cols=o._cols(), color=supports_color(o.out)))
         if not (story["built"] and story["stage"] == "later"):  # that one only sees whether it can go to CI by now
@@ -919,7 +932,10 @@ class StoryLoop:
                             return result
                         story = self._read(story["id"])
                 elif self.by_pull and ((back and back.result == CONFLICTS) or not story["built"]):
+                    at = o.head_sha()
                     both = self._bring_in(story) or both
+                    if not both and only_its_review(story, at) and o.head_sha() != at:  # what came in is no work for an agent
+                        self.book.misses_only_review(story["id"], o.head_sha())
                     turns.extra = conflict_with(self._base, both) if both else turns.extra
                 in_copy = bool(back and back.said is not None)
                 back = None
@@ -933,8 +949,8 @@ class StoryLoop:
                     finally:
                         o._story = None
                     if turns.result in ("asks", "failed") and self._may_leave():
-                        asked = self._asked(story, turns, opened)
-                        if not self._set_aside(story, turns.why, asked, may_wait=turns.result == "asks"):
+                        again, asked = self.book.stopped(story["id"], turns.why, self._asked(story, turns, opened))
+                        if not self._set_aside(story, turns.why, asked, may_wait=turns.result == "asks" and not again):
                             return "stopped"
                         return "aside" if self._read(story["id"])["status"] == "waiting" else "later"
                     if turns.result != "built":
@@ -951,7 +967,7 @@ class StoryLoop:
                     left = self._still_marked(both)
                     if left:
                         return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
-                    story = self.book.update(story["id"], built=o.head_sha())
+                    story = self.book.update(story["id"], built=o.head_sha(), stop=None, unreviewed="")
                     self.book.opened_by(story["id"], [found for found in map(_question_digest, self._open()) if found not in opened])
                     if o._pause_requested and not o.hand:
                         return "stopped"  # the next run delivers it
@@ -1268,8 +1284,11 @@ class StoryLoop:
             return self._home()
         if self.by_pull:
             self._keep(story["id"], asked)
+        return self._leave_to_user(story, why, asked)
+
+    def _leave_to_user(self, story: Story, why: str, asked: List[Dict[str, Any]]) -> bool:
         story = self._hold(story, why, asked)
-        o.loop_failed = False
+        self.o.loop_failed = False
         if not self._home():
             return False
         if story["questions"]:

@@ -20,6 +20,7 @@ from unittest import mock
 from overseer import live, orchestrator
 from overseer.cli import main
 from overseer.decisions import DecisionStore
+from overseer.team import Team, save_team
 
 from .helpers import REVIEW_ROLES, Harness, ProviderResult, implement_then_approve, reply, reply_implemented, wait_for, write_codex_quota
 
@@ -150,6 +151,73 @@ class TestAlways(unittest.TestCase):
             live.send_request(h.repo, "stop")
             self.ends(thread)
 
+    def without_a_reviewer(self, turn: Callable[..., ProviderResult] = one_commit, *, yet: bool = True) -> Harness:
+        """Codex only builds, and nobody else has quota."""
+        h = Harness(pathlib.Path(tempfile.mkdtemp(dir=self.root)), turn)
+        save_team(h.repo, Team(None, {"codex": frozenset({"review"})}))
+        if yet:
+            h.ov.store.set_cooldown("antigravity", h.clock + 3600)
+        return h
+
+    def waits_for_a_reviewer(self, h: Harness) -> None:
+        self.assertTrue(wait_for(lambda: self.told(h, "cause") == "review" and self.told(h, "phase") == "waiting"), h.notices())
+        self.assertRegex(h.notices(), r"Nobody can review now\. (Claude|Antigravity) is back (at|on) ")
+        self.assertRegex(str(self.told(h, "detail")), r"^Nobody can review before (Claude|Antigravity) is back$")
+
+    def test_what_is_built_waits_for_a_reviewer_and_not_for_the_user(self) -> None:
+        h = self.without_a_reviewer()
+        with mock.patch.object(orchestrator, "QUOTA_LOOK_SECONDS", 0.02), mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.01), self.running(h) as thread:
+            self.waits_for_a_reviewer(h)
+            self.assertFalse(wait_for(lambda: len(h.calls) > 1, timeout=0.4), h.calls)
+            self.assertEqual(h.calls, [("codex", "implement")])
+            self.assertNotIn("feature.txt", h.origin_files())
+            self.assertEqual(h.notices().count("Nobody can review now"), 1, "it is told once, and not at each look")
+            self.assertNotIn("Paused", h.notices())
+            until = self.told(h, "until")
+            assert isinstance(until, float)
+            self.assertGreater(until - time.time(), 3000, "when the first one is back, and not when it looks again")
+            h.clock += 3600 + 1
+            self.ends(thread)
+        self.assertEqual([role for _, role in h.calls], ["implement", "review", "implement"], "the last one finds nothing left to do")
+        self.assertNotEqual(h.calls[1][0], "codex")
+        self.assertIn("feature.txt", h.origin_files())
+
+    def test_the_choices_of_the_user_end_the_wait_for_a_reviewer(self) -> None:
+        for team, reviewers in ((Team(), ["codex"]), (Team(False, {"codex": frozenset({"review"})}), [])):
+            with self.subTest(team=team):
+                h = self.without_a_reviewer()
+                with mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.01), self.running(h) as thread:
+                    self.waits_for_a_reviewer(h)
+                    save_team(h.repo, team)
+                    self.ends(thread)
+                self.assertEqual([name for name, role in h.calls if role in REVIEW_ROLES], reviewers)
+                self.assertIn("feature.txt", h.origin_files())
+                self.assertEqual("No other agent reviewed it" in h.notices(), bool(reviewers))
+
+    def test_a_reviewer_that_reaches_its_limit_is_waited_for(self) -> None:
+        def turn(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role in REVIEW_ROLES and not limits:
+                limits.append(provider)
+                return ProviderResult(provider=provider, role=role, status="RATE_LIMIT", exit_code=1, out_path=out, log_path=out)
+            return one_commit(h, provider, role, prompt, out)
+
+        limits: List[str] = []
+        h = self.without_a_reviewer(turn, yet=False)
+        with mock.patch.object(orchestrator, "QUOTA_LOOK_SECONDS", 0.02), mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.01), self.running(h) as thread:
+            self.waits_for_a_reviewer(h)
+            self.assertEqual(h.calls, [("codex", "implement"), ("antigravity", "review")])
+            h.clock += 86400
+            self.ends(thread)
+        self.assertEqual([role for _, role in h.calls], ["implement", "review", "review", "implement"])
+        self.assertNotIn("was not finished", h.notices())
+
+    def test_a_run_that_does_not_go_on_says_who_could_review_first(self) -> None:
+        h = self.without_a_reviewer()
+        h.run()
+        self.assertEqual(h.calls, [("codex", "implement")])
+        self.assertRegex(h.notices(), r"! Paused: .+Codex: you chose in the panel that it does not review\. \w+ is back (at|on) ")
+        self.assertTrue(h.ov.loop_failed)
+
     def test_what_ends_the_wait_ends_the_loop(self) -> None:
         ways: List[Callable[[Harness], object]] = [
             lambda h: h.ov.handle_live_line("/stop"),
@@ -176,6 +244,15 @@ class TestAlways(unittest.TestCase):
             self.waits(h, times=2)
             self.assertEqual(len(h.calls), 3)
             self.assertIn("use sqlite", h.prompts[2][2])
+
+    def test_it_asks_less_and_less_often_while_the_user_says_nothing(self) -> None:
+        h = Harness(self.root, asks_the_user)
+        with self.running(h):
+            for n, minutes in enumerate((30, 60, 120, 120), 1):
+                self.waits(h, times=n)
+                self.assertAlmostEqual((float(str(self.told(h, "until"))) - time.time()) / 60, minutes, delta=0.5)
+                self.assertEqual(len(h.calls), n + 1)
+                h.ov.handle_live_line("/resume")
 
     def prompts(self, provide: Callable[[int, str], str], *, always: bool = True, before: Callable[[Harness, int], None] = lambda _h, _n: None) -> List[str]:
         """What each turn was told, until the loop rests or ends. `provide` gives the answer to the turn of that number."""

@@ -16,6 +16,7 @@ from overseer.decisions import DecisionStore
 from overseer.providers import ProviderResult
 from overseer.state import _pid_alive
 from overseer.stories import questions_of
+from overseer.team import Team, save_team
 
 from .helpers import Harness, git, system_path, wait_for
 from .test_story_run import StoryCase, a_plan, title_in
@@ -247,6 +248,24 @@ class TestHands(HandCase):
         self.assertIn("other work was merged into main", again[0])
         self.assertEqual(git(self.h.origin, "show", "main:NOTES.md").splitlines(), [PIER, BELL])
 
+    def test_each_waits_for_a_reviewer_with_what_it_built(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        save_team(self.h.repo, Team(None, {"codex": frozenset({"review"})}))
+        self.h.ov.store.set_cooldown("antigravity", self.h.clock + 3600)
+        with mock.patch("overseer.orchestrator.QUOTA_LOOK_SECONDS", 0.05):
+            thread = threading.Thread(target=lambda: self.go(always=True), daemon=True)
+            thread.start()
+            waits = lambda: [w for w in hands.told_by(self.h.repo, hands.live_of(self.h.repo)) if w.get("cause") == "review" and w["phase"] == "waiting"]  # noqa: E731
+            self.assertTrue(wait_for(lambda: len(waits()) == 2, 30.0), self.h.notices())
+            self.assertEqual((self.who, self.h.review_prompts()), ({PIER: ["codex"], BELL: ["codex"]}, []))
+            self.assertEqual(set(self.status().values()), {"doing"})
+            for one in (self, *self.programs):
+                one.h.clock += 3600 + 1
+            thread.join(60)
+        self.assertFalse(thread.is_alive())
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.who, len(self.h.review_prompts())), ({PIER: ["codex"], BELL: ["codex"]}, 2))
+
     def test_a_story_that_needs_another_one_waits_for_it(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         self.book.choose(agents=1)
@@ -341,6 +360,16 @@ class TestHands(HandCase):
         run.join(40)
         self.all_done(PIER, BELL)
         self.assertEqual(len(self.who[PIER]), 2)
+
+    def test_a_question_that_gets_lost_costs_one_turn_and_not_one_after_the_other(self) -> None:
+        self.asks_for_a_beam()
+        self.answers[PIER] *= 9
+        self.plans = [a_plan(PIER, BELL)]
+        with mock.patch.object(hand_loop.HandLoop, "_open_at_home", lambda loop: loop._open()):  # as if the project had it too
+            self.in_background()
+            choices = lambda: [[o["id"] for o in q["options"]] for s in self.book.read()["stories"] if s["title"] == PIER for q in questions_of(s)]  # noqa: E731
+            self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"} and choices() == [["white", "amber"]], 40), f"{self.status()}\n{self.h.notices()}")
+            self.assertEqual(len(self.who[PIER]), 2)
 
     def test_a_question_that_the_project_has_too_is_answered_there(self) -> None:
         self.asks_for_a_beam()

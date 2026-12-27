@@ -4,8 +4,18 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Changed
+
+- When a story is built and nobody can review it now, such as when only the one that wrote it has quota left and you chose that it does not review, a nonstop run waits for the reviewer and then goes on by itself. The panel says who is back first, and when. It had the author look at its work once more, and then the story went to "On hold" although there was nothing for you to do. Your choices on the Agents page still end the wait at once.
+- A story whose review is all that it misses goes straight to the review when the run begins again, also after an update. An agent had to look at it first, only to say that it is done.
+- While agents wait for you and you say nothing, a nonstop run that goes step by step tries again after 30 minutes, then after 1 hour, and then every 2 hours. It was every 30 minutes. Your answer or a message still ends the rest at once.
+
 ### Fixed
 
+- A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer, comment or change the story.
+- A story that waited for the choice in another one asks you itself when that choice was not enough. It could begin again and stop for the same until the other one was merged.
+- The overview does not warn that the list of decisions is not valid while an agent is at work in it, such as when it resolves a conflict there.
+- Turns that only say that they wait for you do not count in what a build of an agent usually takes. They made a build look cheaper than it is.
 - When every agent is at its limit, the run goes on seconds after the first limit starts again. It could take up to 10 minutes to see it.
 - With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.
 - When you choose more agents at the same time, the next one begins at once. It waited until the story that was being built was done.

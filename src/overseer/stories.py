@@ -179,6 +179,23 @@ def asked_before(story: Story, item: Mapping[str, Any]) -> bool:
     return _named({"id": item.get("id", "")}) in story["said"]
 
 
+def _news_of(story: Story) -> str:
+    """Tells whether something came for the agents that build it: from the user, or because it waits for one more story."""
+    said = [c["id"] for c in story["comments"] if c["by"] == USER or c["kind"] == NOTE]
+    return hashlib.sha256(json.dumps([*(story[name] for name in ("title", "about", "done_when", "said", "tasks", "after")), said]).encode("ascii")).hexdigest()[:16]
+
+
+def nothing_new(story: Story) -> bool:
+    """Whether agents stopped twice for the same, with nothing new in between. One more would find what they did, so only the
+    user sends it back, whatever else would."""
+    return bool(story["stop"] and story["stop"]["times"] > 1 and story["stop"]["news"] == _news_of(story))
+
+
+def only_its_review(story: Story, head: str) -> bool:
+    """Whether this commit is all that the story needs, and only a verdict on it is missing."""
+    return bool(head) and story["unreviewed"] == f"{head} {_news_of(story)}"
+
+
 def unsettled(book: Mapping[str, Any], opened: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The open decisions without those whose answer a story has and goes on with. On the branch of the story they are open
     until its agent takes them out, and would ask the user again. When it asks one again, the story waits for it."""
@@ -271,7 +288,7 @@ def as_decision(story: Story) -> Dict[str, Any]:
 def _story(raw: Any) -> Optional[Story]:
     if not isinstance(raw, dict) or type(raw.get("id")) is not int or raw.get("status") not in STATUSES or not isinstance(raw.get("title"), str):
         return None
-    story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage", "unchecked")}  # unchecked: the commit whose checks in the copy did not pass yet
+    story: Story = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "about", "done_when", "status", "by", "why", "said", "branch", "base", "sha", "built", "stage", "unchecked", "unreviewed")}  # unchecked: the commit whose checks in the copy did not pass yet, and unreviewed: see `only_its_review`
     story["id"] = raw["id"]
     story["epic"] = raw["epic"] if type(raw.get("epic")) is int else None
     story["after"] = [n for n in raw.get("after") or [] if type(n) is int] if isinstance(raw.get("after"), list) else []
@@ -292,6 +309,11 @@ def _story(raw: Any) -> Optional[Story]:
     # on its branch since that was merged: the same files, next to that.
     upon = raw.get("upon")
     story["upon"] = {"story": upon["story"], "sha": upon["sha"], "made": str(upon.get("made") or "")} if isinstance(upon, dict) and type(upon.get("story")) is int and isinstance(upon.get("sha"), str) else None
+    # When agents stopped for the user: why, what they asked, and how often in a row with nothing new, see `nothing_new`.
+    stop = raw.get("stop")
+    story["stop"] = {
+        "news": str(stop.get("news") or ""), "times": stop["times"], "why": str(stop.get("why") or ""), "asked": [item for item in stop["asked"] if isinstance(item, dict)] if isinstance(stop.get("asked"), list) else [],
+    } if isinstance(stop, dict) and type(stop.get("times")) is int else None  # fmt: skip
     for name in ("added", "began", "ended", "answered"):
         story[name] = float(raw[name]) if isinstance(raw.get(name), (int, float)) else 0.0
     return story
@@ -528,6 +550,7 @@ class StoryBook:
             if (option and option not in offered) or (question and not one):
                 raise StoryRefused(f"“{story['title']}” asks something else now")
             answer = _picked(one, option, text) if one else "\n".join(filter(None, (offered.get(option, ""), _long(text))))
+            story["stop"] = None  # also without a word: the user wants it tried again
             if answer:
                 story["built"] = ""  # an agent has to read it, also when only CI was left
             if answer and one:
@@ -679,15 +702,32 @@ class StoryBook:
 
     def wait_for_choices(self, number: int, why: str, asked: Iterable[Mapping[str, Any]] = ()) -> List[Story]:
         """An agent stopped for something that another story asks the user already. This one waits for that story, so that
-        nobody has to choose the same thing twice. Returns those that it waits for: without any, it has to ask by itself."""
+        nobody has to choose the same thing twice. Returns those that it waits for: without any, it has to ask by itself. So
+        it does when it waited for that one already and that has its answer: it would only stop for the same again."""
         names = {str(item.get("id")) for item in asked}
         with self._change() as data:
             story = _find(data, number, STATUSES)
-            others = [s for s in data["stories"] if s["id"] != number and s["status"] in UNFINISHED and number not in _all_before(data, s) and (
+            others = [s for s in data["stories"] if s["id"] != number and s["status"] in (("waiting",) if s["id"] in story["after"] else UNFINISHED) and number not in _all_before(data, s) and (
                 any(str(q.get("id")) in names or named_in(why, q) for q in s["questions"]) or (s["epic"] == story["epic"] and re.search(rf"#{s['id']}(?!\d)", why)))]
             if others:
                 story.update(status="todo", stage="", built="", after=[*story["after"], *(s["id"] for s in others if s["id"] not in story["after"])])
         return others
+
+    def stopped(self, number: int, why: str, asked: List[Dict[str, Any]]) -> Tuple[bool, List[Dict[str, Any]]]:
+        """Agents stopped it for the user, who is asked these. Returns whether they had done so before and nothing new came
+        since, and what the user is asked then: the same as before, if this time they did not say it."""
+        with self._change() as data:
+            story = _find(data, number, STATUSES)
+            before, news = story["stop"], _news_of(story)
+            again = bool(before and before["news"] == news)
+            asked = asked or (before["asked"] if again else [])
+            story["stop"] = {"news": news, "times": before["times"] + 1 if again else 1, "why": why, "asked": asked}
+        return again, asked
+
+    def misses_only_review(self, number: int, sha: str) -> None:
+        with self._change() as data:
+            story = _find(data, number, STATUSES)
+            story["unreviewed"] = f"{sha} {_news_of(story)}"
 
     def update(self, number: int, **what: Any) -> Story:
         with self._change() as data:
@@ -762,7 +802,8 @@ class StoryBook:
 
     def answered(self, open_ids: Iterable[str], answers: Iterable[Mapping[str, Any]] = ()) -> List[Story]:
         """Puts back in the list the stories whose decisions have an answer now, with that answer. `answers` are pairs of
-        the decision and what was recorded."""
+        the decision and what was recorded. A decision may also be gone without one, when somebody took it out or its file
+        cannot be read. An agent looks at that once. When it asks the same again, the question stays with the story."""
         waits, back = set(open_ids), []
         if not any(s["status"] == "waiting" and s["decisions"] and waits.isdisjoint(s["decisions"]) for s in self.read()["stories"]):
             return []
@@ -770,8 +811,10 @@ class StoryBook:
             for story in data["stories"]:
                 if story["status"] == "waiting" and story["decisions"] and waits.isdisjoint(story["decisions"]):
                     _take(data, story, [pair for pair in answers if str(pair["item"].get("id")) in story["decisions"]])
-                    story["decisions"] = []
-                    if self._goes_on(story):
+                    gone, story["decisions"] = story["decisions"], []
+                    if nothing_new(story):
+                        story["questions"] += [item for item in story["stop"]["asked"] if str(item.get("id")) in gone and item not in story["questions"]]
+                    elif self._goes_on(story):
                         back.append(story)
         return back
 

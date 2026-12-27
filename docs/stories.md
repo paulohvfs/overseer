@@ -204,6 +204,8 @@ overseer stories agents 2
 
 A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once.
 
+Until something new comes, no agent begins it again. A question may get lost, such as when somebody takes it out of the file of the decisions. Then an agent looks once more, and if it stops for the same, the question stays with the story until you answer it, comment on the story or change its text.
+
 Answer it in the panel, where the window of the story has the question as it is among what waits for you: the pictures, the answers, and a field for your own words. In the terminal, answer with `/stories reply 4 The bell of the ship` (`/stories reply 4 A` when it offers answers), and it goes on before the others. An answer without text has it tried again.
 
 A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story.
