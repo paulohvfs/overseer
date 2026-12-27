@@ -125,7 +125,7 @@ The next reviewer gets the reasons for what was not changed, so that it can acce
 
 ## How they are delivered
 
-You choose it at the start, and it is remembered for the project.
+You choose it on the Settings page of the panel, and it is remembered for the project. A run keeps to what it began with.
 
 **Straight to the branch.** Each story is a commit or a few on the branch where you are. It is pushed when `auto_push` is on, as in any other run.
 
@@ -136,7 +136,7 @@ You choose it at the start, and it is remembered for the project.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
 - The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
 
-**Where the checks run.** You choose where your `verify_command` runs, where you start a run or on the team card while one goes on:
+**Where the checks run.** You choose on the Settings page where your `verify_command` runs, also while a run goes on:
 
 | | |
 | --- | --- |
@@ -150,11 +150,11 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 
 - The checks of one story run at a time. When several wait and each is built on the one before, the last one is checked for all of them. If that fails, each is checked by itself.
 - When the checks fail, the end of what they printed goes to an agent, as when they fail in the project. The stories on top of that one are checked again after the fix.
-- The first time, the agents wait until the checks passed in the copy once. If they fail there and pass in the project, something depends on the folder it is in: they go on running in the project, and Overseer says so. "Try a copy again" on the team card gives it another chance.
+- The first time, the agents wait until the checks passed in the copy once. If they fail there and pass in the project, something depends on the folder it is in: they go on running in the project, and Overseer says so. "Try a copy again" on the Settings page gives it another chance.
 - Checks that use something outside the folder, such as a database or a fixed port, share it with the agent that builds meanwhile. Leave those in the project, or give each folder its own. A tool that was installed with the full path of the project may look at the project and not at the copy.
 - It is for pull requests that Overseer opens on GitHub. Otherwise, or when the command has `{plan}` or `{task}`, the checks run in the project.
 
-**On another computer.** What runs in a copy can run on another computer of yours, so that this one stays free for the agents. Choose "Add a computer" on the team card or on the Connections page, and give it a name and what you type after `ssh` to log in there. Then a switch at the top of the project says where the checks run, for example Mac or PC. You can change it at any time: what runs on one of them ends there, and begins on the other.
+**On another computer.** What runs in a copy can run on another computer of yours, so that this one stays free for the agents. Choose "Add a computer" on the Settings page, and give it a name and what you type after `ssh` to log in there. Then "Checks on" in the run settings says where they run, for example Mac or PC. You can change it at any time: what runs on one of them ends there, and begins on the other.
 
 **All** has every computer of the switch check stories at the same time, one story on each. When only one story waits, the quickest computer that is free takes it, by how long the last ones that passed took on each. When the checks of a story fail while the one under it is still checked, the result waits for that one, because the mistake may be there.
 
@@ -175,7 +175,7 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 - If your repository allows nothing but rebase merges, the second one goes to CI once the first one is merged.
 - When there is nothing left to build, the run waits for CI. A story that you add then, or an answer that you give, begins at once.
 
-**Several agents at the same time.** One agent builds, and the next story begins after that. With "Agents at the same time" on 2 or 3, each of them builds a story of its own meanwhile, and has it reviewed. You choose it where you start a run, on the team card while one goes on, or in the terminal.
+**Several agents at the same time.** One agent builds, and the next story begins after that. With "Agents at the same time" on 2 or 3, each of them builds a story of its own meanwhile, and has it reviewed. You choose it where you start a run, in its settings while it goes on, or in the terminal.
 
 - Each works in a worktree of its own, in the private folder of Overseer for the project (`~/.local/state/overseer/projects/<id>/hands/`). It is made once, with what Git ignores, such as installed packages and `.env`, and it stays for the next story. Your own folder is free meanwhile.
 - They push nothing and run no checks of the project. The run takes what each one built, puts it on top of what was built before it, has it checked in a copy or in CI, and merges it, one after the other as before.

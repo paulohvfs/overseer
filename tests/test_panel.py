@@ -11,6 +11,7 @@ import pathlib
 import re
 import tempfile
 import threading
+import time
 import unittest
 import xml.etree.ElementTree as ElementTree
 from typing import Any, Dict, List, Optional, Tuple
@@ -18,7 +19,7 @@ from unittest import mock
 
 from overseer import accounts, live, orchestrator, panel, story_loop, tell, ui
 from overseer.config import OverseerConfig
-from overseer.decisions import DecisionStore
+from overseer.decisions import DecisionStore, _question_digest
 from overseer.elsewhere import this_computer
 from overseer.alerts import asks
 from overseer.media import Gallery
@@ -206,10 +207,11 @@ class TestWhoMayUseIt(PanelCase):
 
 
 class TestItsFiles(unittest.TestCase):
-    def test_the_list_of_questions_is_drawn_again_when_one_of_a_story_is_answered(self) -> None:
+    def test_what_was_answered_leaves_the_list_at_once(self) -> None:
         script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
-        self.assertIn("paint(parts.asks, [asksOf(o), ", script)
-        self.assertIn("const open = asksOf(o);", script)
+        self.assertIn("const all = needsOf(o),", script)
+        self.assertIn("paint(parts.asks, [o.id, all, ", script)
+        self.assertIn("data.overview = withoutSettled(overview, since);", script)  # what was read before the answer still has the question
 
     def test_a_column_that_closes_is_measured_from_its_first_card(self) -> None:
         script = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8")
@@ -775,6 +777,26 @@ class TestStories(PanelCase):
             self.do("change", text="Less")  # it can plan again
             self.assertEqual(self.post("start", goal="", way="stories")[0], 200)
 
+    def test_how_stories_are_delivered_is_a_setting_that_a_run_keeps_to(self) -> None:
+        self.assertEqual(self.do("deliver", text="pr"), (200, {}))
+        self.assertEqual(self.do("merge", text="overseer"), (200, {}))
+        self.assertEqual((self.told()["deliver"], self.told()["merge"]), ("pr", "overseer"))
+        self.assertEqual((self.do("deliver", text="ftp")[0], self.do("merge", text="nobody")[0]), (409, 409))
+        with mock.patch.object(panel.Project, "running", return_value=True):
+            for action, text in (("deliver", "main"), ("merge", "you")):
+                self.assertEqual(self.do(action, text=text), (409, {"error": "A run keeps to what it began with. Change this once it has ended."}))
+        self.assertEqual((self.told()["deliver"], self.told()["merge"]), ("pr", "overseer"))
+
+    def test_the_last_stories_that_are_done_of_any_epic(self) -> None:
+        self.assertEqual(self.told()["finished"], {"last": [], "at": []})
+        self.plan("A", "B", "C", "D", "E", approved=True)
+        now = time.time()
+        for number, ago in enumerate((3 * 86400, 7200, 3600, 60), 1):
+            self.book.update(number, status="done", ended=now - ago)
+        told = self.told()["finished"]
+        self.assertEqual([s["title"] for s in told["last"]], ["D", "C", "B"])
+        self.assertEqual([round(now - at) for at in told["at"]], [60, 3600, 7200])  # of two days
+
     def test_what_is_told_on_the_phone(self) -> None:
         project = panel.Project(self.h.repo)
 
@@ -809,6 +831,28 @@ class TestStories(PanelCase):
         self.assertEqual(self.get("projects")["projects"][0]["waiting"], 1)
         self.book.update(1, status="waiting", decisions=["beam"])  # it asks again
         self.assertEqual(sorted(asks(project.seen()).values()), ["Which beam?", "Which rope?"])
+
+    def test_a_question_is_shown_once_the_turn_that_asks_it_has_ended(self) -> None:
+        """The agent may still change it, and the user would have to answer again."""
+        self.in_this_process()
+        project, store = panel.Project(self.h.repo), self.h.repo / ".overseer"
+        store.mkdir(exist_ok=True)
+        rope, beam = {"id": "rope", "title": "Which rope?"}, {"id": "beam", "title": "Which beam?", "options": ["White", "Amber"]}
+
+        def shown() -> List[Any]:
+            return [[d["id"] for d in self.get("overview")["decisions"]], sorted(asks(project.seen()).values()), self.get("projects")["projects"][0]["waiting"]]
+
+        def tell(**what: Any) -> None:
+            (store / live.LIVE_NAME).write_text(json.dumps({"pid": os.getpid(), "comments": True, **what}), encoding="utf-8")
+
+        (store / "decisions.json").write_text(json.dumps([rope, beam]), encoding="utf-8")
+        with self.h.ov.store.acquire_lock():
+            tell(phase="turn", asked=[_question_digest(rope)])
+            self.assertEqual(shown(), [["rope"], ["Which rope?"], 1])
+            tell(phase="between")
+            self.assertEqual(shown(), [["rope", "beam"], ["Which beam?", "Which rope?"], 2])
+            tell(phase="turn")  # a run of an older version does not say what was there before
+            self.assertEqual(shown()[0], ["rope", "beam"])
 
     def test_the_checks_can_be_left_to_ci(self) -> None:
         (self.h.repo / "overseer.json").write_text(json.dumps({"verify_command": "make test"}), encoding="utf-8")

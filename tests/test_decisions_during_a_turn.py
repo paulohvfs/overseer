@@ -14,6 +14,7 @@ from unittest import mock
 
 from overseer import decisions
 from overseer.decisions import DecisionStore, _answers_lock, stop_decisions_servers
+from overseer.live import LIVE_NAME
 
 from tests.helpers import LoopHarness, git
 from tests.test_lock import CHILD_ENV
@@ -56,6 +57,17 @@ class DecisionsCase(TrackingCase):
 
 
 class TestAnswerGivenDuringTheTurn(DecisionsCase):
+    def test_the_panel_knows_which_questions_were_there_before_the_turn(self) -> None:
+        told: List[Any] = []
+
+        def turn(h: LoopHarness, store: DecisionStore) -> None:
+            self.write_items(store, [D1, D2])
+            told.append(json.loads((h.repo / ".overseer" / LIVE_NAME).read_text(encoding="utf-8"))["asked"])
+
+        h = self.start(turn, [D1])
+        h.ov.run_autonomous_loop("Build feature", max_steps=1)
+        self.assertEqual(told, [[decisions._question_digest(D1)]])
+
     def test_it_survives_an_agent_that_writes_back_the_answers_it_had_read(self) -> None:
         def turn(h: LoopHarness, store: DecisionStore) -> None:
             _answer_from_another_terminal(h, "D2", "no")

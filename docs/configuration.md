@@ -35,7 +35,7 @@ For Antigravity and OpenCode, set `HOME` in their `extra_env`; when that directo
 
 Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencode auth login opencode`, and start Overseer again: it comes by itself. To leave it out, write `"opencode": { "enabled": false }` under `providers`.
 
-**It only reviews at first.** Its models are many and not alike, so whether one of them builds is up to you: turn on "Builds" on the Team card.
+**It only reviews at first.** Its models are many and not alike, so whether one of them builds is up to you: turn on "Writes" for it on the Agents page.
 
 **The model.** Each role has one, with its effort, and you choose others on its page under "Roles and effort". At first it is GLM-5.4, and GLM-5.3-Flash to explore. The list has the models of your plan that take an effort. The free ones are left out, because they may be trained with what is sent to them. `OVERSEER_OPENCODE_MODEL`, such as `opencode-go/glm-5.4#high`, wins over every choice.
 

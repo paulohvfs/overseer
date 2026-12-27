@@ -12,7 +12,7 @@ const ROLE_HELP = {
   visual: 'Takes screenshots and judges how it looks.', explore: 'Explores the code without changing it.', investigate: 'Digs into a bug or a design question.', plan: 'Divides the next epic into stories.',
 };
 const DOING = {
-  chat: 'Answering you', implement: 'Building', implement_strong: 'Building a hard part', review: 'Reviewing', re_review: 'Checking the fixes', final_review: 'Final review',
+  chat: 'Answering you', implement: 'Writing', implement_strong: 'Writing a hard part', review: 'Reviewing', re_review: 'Checking the fixes', final_review: 'Final review',
   visual: 'Checking the look', explore: 'Exploring', investigate: 'Investigating', plan: 'Planning the stories',
 };
 // What a turn is doing, what it did, and on what when no story tells it
@@ -63,7 +63,7 @@ function changeLook(name) {
 addEventListener('storage', (event) => { if (event.key === LOOK) changeLook(event.newValue); }); // chosen in another tab
 function showLooks() {
   const putOn = (name) => { remembered(LOOK, name); changeLook(name); };
-  const pick = (name) => { sheet.close(); putOn(name); document.querySelector('[data-k="look"]').focus({ preventScroll: true }); };
+  const pick = (name) => { sheet.close(); putOn(name); document.querySelector('[data-k="look"]')?.focus({ preventScroll: true }); };
   const turn = (event) => { // the arrows only try a look on: Enter, or a click, takes it
     if (!/^Arrow/.test(event.key)) return;
     event.preventDefault();
@@ -211,7 +211,7 @@ function paintList(node, items) {
 // --- The characters, one for each agent. In the playful look what it wears and holds is its role.
 const art = {};
 async function loadArt() {
-  const names = ['claude', 'codex', 'antigravity', 'opencode', 'other', 'overseer', 'gear', 'icons', 'scene'];
+  const names = ['claude', 'codex', 'antigravity', 'opencode', 'other', 'overseer', 'gear', 'icons'];
   await Promise.all(names.map(async (name) => {
     const text = await (await fetch(`/art/${name}.svg`)).text();
     art[name] = document.importNode(new DOMParser().parseFromString(text, 'image/svg+xml').documentElement, true);
@@ -274,10 +274,11 @@ function crest(project) {
   return h('span', { class: 'crest', vars: { '--hue': String(n % 360) } }, icon(`c-${(n >>> 9) % 8}`));
 }
 
-// --- Where the user is: #/<project>/<agent>/<tab>/<log>, #/<project>/stories, or #/<project>/connections
-const [STORIES, EPICS, EPIC] = ['stories', 'epics', 'epic']; // the page of the stories, and what else it shows
-const LINKS = 'connections';
-const ofAgent = () => (route.agent === STORIES || route.agent === LINKS ? '' : route.agent);
+// --- Where the user is: #/<project>/<page>, or #/<project>/<agent>/<tab>/<log>
+const [STORIES, EPICS, EPIC] = ['stories', 'epics', 'epic']; // the page of the plan, and what else it shows
+const [TEAM, LINKS, SETTINGS, ACTIVITY] = ['agents', 'connections', 'settings', 'activity'];
+const PAGES = ['', STORIES, TEAM, LINKS, SETTINGS, ACTIVITY];
+const ofAgent = () => (PAGES.includes(route.agent) ? '' : route.agent);
 let route = {};
 function readRoute() {
   const [project = '', agent = '', tab = '', log = ''] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
@@ -322,6 +323,7 @@ async function refresh(must) {
   busy = true;
   late = false;
   const { signal } = asking = new AbortController();
+  const since = Date.now();
   const ask = (path) => call(path, null, signal);
   const slow = setTimeout(() => asking.abort('slow'), SLOW_MS);
   try {
@@ -345,7 +347,7 @@ async function refresh(must) {
     if (reading?.project === asked.project) wants.push(askComments(ask));
     const [overview, turn] = await Promise.all(wants);
     if (JSON.stringify({ ...asked, agent: asked.agent || (ofAgent() ? '' : route.agent) }) !== JSON.stringify(route)) return;
-    data.overview = overview;
+    data.overview = withoutSettled(overview, since);
     if (!document.hidden) await comeBack(asked.project, ask);
     data.epic = !asked.agent && turn ? { ...turn, project: asked.project } : null;
     data.turn = asked.agent ? { ...turn, agent: asked.agent, project: asked.project } : null;
@@ -431,36 +433,29 @@ function drawUpdate() {
   document.documentElement.style.setProperty('--corner', box.hidden ? '0px' : `${box.offsetHeight + 10}px`);
 }
 
-// --- The rail
+// --- The way around: the five pages of a project, and the projects. On a phone the pages are at the bottom, where the
+// thumb is, and the name at the top opens the projects.
+const NAV = [['', 'i-overview', 'Overview'], [STORIES, 'i-board', 'Plan'], [TEAM, 'i-agent', 'Agents'], [LINKS, 'i-plug', 'Connections'], [SETTINGS, 'i-sliders', 'Settings']];
+const badge = (n, says) => (n ? h('span', { class: 'badge', title: says }, String(n)) : '');
+const needWords = (n) => `${n} ${n === 1 ? 'needs' : 'need'} you`;
 function drawRail() {
-  const overview = data.overview;
-  const agents = (overview?.agents || []).map((a) => [a.name, a.state, a.role, a.next, overview.live.phase === 'verify' && overview.turns[0]?.provider === a.name, Boolean(a.login)]);
-  const waiting = overview ? loose(overview).length : 0;
-  const t = overview?.stories;
-  const far = !t ? '' : overview.live.role === 'plan' ? 'Being planned' : t.total || t.past.length ? [['working', 'working'], ['todo', 'to do'], ['planned', 'planned']].map(([key, words]) => [t.stories.filter((s) => s.column === key).length, words]).filter(([n]) => n).slice(0, 2).map(([n, words]) => `${n} ${words}`).join(' · ') || 'All done' : t.proposed.length ? `${t.proposed.length} to approve` : 'None yet';
-  const linked = overview ? linksInWords(overview) : '';
-  document.getElementById('rail').classList.toggle('many', agents.length > 3); // on a phone the pages and the agents have a row each
-  paint(document.getElementById('rail'), [agents, data.projects, route.project, route.agent, waiting, far, t?.needs, linked, alerts.on], () => {
-    const says = { working: (a) => DOING[a[2]] || 'Working', resting: () => 'Resting', away: (a) => (a[5] ? 'Needs a login' : 'Not available'), left_out: () => 'Left out', gone: () => GONE[look].rail, ready: (a) => (a[4] ? 'Did its part' : a[3] ? `Up next: ${a[3] === 'review' ? 'review' : 'build'}` : 'Ready') };
-    const elsewhere = data.projects.reduce((n, p) => n + (p.id === route.project ? 0 : p.waiting || 0), 0);
-    return [
-      h('div', { class: 'masthead' }, h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
-        h('a', { class: 'btn bare to-projects', href: '#/', 'aria-current': !route.project && 'page', 'data-k': 'projects' }, icon('i-folder'), 'Projects', elsewhere ? h('span', { class: 'badge', title: `${plural(elsewhere, 'decision waits', 'decisions wait')} in other projects` }, String(elsewhere)) : ''),
-        h('button', { title: 'Look', 'aria-label': 'Look', 'data-k': 'look', class: 'btn bare bell', onclick: showLooks }, icon('i-look')),
-        h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: openAlerts }, icon('i-bell'))),
-      overview && h('a', { class: 'go of-overseer', href: link(route.project), 'aria-current': !route.agent && 'page', 'data-k': 'home' }, h('span', { class: 'face of-overseer' }, icon('i-overview')), h('span', {}, h('b', {}, 'Overview'), h('span', { class: 'small' }, 'All agents')), waiting ? h('span', { class: 'badge', title: plural(waiting, 'decision waits', 'decisions wait') }, String(waiting)) : ''),
-      overview && h('a', { class: 'go of-overseer', href: link(route.project, STORIES), 'aria-current': route.agent === STORIES && 'page', 'data-k': STORIES }, h('span', { class: 'face of-overseer' }, icon('i-board')), h('span', {}, h('b', {}, 'Plan'), h('span', { class: 'small' }, t.needs ? `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` : far)), t.needs ? h('span', { class: 'badge', title: `${t.needs} ${t.needs === 1 ? 'needs' : 'need'} you` }, String(t.needs)) : ''),
-      overview && h('a', { class: 'go of-overseer', href: link(route.project, LINKS), 'aria-current': route.agent === LINKS && 'page', 'data-k': LINKS }, h('span', { class: 'face of-overseer' }, icon('i-plug')), h('span', {}, h('b', {}, 'Connections'), h('span', { class: 'small' }, linked))),
-      h('i', { class: 'fold' }),
-      agents.map((a) => h('a', { class: `go ${ownOf(a[0])}`, href: link(route.project, a[0]), 'aria-current': route.agent === a[0] && 'page', 'data-k': a[0] },
-        face(a[0], { role: a[1] === 'working' ? a[2] : '', state: stateOf(a[1], a[5]) }), h('span', {}, h('b', {}, nameOf(a[0])), h('span', { class: 'small' }, says[a[1]](a))), a[1] === 'working' ? h('span', { class: 'dot on' }) : '')),
-      h('div', { class: 'rail-title' }, h('a', { href: '#/' }, 'Projects'), h('button', { title: 'Add a project', 'aria-label': 'Add a project', onclick: addProject }, icon('i-plus'))),
-      data.projects.map((p) => h('a', { class: 'go to-project', href: link(p.id), 'aria-current': p.id === route.project && 'page', 'data-k': p.id, title: p.path }, crest(p),
-        h('span', {}, h('b', {}, p.name), h('span', { class: 'small' }, lately(p))),
-        p.waiting && p.id !== route.project ? h('span', { class: 'badge' }, String(p.waiting)) : h('span', { class: `dot${p.running ? ' on' : ''}` }))),
-    ];
-  });
+  const o = data.overview;
+  const at = !o ? '-' : ofAgent() ? TEAM : route.agent === ACTIVITY ? '' : route.agent;
+  // What a story asks counts with the plan, and the rest with the overview, so nothing counts twice
+  const waits = o ? needsOf(o).length : 0; // all of it is on the overview, so the number is there and nowhere else
+  const elsewhere = data.projects.reduce((n, p) => n + (p.id === route.project ? 0 : p.waiting || 0), 0);
+  paint(document.getElementById('rail'), [data.projects, route.project, at, o?.name, waits, alerts.on], () => [
+    h('div', { class: 'masthead' }, h('a', { class: 'brand', href: '#/', title: 'All projects', 'data-k': 'all' }, art.overseer.cloneNode(true), 'Overseer'),
+      o ? h('button', { class: 'brand here', 'aria-haspopup': 'dialog', 'aria-label': `${o.name}. Change the project`, 'data-k': 'projects', onclick: showProjects }, art.overseer.cloneNode(true), h('span', {}, o.name), badge(elsewhere, `${needWords(elsewhere)} in other projects`)) : '',
+      h('button', { title: alerts.on ? 'Alerts are on' : 'Alerts are off', 'aria-label': 'Alerts', 'data-k': 'alerts', class: `btn bare bell${alerts.on ? ' lit' : ''}`, onclick: openAlerts }, icon('i-bell'))),
+    o ? h('div', { class: 'nav' }, NAV.map(([page, sign, name]) => h('a', { class: 'go', href: link(o.id, page), 'aria-current': at === page && 'page', 'data-k': `to-${page || 'home'}` }, icon(sign), h('b', {}, name), page ? '' : badge(waits, needWords(waits))))) : '',
+    h('div', { class: 'rail-projects' }, h('h2', {}, h('a', { href: '#/' }, 'Projects')), projectRows()),
+  ]);
 }
+const projectRows = (told) => [data.projects.map((p) => h('a', { class: 'go', href: link(p.id), 'aria-current': p.id === route.project && 'page', 'data-k': p.id, title: `${p.path}\n${lately(p)}`, onclick: () => sheet.close() }, crest(p), told ? h('span', {}, h('b', {}, p.name), h('span', { class: 'soft small' }, lately(p))) : h('b', {}, p.name),
+  p.waiting && p.id !== route.project ? badge(p.waiting, needWords(p.waiting)) : p.running ? h('span', { class: 'dot on', title: 'Running' }) : '')),
+h('button', { class: 'go', 'data-k': 'add-project', onclick: addProject }, icon('i-plus'), h('b', {}, 'Add a project'))];
+const showProjects = () => openSheet('Projects', h('div', { class: 'project-list' }, projectRows(true), h('a', { class: 'go', href: '#/', onclick: () => sheet.close() }, icon('i-folder'), h('b', {}, 'All projects'))), 'low');
 const lately = (p) => (p.running ? (p.phase === 'verify' ? 'Running the checks' : p.phase === 'ci' ? 'Waiting for CI' : p.busy > 1 ? `${p.busy} agents at work` : p.provider ? `${nameOf(p.provider)}: ${(DOING[p.role] || 'working').toLowerCase()}` : p.phase === 'waiting' ? (['approve', 'stories', 'merge'].includes(p.cause) ? 'Waiting for you' : 'Waiting to retry') : 'Running') : 'Not running');
 async function useProject(path) {
   const made = await act(() => call('/api/projects/add', { path }));
@@ -474,12 +469,11 @@ let ready = false;
 addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); install = event; if (ready) draw(); });
 addEventListener('appinstalled', () => { install = null; toast('Installed. Look for the eye among your apps.'); draw(); });
 const installer = () => (install ? h('section', { class: 'card offer' }, art.overseer.cloneNode(true), h('p', {}, h('b', {}, 'Install Overseer as an app'), h('span', { class: 'soft small' }, 'Its own icon and window, no browser bars.')), h('button', { class: 'btn main of-overseer', 'data-k': 'install', onclick: () => install.prompt() }, icon('i-install'), 'Install')) : '');
-// The end of a path says more than its middle
 // Which project to look after: those where Overseer ran, and the other repositories that it finds
 function chooser() {
   const projects = [...data.projects].sort((a, b) => b.running - a.running);
   const drop = async (p) => { if (await act(() => call('/api/projects/forget', { project: p.id }), `${p.name} is off the list. Its files weren’t touched.`)) { data.found = null; ticks = 0; refresh(); } };
-  return [h('header', { class: 'top' }, h('div', {}, h('h1', {}, 'Which project?'), h('p', { class: 'soft' }, projects.length ? `${asApp ? 'They' : 'Each opens in its own tab, and they'} can all run at the same time.` : 'Pick a repository to start with.')), h('button', { class: 'btn', onclick: addProject, 'data-k': 'other' }, icon('i-plus'), 'Add a folder')),
+  return [h('header', { class: 'top' }, h('div', {}, h('h1', {}, 'Which project?'), h('p', { class: 'soft' }, projects.length ? `${asApp ? 'They' : 'Each opens in its own tab, and they'} can all run at the same time.` : 'Pick a repository to start with.')), h('div', { class: 'acts' }, h('button', { class: 'btn bare', title: 'Look', 'aria-label': 'Look', 'data-k': 'look', onclick: showLooks }, icon('i-look')), h('button', { class: 'btn', onclick: addProject, 'data-k': 'other' }, icon('i-plus'), 'Add a folder'))),
     installer(), h('div', { class: 'projects' }, projects.map((p) => h('div', { class: `project${p.running ? ` on ${p.provider ? ownOf(p.provider) : 'of-overseer'}` : ''}` }, h('a', { href: link(p.id), target: !asApp && `overseer-${p.id}`, 'data-k': `pick-${p.id}` }, p.running && p.provider ? face(p.provider, { role: p.role, state: 'working' }) : crest(p),
       h('span', {}, h('b', {}, p.name), h('span', { class: 'small' }, lately(p)), h('span', { class: 'small', title: p.path }, p.shown)), p.waiting ? h('span', { class: 'badge', title: plural(p.waiting, 'decision waits', 'decisions wait') }, String(p.waiting)) : ''),
       p.running ? '' : h('button', { class: 'btn bare', title: 'Remove from this list', 'aria-label': `Remove ${p.name} from this list`, onclick: () => drop(p) }, icon('i-remove'))))),
@@ -496,6 +490,16 @@ function addProject() {
 let shown = '';
 const parts = {};
 function part(name, tag = 'section', cls = '') { parts[name] = h(tag, { class: cls }); return parts[name]; }
+const LAYOUTS = {
+  '': () => [h('div', { class: 'home' }, h('div', { class: 'flow' }, part('asks', 'section', 'needs'), part('away', 'div', 'came-back'), part('now', 'section', 'under-way'), part('made', 'section', 'made')), h('div', { class: 'flow' }, part('crew', 'section', 'crew'), part('links', 'section', 'links')))],
+  [TEAM]: () => [part('list', 'div', 'cards crew-cards'), part('foot', 'div', 'foot-note')],
+  [LINKS]: () => [part('list', 'div', 'services')],
+  [SETTINGS]: () => [part('list', 'div', 'settings')],
+  [ACTIVITY]: () => [part('told', 'section', 'told-by'), part('fresh', 'section', 'fresh'), part('list', 'section', 'timeline')],
+  [STORIES]: () => (route.tab === EPIC ? [h('div', { class: 'two' }, h('div', { class: 'stack' }, part('far', 'section', 'card'), part('what', 'section', 'card about-epic'), part('list', 'div', 'columns')), h('div', { class: 'stack' }, part('facts', 'section', 'card'), part('decided', 'section', 'card'), part('history', 'section', 'card')))]
+    : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')]),
+};
+const ofOneAgent = () => [part('problem', 'div'), part('who', 'section', `who ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent)), part('say', 'section', `compose ${ownOf(route.agent)}`)];
 function draw() {
   drawRail();
   const view = document.getElementById('view');
@@ -512,11 +516,7 @@ function draw() {
     shown = wanted;
     talkAt = '';
     painted.delete(view);
-    view.replaceChildren(...(route.agent === LINKS ? [part('top', 'header', 'top'), part('problem', 'div'), part('list', 'div', 'services')] : route.agent === STORIES ? [part('top', 'header', 'top'), part('problem', 'div'), ...(route.tab === EPIC ? [h('div', { class: 'two' }, h('div', { class: 'stack' }, part('far', 'section', 'card'), part('what', 'section', 'card about-epic'), part('list', 'div', 'columns')), h('div', { class: 'stack' }, part('facts', 'section', 'card'), part('decided', 'section', 'card'), part('history', 'section', 'card')))]
-      : route.tab === EPICS ? [part('list', 'div', 'columns')] : [part('plan', 'section', 'card stories'), part('lanes', 'nav', 'lane-tabs'), part('list', 'div', 'board')])] : route.agent
-      ? [part('problem', 'div'), part('who', 'section', `who ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent)), part('say', 'section', `compose ${ownOf(route.agent)}`)]
-      : [part('top', 'header', 'top'), part('problem', 'div'), part('away', 'div'), part('stage', 'section', 'stage'), part('ways', 'section', 'card journeys'),
-        h('div', { class: 'split' }, h('div', { class: 'stack' }, part('now', 'section', 'card'), part('told', 'section', 'card'), part('fresh', 'section', 'card'), part('commits', 'section', 'card'), part('relay', 'section', 'card'), part('log', 'section', 'card')), h('div', { class: 'stack' }, part('asks', 'section', 'card'), part('team', 'section', 'card team')))]));
+    view.replaceChildren(...(LAYOUTS[route.agent] ? [part('top', 'header', 'top'), part('problem', 'div'), ...LAYOUTS[route.agent]()] : ofOneAgent()));
     scrollTo(0, 0);
     if (route.agent === LINKS) askServices(o);
   }
@@ -524,15 +524,16 @@ function draw() {
   if (o.running && !o.live.talks) problems.push('This run uses an older Overseer: you can watch it, but not control it from here. Restart it to use the buttons.');
   const sign = o.running && o.stuck;
   paint(parts.problem, [problems, sign?.kind, sign?.text, sign?.provider, route.agent, o.live.talks], () => [problems.map((p) => h('p', { class: 'note' }, p)), sign ? stuck(o, sign) : '']);
-  if (route.agent === STORIES) ({ [EPICS]: drawEpics, [EPIC]: drawEpic }[route.tab] || drawStories)(o); else if (route.agent === LINKS) drawLinks(o); else if (route.agent) drawAgent(o); else drawOverview(o);
+  const drawPlan = { [EPICS]: drawEpics, [EPIC]: drawEpic }[route.tab] || drawStories;
+  ({ '': drawOverview, [STORIES]: drawPlan, [TEAM]: drawTeam, [LINKS]: drawLinks, [SETTINGS]: drawSettings, [ACTIVITY]: drawActivity }[route.agent] || drawAgent)(o);
+  drawRunSettings(o);
   const workers = o.agents.filter((a) => a.state === 'working'), worker = workers[0];
-  const waiting = loose(o).length + o.stories.needs;
+  const waiting = needsOf(o).length;
   drawComments(o);
   signTab(o, o.running);
   navigator.setAppBadge?.(waiting).catch(() => {});
   document.title = `${waiting ? `(${waiting}) ` : ''}${workers.length > 1 ? `${workers.length} agents at work` : worker ? `${nameOf(worker.name)}: ${(DOING[worker.role] || 'working').toLowerCase()}` : o.live.phase === 'verify' ? 'Running the checks' : o.live.phase === 'ci' ? 'Waiting for CI' : o.live.phase === 'waiting' ? `Waiting until ${clock(o.live.until)}` : o.running ? 'Between turns' : 'Not running'} · ${o.name}`;
 }
-
 // It may be fine, so this says what is known and leaves the choice to the user
 function stuck(o, sign) {
   const who = sign.provider;
@@ -544,7 +545,6 @@ function stuck(o, sign) {
 const stopNow = (o) => { if (confirm('Stop now? Changes made so far stay in the working tree.')) act(() => call('/api/control', { project: o.id, action: 'stop' }), 'Stopping'); };
 function welcomeBack(o, was) {
   const done = [[was.built, 'turn of work', 'turns of work'], [was.commits.length, 'commit'], [was.approved, 'approval'], [was.rejected, 'time sent back', 'times sent back']].filter(([n]) => n);
-  const asks = asksOf(o);
   // In the words of the agents, and whole. What led to no commit is there too, one step away.
   const made = was.work.filter((w) => w.commits.length);
   const others = made.length ? was.work.filter((w) => !w.commits.length) : [];
@@ -557,7 +557,6 @@ function welcomeBack(o, was) {
     h('p', { class: 'soft small' }, `Since ${clock(was.at)}${was.seconds >= 60 ? `, ${span(was.seconds)} of work by ${listed(Object.keys(was.agents).map(nameOf))}` : ''}.`),
     h('div', { class: 'facts' }, done.map(([n, one, many]) => h('span', {}, plural(n, one, many)))),
     was.ended ? h('p', {}, `${plainly(was.ended)[0]}.`) : '',
-    asks.length ? h('div', { class: 'asked' }, h('p', {}, h('b', {}, `${plural(asks.length, 'decision waits', 'decisions wait')} for you:`)), h('ul', { class: 'small' }, asks.map((d) => h('li', {}, d.title)))) : '',
     list.length ? h('ol', { class: 'did' }, some(list, all, 8).map(piece)) : '', more(list, all, 8),
     others.length ? h('details', { class: 'others', open: opened.has(rest), ontoggle: (e) => { if (e.target.open) opened.add(rest); else opened.delete(rest); } }, h('summary', { class: 'small', 'data-k': 'back-others' }, `${plural(others.length, 'other turn', 'other turns')} on the way there`), h('ol', { class: 'did' }, others.map(piece))) : '');
 }
@@ -575,10 +574,6 @@ function whyOf(o, agent, reason, job) {
 
 // Where the project is besides here, and pages of its own, such as a gallery that the agents build. Each opens in a tab of its own.
 const signOf = (url) => (/(^|\.)figma\.com$/.test(URL.canParse(url) ? new URL(url).hostname : '') ? 'i-figma' : 'i-web');
-const pagesOf = (o) => h('nav', { class: 'pages', 'aria-label': 'Pages and links of the project' }, o.home ? h('a', { class: 'btn', href: o.home.url, target: '_blank', rel: 'noreferrer', title: 'The repository of this project', 'data-k': 'repository' }, icon('i-repo'), o.home.name, outside()) : '', o.links.map((l) => h('a', { class: 'btn', href: l.url, target: '_blank', rel: 'noreferrer', title: l.url, 'data-k': `link-${l.url}` }, icon(signOf(l.url)), l.name, outside())), o.pages.map((p) => (p.at
-  ? h('a', { class: 'btn', href: p.url, target: '_blank', rel: 'noopener', title: `${p.path}, from ${clock(p.at)}`, 'data-k': `page-${p.path}` }, icon('i-web'), p.name)
-  : h('button', { class: 'btn', title: `${p.path} is not there now`, 'data-k': `page-${p.path}`, onclick: () => choosePages(o.id) }, icon('i-web'), p.name, h('span', { class: 'soft small' }, 'not there now')))),
-h('button', { class: 'btn bare', 'data-k': 'pages', title: o.pages.length + o.links.length ? 'Change the pages and links' : '', 'aria-label': o.pages.length + o.links.length ? 'Change the pages and links' : false, onclick: () => choosePages(o.id) }, o.pages.length + o.links.length ? icon('i-edit') : [icon('i-plus'), 'Add a page or a link']));
 function renamePage(page, save, back) {
   const input = h('input', { type: 'text', maxlength: '40', value: page.name, 'data-k': 'page-name' });
   openSheet(`Rename ${page.name}`, h('form', { class: 'stack say plain', onsubmit: (event) => { event.preventDefault(); save(input.value); } }, h('label', { class: 'small soft' }, page.path ? 'Only here: its file stays as it is. Leave it empty to use the title of the page.' : 'Leave it empty to use the name of the service.', input), h('div', { class: 'acts' }, h('button', { class: 'btn main' }, 'Save'), h('button', { class: 'btn', type: 'button', onclick: back }, 'Back'))));
@@ -601,84 +596,139 @@ async function choosePages(id) {
   await show();
 }
 
+// --- The overview: what needs the user, what is under way, who works, and what came of it. Settings have a page of their own.
+const openStory = (id) => { const s = data.overview && storyNow(data.overview, id); if (s) readStory(data.overview, s); };
+// What only the user can settle, one row for each. What a story asks is told with the story, so it is there once.
+function needsOf(o) {
+  const t = o.stories;
+  const ofStory = (s) => {
+    const d = s.status === 'waiting' && askedIn(o, s);
+    const asks = s.status === 'waiting' && /\?$/.test(s.why || '');
+    const [title, about] = d ? [d.title, `${s.title}${d.more ? `, and ${plural(d.more, 'more question')}` : ''}`] : asks ? [s.why, s.title] : [s.title, s.status === 'ready' ? 'It passed, and waits for you to merge it.' : sentence(s.why)];
+    return { key: `story-${s.id}`, title, about, verb: d || asks ? 'Answer' : 'See it', press: () => openStory(s.id) };
+  };
+  return [
+    ...o.agents.filter((a) => a.login).map((a) => ({ key: `login-${a.name}`, title: `${nameOf(a.name)} needs a login`, about: 'It gets no work until then.', verb: 'See how', href: link(o.id, a.name) })),
+    ...(t.proposed.length && !t.changes ? [{ key: 'approve', title: `${plural(t.proposed.length, 'story', 'stories')} to approve`, about: 'Nothing of the plan is built before.', verb: 'See them', href: link(o.id, STORIES) }] : []),
+    ...t.stories.filter((s) => s.status === 'waiting' || s.status === 'ready').map(ofStory),
+    ...loose(o).map((d) => ({ key: `ask-${d.id}`, title: d.title, about: d.media ? 'With pictures or sounds' : '', verb: 'Answer', press: () => openSheet(d.title, h('div', { class: 'whole' }, question(o, d, true))) })),
+  ];
+}
+const inShort = (title, about) => h('div', { class: 'txt' }, h('b', {}, title), about ? h('p', { class: 'soft small' }, about) : '');
+const needRow = (n, first) => h('li', {}, inShort(inline(n.title), n.about && inline(n.about)), h(n.href ? 'a' : 'button', { class: `btn${first ? ' main' : ''}`, href: n.href, 'data-k': n.key, 'aria-label': `${n.verb}: ${n.title}`, onclick: n.press }, n.verb));
+function drawNeeds(o) {
+  const all = needsOf(o), heard = o.decisions.filter((d) => d.answer), key = `${o.id}/heard`;
+  parts.asks.hidden = !all.length && !heard.length;
+  parts.asks.classList.toggle('some', all.length > 0);
+  paint(parts.asks, [o.id, all, heard, alerts.offer, o.running, opened.has(`${o.id}/needs`), opened.has(key)], () => [
+    all.length ? [h('h2', {}, 'Needs you ', h('span', { class: 'count num' }, String(all.length))), upTo(`${o.id}/needs`, all, 5, (rows) => h('ul', {}, rows.map((n) => needRow(n, o.running && n === all[0])))), alerts.offer ? alertsOffer() : ''] : '',
+    heard.length ? fold(key, `${plural(heard.length, 'answer')} not read by the agents yet`, () => h('ul', { class: 'heard' }, heard.map((d) => h('li', {}, inShort(d.title, d.answer), h('button', { class: 'btn bare', 'data-k': `undo-${d.id}`, 'aria-label': `Take the answer back: ${d.title}`, onclick: () => act(() => call('/api/take-back', { project: o.id, id: d.id }), 'Answer taken back') }, 'Undo'))))) : '']);
+}
+// One line of what the run is at, and the two things to do with it
+function drawTop(o) {
+  const { live } = o, off = !live.talks;
+  const send = (action, done) => act(() => call('/api/control', { project: o.id, action }), done);
+  const forUser = ['approve', 'stories', 'merge', 'login'].includes(live.cause);
+  paint(parts.top, [o.id, o.name, o.running, live.phase, live.cause, live.until, live.began, live.pausing, live.talks, live.step, live.max_steps], () => {
+    const says = !o.running ? ['Not running'] : live.pausing === 'stop' ? ['Stopping'] : live.pausing ? ['Pausing after this step'] : live.phase === 'waiting' ? [forUser ? 'Waiting for you' : `Waiting until ${clock(live.until)}`] : live.began ? ['Running for ', timer(live.began), live.max_steps ? `, step ${live.step} of ${live.max_steps}` : ''] : ['Running'];
+    const button = (key, sign, name, press, main) => h('button', { class: `btn${main ? ' main' : ''}`, disabled: off, 'data-k': key, onclick: press }, icon(sign), name);
+    return [h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { class: 'live' }, h('i', { class: `dot${!o.running ? '' : live.phase === 'waiting' || live.pausing ? ' waits' : ' on'}` }), h('span', {}, says))),
+      !o.running ? '' : h('div', { class: 'acts' }, live.phase === 'waiting' ? button('now', 'i-again', 'Try now', () => send('resume', 'Trying again')) : live.pausing === 'pause' ? button('pause', 'i-play', 'Cancel pause', () => send('resume', 'Pause cancelled')) : h('button', { class: 'btn', disabled: off || Boolean(live.pausing), title: 'After this step', 'data-k': 'pause', onclick: () => send('pause', 'Pausing after this step') }, icon('i-pause'), 'Pause'),
+        h('button', { class: 'btn to-run', 'aria-haspopup': 'dialog', 'data-k': 'run-settings', onclick: showRunSettings }, icon('i-sliders'), h('span', {}, 'Run settings')))];
+  });
+}
+// How far something is, as its steps in a row, and the name of the one that is at work
+function alongOf(o, byPull, at) {
+  const stages = stagesOf(o, byPull).filter(([, , on]) => on), marks = marksOf(stages, at);
+  const names = (...wanted) => stages.filter((_, i) => wanted.includes(marks[i])).map(([, label]) => label);
+  const bad = names('bad'), busy = names('at'), label = bad.length ? `${bad[0]} failed` : listed(busy.length ? busy.map((name, i) => (i ? name.toLowerCase() : name)) : names('next').slice(0, 1));
+  return h('div', { class: `along${bad.length ? ' failed' : ''}`, role: 'img', 'aria-label': `${label || 'Not begun'}, step ${Math.max(1, marks.findLastIndex(Boolean) + 1)} of ${stages.length}` }, h('span', { class: 'small' }, label), h('span', { class: 'segs' }, marks.map((mark) => h('i', { class: mark }))));
+}
+const signFor = (name, cls = '') => h('span', { class: `sign ${cls}` }, icon(name));
+// Who is at it and since when. The stage tells the rest, so words are only there when nobody is.
+function wayOf(o, s, byPull) {
+  const { step, says, back, waits, check, since } = goingOf(o, s);
+  const turn = turnsOf(o).find((w) => w.story === s.id), copy = copies(o).find((c) => c.story === s.id && c.state === 'running');
+  const checks = copy || (!waits && step === 'verify' && o.live.phase === 'verify' && o.live.story === s.id && { on: '', since: o.live.since });
+  const [sign, about] = turn ? [face(turn.provider, { role: turn.role, state: 'working' }), [`${nameOf(turn.provider)}, `, timer(turn.since)]]
+    : back ? [signFor('i-again', 'warns'), says] : check === 'failed' ? [signFor('i-warn', 'warns'), says] : checks ? [signFor('i-test'), [`On ${checks.on || o.stories.here}, `, timer(checks.since || since)]]
+      : [signFor({ verify: 'i-test', ci: 'i-ci', merge: 'i-merge' }[step] || 'i-clock', waits ? 'waits' : ''), says];
+  return opens(o, s, h('li', { class: 'way' }, sign, h('div', { class: 'txt' }, nameOfStory(o, s), h('p', { class: 'soft small' }, about)), alongOf(o, byPull, { at: step, waits, check })));
+}
+// A turn that is for no story: the planning, or a step of a run that has none
+function turnRow(o, w) {
+  const own = o.live.goal && o.live.goal !== o.default_goal && o.live.goal.length < 140 && w.role !== 'plan' ? o.live.goal : '';
+  const does = inWords(w, true);
+  return h('li', { class: 'way' }, face(w.provider, { role: w.role, state: 'working' }), h('div', { class: 'txt' }, h('a', { class: 'name', href: link(o.id, w.provider), 'data-k': `turn-${w.provider}` }, own || does[0].toUpperCase() + does.slice(1)), h('p', { class: 'soft small' }, `${nameOf(w.provider)}, `, timer(w.since))), w.role === 'plan' ? '' : alongOf(o, false, { at: stepOf(o, w) }));
+}
+// Why nobody works, and what ends that
+function pauseOf(o) {
+  const { live } = o;
+  if (live.phase !== 'waiting') return null;
+  const broke = live.cause === 'quota' || live.detail === 'nobody has quota to work now';
+  const locked = (live.cause === 'login' || / a new login, and nobody else can work now$/.test(live.detail || '')) && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
+  if (locked) return [locked.length ? `${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.', `Nobody else can work now. Without you, it tries again at ${clock(live.until)}.`];
+  if (HELD[live.cause]) return HELD[live.cause](o);
+  if (o.agents.every((a) => a.state === 'gone')) return [GONE[look].all, ''];
+  if (broke) return ['Everyone is out of quota.', `It goes on by itself at ${clock(live.until)}.`];
+  return needsOf(o).length ? ['It waits for your answers.', `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.`] : ['Two rounds without a commit, so Overseer takes a break.', `It tries again at ${clock(live.until)}, or sooner if you send a message.`];
+}
+function underWayRows(o) {
+  const { live } = o, byPull = o.stories.deliver === 'pr' && Boolean(live.stories);
+  const stories = underWay(o), loners = turnsOf(o).filter((w) => !stories.some((s) => s.id === w.story));
+  const rows = [...stories.map((s) => wayOf(o, s, byPull)), ...loners.map((w) => turnRow(o, w))];
+  if (!stories.length && live.phase === 'verify') rows.push(h('li', { class: 'way' }, signFor('i-test'), h('div', { class: 'txt' }, h('b', { class: 'name' }, 'The checks of the project'), h('p', { class: 'soft small' }, `On ${o.stories.here}, `, timer(live.since))), alongOf(o, byPull, { at: 'verify' })));
+  const pause = pauseOf(o), next = live.always && o.stories.stories.find((s) => s.next && !stories.includes(s));
+  const idle = !pause && !turnsOf(o).length;
+  const after = idle && (live.phase === 'verify' || live.phase === 'ci') ? (live.place === 'first' ? 'The agents go on once these checks pass. It is their first time in a copy.' : inCopy(o) || live.phase === 'ci' ? 'No other story can be built until then.' : 'The agents go on once the checks have passed.') : next ? ['Next: ', inline(next.title)] : idle && !rows.length ? 'Choosing who goes next.' : '';
+  return [h('h2', {}, 'Under way'), rows.length ? h('ul', {}, rows) : '', pause ? h('div', { class: 'pause' }, inShort(pause[0], pause[1])) : '', after ? h('p', { class: `soft small${rows.length ? ' next' : ''}` }, after) : ''];
+}
+const isToday = (at) => new Date(at * 1000).toDateString() === new Date().toDateString();
+// What came of it, the last things only. All of it is on a page of its own
+function drawMade(o) {
+  const { finished } = o.stories, byStory = finished.last.length && (o.running ? o.live.stories : o.stories.way === STORIES);
+  const list = byStory ? finished.last : o.commits.slice(0, 3);
+  const n = byStory ? finished.at.filter(isToday).length : o.commits.filter((c) => isToday(c.at)).length;
+  parts.made.hidden = !list.length && !o.turns.length;
+  paint(parts.made, [o.id, list, n, byStory, new Date().toDateString()], () => {
+    const did = byStory ? merges(o) : 'committed';
+    const row = (sign, name, at) => h('li', {}, icon(sign), name, h('span', { class: 't num soft small' }, clock(at)));
+    return [h('header', {}, h('h2', {}, !list.length ? 'Activity' : n ? [`${did[0].toUpperCase()}${did.slice(1)} today `, h('span', { class: 'count num' }, String(n))] : `Last ${did}`), h('a', { class: 'onward', href: link(o.id, ACTIVITY), 'data-k': 'activity' }, 'See all activity')),
+      list.length ? h('ul', { class: 'lines' }, list.slice(0, n ? Math.min(3, n) : 3).map((x) => (byStory ? row(x.merged ? 'i-merge' : 'i-ok', h(storyNow(o, x.id) ? 'button' : 'a', { class: 'name', href: storyNow(o, x.id) ? null : link(o.id, STORIES, EPIC, String(x.epic || 0)), 'data-k': `made-${x.id}`, onclick: () => openStory(x.id) }, inline(x.title)), x.ended)
+        : row('i-commit', h('button', { class: 'name', 'data-k': x.sha, onclick: () => showCommit(o, x) }, x.subject), x.at)))) : ''];
+  });
+}
+// Each agent with the limit that is nearest to its end
+const WINDOWS = [['five_hour', '5 hours', '5 hours'], ['weekly', 'Week', 'the week'], ['monthly', 'Month', 'the month']];
+function nearest(quota, limits) {
+  const all = WINDOWS.filter(([key]) => quota[key]).map(([key, , words]) => ({ used: quota[key].used, limit: limits[key], words: quota[key].label === '5h' || key !== 'five_hour' ? words : quota[key].label }));
+  return all.sort((a, b) => b.used / b.limit - a.used / a.limit)[0];
+}
+const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h('i', { vars: { width: `${Math.min(100, Math.max(0, used))}%` } }), marks);
+function drawCrew(o) {
+  paint(parts.crew, [o.id, o.agents.map((a) => [a.name, a.state, a.role, a.login, a.quota, a.next]), o.limits, look], () => [h('h2', {}, h('a', { href: link(o.id, TEAM), 'data-k': 'crew' }, 'Agents')), h('ul', {}, o.agents.map((a) => {
+    const w = a.state !== 'gone' && nearest(a.quota, o.limits), at = a.quota.back_at;
+    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : w ? `${w.used.toFixed(0)}% of ${w.words}` : a.state === 'left_out' ? 'Not in use' : 'Not known yet';
+    return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), h('span', { class: 'num small' }, says), w && a.state !== 'away' ? barOf(a.state === 'resting' ? 100 : w.used, a.state === 'resting' ? 'full' : '') : ''));
+  }))]);
+}
+function drawLinksOf(o) {
+  paint(parts.links, [o.id, o.home, o.links, o.pages], () => [h('h2', {}, 'Links'), h('ul', { class: 'lines' }, linkList(o).map(({ url, name, sign, at }) => h('li', {}, icon(sign), h('a', { class: 'name', href: url, target: '_blank', rel: 'noopener noreferrer', title: at === '' ? '' : at || url, 'data-k': `link-${url}` }, name), icon('i-out'))),
+    o.home || o.links.length || o.pages.length ? '' : h('li', {}, icon('i-plus'), h('button', { class: 'name', 'data-k': 'pages', onclick: () => choosePages(o.id) }, 'Add a page or a link')))]);
+}
+const linkList = (o) => [...(o.home ? [{ url: o.home.url, name: o.home.name, sign: 'i-repo' }] : []), ...o.links.map((l) => ({ url: l.url, name: l.name, sign: signOf(l.url) })), ...o.pages.filter((p) => p.at).map((p) => ({ url: p.url, name: p.name, sign: 'i-web', at: `${p.path}, from ${clock(p.at)}` }))];
 function drawOverview(o) {
-  const live = o.live;
-  const was = away.get(o.id);
+  const { live } = o, was = away.get(o.id);
   const worth = was && (was.built || was.approved || was.rejected || was.commits.length || was.ended);
-  paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`), asksOf(o).map((d) => d.title), alerts.offer], () => [worth ? welcomeBack(o, was) : '', alerts.offer ? alertsOffer() : '']);
-  paint(parts.top, [o.name, o.home, o.pages, o.links, o.stories.base, o.running, live.phase, live.began, Boolean(live.hands), live.step, live.max_steps, live.pausing, live.talks, live.goal, live.loop, live.always, live.ended, canMove(o), o.stories.computers, o.stories.on, live.away], () => [
-    h('div', { class: 'what' }, h('h1', {}, o.name), h('p', { title: live.goal || '' }, o.stories.base ? [icon('i-git'), ` ${o.stories.base}`] : '', o.running && live.began ? [' · running for ', timer(live.began)] : ' · not running', live.step && !o.live.hands ? ` · step ${live.step}${live.max_steps ? ` of ${live.max_steps}` : ''}` : ''), pagesOf(o)),
-    o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
-  ]);
-  drawStage(o);
-  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks, live.stories, live.checks, live.place, 'hands' in live, live.always, o.stories.agents, o.stories.merge, o.stories.deliver, o.stories.checks, o.stories.ci, o.stories.copy_fails, o.stories.copy_works, o.stories.computers, o.stories.on, o.stories.fails_on, live.away, live.moves], () => team(o));
-  const phase = stepOf(o);
-  const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
-  const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
-  const ways = byPull || live.stories ? underWay(o) : [];
-  parts.ways.setAttribute('aria-label', ways.length ? 'What is under way' : 'The steps of the work');
-  paint(parts.ways, [phase, ways.map((s) => [s.id, s.title, s.pr, goingOf(o, s)]), byPull, o.gates, inCopy(o), o.stories.ci, o.waiting_commits, o.changed], () => (ways.length ? h('ol', {}, ways.map((s) => wayOf(o, s, byPull))) : stepsOf(o, { byPull, at: phase, passed, all: true })));
-  const near = o.works.some((w) => w.hand), work = turnsOf(o)[0]; // agents that build next to each other have a row each
-  const worker = !near && o.agents.find((a) => a.state === 'working');
-  parts.now.className = `card ${worker ? ownOf(worker.name) : 'of-overseer'}`;
-  const why = worker && live.why ? whyOf(o, worker.name, live.why, /review/.test(live.role || '') ? 'review' : 'build') : '';
-  paint(parts.now, [o.id, o.running, o.works, o.agents.every((a) => a.state === 'gone'), live.phase, live.command, live.since, live.until, live.always, worker?.name, live.ended, live.goal, o.gates, why, waitingFor(o), live.checks_took, live.cause, live.detail, live.story, copies(o), live.away, o.stories.on, o.stories.ci, o.running ? null : [o.guide, o.goal, o.stories, drafts.get(`${o.id}/way`), drafts.get(`${o.id}/deliver`), drafts.get(`${o.id}/merge`), drafts.get(`${o.id}/agents`), drafts.get(`${o.id}/always`)]], () => rightNow());
-  function rightNow() {
-    if (!o.running) return starter(o);
-    if (near) return [h('header', {}, h('h2', {}, 'Right now')), h('ul', { class: 'works' }, o.works.map((w) => workRow(o, w)))];
-    if (live.phase === 'waiting') {
-      const broke = live.cause === 'quota' || live.detail === 'nobody has quota to work now';
-      const locked = (live.cause === 'login' || / a new login, and nobody else can work now$/.test(live.detail || '')) && o.agents.filter((a) => a.login).map((a) => nameOf(a.name));
-      if (locked) return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, locked.length ? `Waiting for you: ${listed(locked)} ${locked.length === 1 ? 'needs' : 'need'} a new login.` : 'Trying again.'), h('p', { class: 'soft' }, `Nobody else can work now. The command is next to ${locked.length === 1 ? 'the agent' : 'each agent'}. Without you, it tries again at ${clock(live.until)}.`))];
-      const asks = waitingFor(o);
-      const held = HELD[live.cause]?.(o);
-      if (held) return [h('header', {}, h('h2', {}, 'Right now'), live.cause === 'network' ? '' : onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, held[0]), h('p', { class: 'soft' }, held[1]))];
-      return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, o.agents.every((a) => a.state === 'gone') ? GONE[look].all : broke ? 'Everyone is out of quota.' : asks ? `Waiting for you: ${plural(asks, 'decision is', 'decisions are')} open.` : 'Two rounds without a commit, so Overseer is taking a break.'),
-        h('p', { class: 'soft' }, broke ? `Next try at ${clock(live.until)}. There is nothing you need to do.` : asks ? `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.` : `Next try at ${clock(live.until)}, or sooner if you send a message.`))];
-    }
-    if (live.phase === 'ci') {
-      const s = o.stories.stories.find((each) => each.id === live.story);
-      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, s ? [`${o.stories.ci ? 'Waiting for CI on' : 'Waiting to merge'} “${s.title}”.`] : 'Waiting for CI.'),
-        h('p', {}, `${o.gates.review ? 'The work is approved and its' : 'Its'} pull request is open. ${o.stories.merge === 'overseer' ? 'Overseer merges it when CI passes' : 'When CI passes, it waits for you to merge it'}. No agent works meanwhile, and there is nothing you need to do${o.stories.merge === 'overseer' ? '' : ' until then'}.`),
-        h('div', { class: 'doing' }, icon(s?.pr ? 'i-pull' : 'i-git'), h('span', {}, s?.pr ? pullOf(s) : '', live.detail ? `${s?.pr ? ' · ' : ''}${live.detail}` : ''), timer(live.since)))];
-    }
-    if (live.phase === 'verify' && (inCopy(o) || live.place === 'first')) {
-      const at = atWork(o);
-      return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, STORIES), 'held', 'See the stories')), h('div', { class: 'story' }, h('p', { class: 'lead' }, `Waiting for the checks of ${at.length ? listed(at.map((s) => `“${s.title}”`)) : 'the project'}${at.length ? runsOn(o, at[0]) : ''}.`),
-        h('p', {}, `${live.place === 'copy' ? 'Every story that can be built now is built, so no agent works meanwhile.' : 'They run in a copy of the project for the first time. Once that is known to work, the agents go on while they run.'} There is nothing you need to do.${live.checks_took ? ` Last time they took ${span(live.checks_took)}.` : ''}`),
-        h('div', { class: 'doing' }, icon('i-test'), h('code', {}, live.command || ''), timer(at[0]?.since || live.since)))];
-    }
-    if (live.phase === 'verify') {
-      const last = o.turns[0];
-      return [h('header', {}, h('h2', {}, 'Right now')), h('div', { class: 'story' }, h('p', { class: 'lead' }, 'Running the project’s checks.'),
-        h('p', {}, `${last?.ended ? `${nameOf(last.provider)} finished its part at ${clock(last.ended)}. ` : ''}No agent works while they run, and there is nothing you need to do.${live.checks_took ? ` Last time they took ${span(live.checks_took)}.` : ''}`),
-        h('div', { class: 'doing' }, icon('i-test'), h('code', {}, live.command || ''), timer(live.since)))];
-    }
-    if (!work) return [h('header', {}, h('h2', {}, 'Right now')), h('p', { class: 'empty' }, live.talks ? 'Choosing who goes next.' : 'Checking the work, or choosing who goes next.')];
-    return [h('header', {}, h('h2', {}, 'Right now'), onward(link(o.id, worker.name), 'more', 'See all it did')), story(work.now, work.since), why || live.story ? h('p', { class: 'soft small why' }, [live.story && live.goal ? `For the story “${live.goal}”.` : '', why ? `Why ${nameOf(worker.name)}: ${why}.` : ''].filter(Boolean).join(' ')) : '',
-      h('div', { class: 'steps', vars: { 'margin-top': '16px' } }, work.now.recent.filter((e) => e.kind !== 'say' && !e.running).slice(-8).reverse().map((e) => stepRow(e)))];
-  }
-  lateEdits(o);
-  const told = o.messages.filter((m) => ['waits', 'taken'].includes(m.state) || now() - m.ended < ANSWERED_LATELY);
-  parts.told.hidden = !told.length;
-  paint(parts.told, [o.id, told, whileTheyWait(o), opened.has('told'), [...edits.keys()]], () => [h('header', {}, h('h2', {}, 'Your messages')), upTo('told', told, 3, (some) => h('ul', { class: 'messages' }, some.map((m) => messageRow(o, m))))]);
-  parts.commits.hidden = !o.commits.length;
-  paint(parts.commits, [o.commits, opened.has('commits')], () => [h('header', {}, h('h2', {}, 'What changed'), h('span', { class: 'soft small' }, 'Open one to see its files')), h('div', { class: 'steps' }, some(o.commits, 'commits', 5).map((c) =>
-    h('button', { class: 'step', 'data-k': c.sha, onclick: () => showCommit(o, c) }, icon('i-commit'), h('span', {}, c.subject, c.waiting ? h('span', { class: 'tag' }, 'To review') : c.pushed === false ? h('span', { class: 'tag' }, 'Not pushed') : ''), h('span', { class: 't num' }, clock(c.at))))), more(o.commits, 'commits', 5)]);
-  parts.fresh.hidden = !o.assets.length;
-  paint(parts.fresh, [o.assets, passed, o.waiting_commits > 0], () => [h('header', {}, h('h2', {}, 'New assets'), h('span', { class: 'soft small' }, passed ? 'Approved' : o.waiting_commits ? 'To review' : '')), h('div', { class: 'strip', 'data-scroll': 'fresh' }, o.assets.map((a) => asset(o, a)))]);
-  paint(parts.relay, [o.turns, turnsOf(o).map((w) => w.log), opened.has('relay')], () => [h('header', {}, h('h2', {}, 'Who did what')), o.turns.length ? h('ol', { class: 'relay' }, some(o.turns, 'relay', 6).map((t) => h('li', {}, h('a', { href: link(o.id, t.provider, 'story', t.log), 'data-k': t.log },
-    face(t.provider, { role: t.role, tiny: true }), h('span', {}, h('b', {}, `${nameOf(t.provider)}, ${(ROLES[t.role] || t.role).toLowerCase()}`), h('span', { class: 'soft small' }, turnsOf(o).some((w) => w.log === t.log) ? 'Working on it' : t.first || 'Stopped before answering')),
-    t.verdict ? h('span', { class: `stamp ${t.verdict}` }, t.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : h('span', { class: 'soft small num' }, clock(t.began)))))) : h('p', { class: 'empty' }, 'No turns yet.'), more(o.turns, 'relay', 6)]);
-  paint(parts.asks, [asksOf(o), o.decisions, heldFor(o), o.running && o.live.phase !== 'waiting'], () => decisions(o));
-  parts.asks.classList.toggle('urgent', waitingFor(o) + heldFor(o).length > 0);
-  parts.log.hidden = !live.events?.length;
-  const events = [...(live.events || [])].reverse();
-  paint(parts.log, [events, opened.has('log')], () => [h('header', {}, h('h2', {}, 'What happened')), h('div', { class: 'steps' }, some(events, 'log', 7).map((e) => {
-    const [text, sign] = plainly(e);
-    const address = /^(.+): (https?:\/\/\S+)$/.exec(text);
-    return h('div', { class: `step ${e.kind === 'error' ? 'bad' : ''}`, title: e.text }, icon(sign), h('span', {}, address ? h('a', { href: address[2], target: '_blank', rel: 'noreferrer' }, address[1], outside()) : text), h('span', { class: 't num' }, clock(e.at)));
-  })), more(events, 'log', 7)]);
+  paint(parts.away, [worth ? was : null, opened.has(`${o.id}/back`)], () => (worth ? welcomeBack(o, was) : ''));
+  drawTop(o);
+  drawNeeds(o);
+  parts.now.classList.toggle('card', !o.running);
+  paint(parts.now, [o.id, o.running, look, o.works.map(({ now: _, ...w }) => w), copies(o), inCopy(o), o.gates, live.phase, live.since, live.until, live.always, live.cause, live.detail, live.story, live.goal, live.ahead, live.place, live.away, live.ended, live.talks, o.agents.map((a) => [a.state, Boolean(a.login)]), o.stories, needsOf(o).length, o.running ? null : [o.guide, o.goal, ...['way', 'always'].map((name) => drafts.get(`${o.id}/${name}`))]], () => (o.running ? underWayRows(o) : starter(o)));
+  drawMade(o);
+  if (worth) parts.made.hidden = true; // the same merges are in what was done meanwhile
+  drawCrew(o);
+  drawLinksOf(o);
 }
 // A long list shows its first lines until somebody wants the rest
 const some = (list, key, n) => (opened.has(key) ? list : list.slice(0, n));
@@ -689,9 +739,6 @@ function more(list, key, n) {
 }
 // `sonnet/medium` and `effort=high` are how Overseer notes the model and the effort of a turn
 const effortOf = (detail) => { const [, model, effort] = /^(?:(.*)\/|effort=)(\w+)$/.exec(detail) || []; return effort in EFFORTS ? `${model ? `${model}, ` : ''}${EFFORTS[effort].toLowerCase()} effort` : detail; };
-// What is open for the user to decide, on the branch of the run or only on that of a story
-const asksOf = (o) => [...o.decisions.filter((d) => !d.answer), ...o.stories.stories.filter((s) => s.status === 'waiting').flatMap(kept)];
-const waitingFor = (o) => asksOf(o).length;
 // What Overseer wrote before 0.15, in plain words. It says what it does in such words by now, and `about` picks the sign.
 const PLAIN = [
   [/^switching (\S+) → (\S+)/, (m) => `${nameOf(m[2])} takes over from ${nameOf(m[1])}`, 'i-agent'],
@@ -746,19 +793,17 @@ async function moveChecks(o, on) {
   for (const name of on === ALL ? others.map((one) => one.name) : [on]) await call('/api/computers', { action: 'ask', name }).catch((error) => { if (error.message !== 'gone') toast(`${sentence(error.message)} ${here} runs the checks until then.`, true); });
 }
 const whichComputer = (o, cls) => choice('Which computers run the checks', cls, [['', o.stories.here], ...o.stories.computers.map(({ name }) => [name, name]), [ALL, 'All']], o.stories.on, (on) => { if (on !== o.stories.on) moveChecks(o, on); });
-function computerRow(o) {
+// What is out of the usual with them, or what the choice does
+function aboutComputers(o) {
   const { here, on, computers: others, fails_on: fails, copy_works: works } = o.stories;
   const [every, failed] = [on === ALL, listed(fails)];
-  const away = o.running && o.live.away && (every || o.live.away.on === on) && o.live.away;
-  const about = !others.length ? `They run on this ${here === 'Mac' ? here : 'computer'}, next to the agents. Another computer of yours can take them over.`
-    : failed && (!on || every) ? `They failed on ${failed} and passed on ${here}, so something that they need may be missing there. Choose ${failed}${every ? ' and then All' : ''} to try again.`
-      : away ? `${away.on} could not run them at ${clock(away.at)}: ${sentence(away.why)} ${here} does it meanwhile, and the next ones go to ${away.on} again.`
-        : on && !works ? `The first ones run on ${here}, to see that they pass in a copy. The next ones go to ${every ? 'all of them' : on}.` : every ? `Two stories can be checked at the same time, one on each. When only one waits, the quickest computer that is free takes it.` : on ? `If ${on} does not answer, ${here} runs them.` : `Choose ${others.length === 1 ? others[0].name : 'another one'} and they move there, also in the middle.`;
-  return [h('span', { class: 'soft' }, 'On which computer'), h('div', { class: 'acts' }, others.length ? whichComputer(o, 'seg') : '', h('button', { class: `btn${others.length ? ' bare' : ''}`, 'data-k': 'computer-add', onclick: () => addComputer(o, true) }, icon('i-plus'), 'Add a computer')),
-    h('p', { class: 'small soft note-of' }, about)];
+  const off = o.running && o.live.away && (every || o.live.away.on === on) && o.live.away;
+  return failed && (!on || every) ? `They failed on ${failed} and passed on ${here}, so something that they need may be missing there. Choose ${failed}${every ? ' and then All' : ''} to try again.`
+    : off ? `${off.on} could not run them at ${clock(off.at)}: ${sentence(off.why)} ${here} does it until ${off.on} answers.`
+      : on && !works ? `The first ones run on ${here}, to see that they pass in a copy` : on && !every ? `${here} runs them when ${on} does not answer` : `With All, one story on each computer`;
 }
 // It is reached as from a terminal: `ssh` has the key and the address, and nothing of that is kept here
-function addComputer(o, use) {
+function addComputer(o) {
   const field = (props) => h('input', { autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', required: true, ...props });
   const name = field({ placeholder: 'PC', maxLength: 24 }), address = field({ placeholder: 'me@my-pc', maxLength: 200 });
   const trouble = h('div', { role: 'alert' });
@@ -772,8 +817,8 @@ function addComputer(o, use) {
     try {
       const made = await call('/api/computers', { action: 'add', name: name.value, address: address.value });
       sheet.close();
-      if (use) await change(o, 'computer', { text: made.name }, `${made.name} answers, and the checks run there now`);
-      else { toast(`${made.name} answers`); await refresh(true); }
+      toast(`${made.name} answers`);
+      await refresh(true);
     } catch (error) {
       asks(false);
       trouble.replaceChildren(h('p', { class: 'note' }, inline(error.message === 'gone' ? 'The panel is closed.' : sentence(error.message[0].toUpperCase() + error.message.slice(1)))));
@@ -781,69 +826,57 @@ function addComputer(o, use) {
   };
   openSheet('Add a computer', h('form', { class: 'stack say plain write', onsubmit: save }, h('p', {}, 'It runs the checks of a story while the agents work here. Overseer goes there with ', h('code', {}, 'ssh'), ', so log in to it once from a terminal, with a key. No key or password is kept here.'),
     h('label', { class: 'small soft' }, 'Name', name), h('label', { class: 'small soft' }, 'What you type after ssh', address),
-    h('details', {}, h('summary', {}, 'What it needs'), h('ul', { class: 'small soft needs' }, h('li', {}, 'Git, and what the checks use: install it there once.'), h('li', {}, 'On Windows, Linux (', h('code', {}, 'wsl --install'), ') or Git for Windows.'), h('li', {}, 'Each commit goes there with its history. What Git ignores does not, such as ', h('code', {}, '.env'), '.'))),
+    h('details', {}, h('summary', {}, 'What it needs'), h('ul', { class: 'small soft bullets' }, h('li', {}, 'Git, and what the checks use: install it there once.'), h('li', {}, 'On Windows, Linux (', h('code', {}, 'wsl --install'), ') or Git for Windows.'), h('li', {}, 'Each commit goes there with its history. What Git ignores does not, such as ', h('code', {}, '.env'), '.'))),
     trouble, h('div', { class: 'acts' }, go, h('button', { class: 'btn bare', type: 'button', onclick: () => sheet.close() }, 'Cancel'))));
   name.focus();
 }
-function computerList(o) {
-  const { computers: others } = o.stories;
-  const ask = (one) => act(() => call('/api/computers', { action: 'ask', name: one.name }), `${one.name} answers`);
-  const drop = (one) => { if (confirm(`Remove ${one.name}? The checks run on ${o.stories.here} then, in every project. Its folder .overseer-checks stays there.`)) act(() => call('/api/computers', { action: 'remove', name: one.name }), `${one.name} is off the list`); };
-  return h('section', { class: 'card computers' }, h('header', {}, h('div', {}, h('h2', {}, 'Computers for the checks'), h('p', { class: 'soft small' }, 'They run the checks of a story while the agents work here. They are the same in every project.')), h('button', { class: 'btn', 'data-k': 'computer-add', onclick: () => addComputer(o, false) }, icon('i-plus'), 'Add a computer')),
-    others.length ? h('ul', { class: 'page-list' }, others.map((one) => h('li', {}, icon('i-computer'), h('div', {}, h('b', {}, one.name), h('p', { class: 'soft small' }, h('span', { class: 'mono' }, one.address), one.kind ? ` · ${one.kind}` : '')),
-      h('button', { class: 'btn', 'data-k': `${one.name}-ask`, title: 'See whether it answers', 'aria-label': `Test ${one.name}`, onclick: () => ask(one) }, 'Test'), h('button', { class: 'btn bare', 'data-k': `${one.name}-drop`, title: 'Remove', 'aria-label': `Remove ${one.name}`, onclick: () => drop(one) }, icon('i-remove'))))) : '');
-}
-// The checks of a story: while the agents wait, in a copy of the project while they go on, or not on this computer at all
-function whereChecked(o, value, pick, asked) {
-  const { ci, copy_fails: fails } = o.stories;
-  const picked = value === 'ci' && !ci ? 'here' : value;
-  const failed = picked === 'copy' && fails && !asked;
-  const about = {
-    here: `The agents wait while they run.${ci ? ' Your CI runs after that.' : ''}`,
-    copy: failed ? 'They failed in a copy and passed in the project, so they run in the project and the agents wait.' : 'The agents go on meanwhile: one reviews, and the next story begins. A story gets its pull request once its checks pass.',
-    ci: 'The agents don’t wait. A mistake shows up later, and each fix runs your CI again.',
-  };
-  return [h('span', { class: 'soft' }, 'Where the checks run'), choice('Where the checks run', 'seg', [['here', 'In the project'], !o.running || 'place' in o.live ? ['copy', 'In a copy'] : '', ci ? ['ci', 'Only in CI'] : ''].filter(Boolean), picked, pick),
-    h('p', { class: 'small soft note-of' }, about[picked], failed ? [' ', h('button', { class: 'btn bare', 'data-k': 'copy-again', onclick: () => pick('copy') }, 'Try a copy again')] : ''), picked === 'copy' && !failed && (!o.running || o.live.moves) ? computerRow(o) : ''];
-}
+// --- What the user sets. One row for each: its name, what it does in a few words, and the switch or the choice at the end.
+const set = (title, about, control, cls = '') => h('div', { class: `set ${cls}` }, h('div', { class: 'txt' }, h('b', {}, title), about ? h('p', { class: 'soft small' }, about) : ''), control);
+const flip = (name, key, on, press, off = false) => h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(on), 'aria-label': name, disabled: off, 'data-k': key, onclick: press }, h('i'));
+const change = (o, action, body, done) => act(() => call('/api/stories', { project: o.id, action, ...body }), done);
 // How many build next to each other, each a story of its own. `alone` is why it is one after the other all the same
 const SEVERAL = [1, 2, 3];
-function howMany(value, pick, alone) {
-  return [h('span', { class: 'soft' }, 'Agents at the same time'), choice('Agents at the same time', 'seg', SEVERAL.map((n) => [n, String(n)]), value, pick),
-    h('p', { class: 'small soft note-of' }, value < 2 ? 'One agent builds, and the next story begins after that.' : alone || 'Each one builds a story of its own, in a worktree of its own. Overseer puts them together, and merges them one by one.')];
+const whyAlone = (o, always) => (o.stories.merge !== 'overseer' ? 'One at a time until Overseer merges the pull requests' : o.stories.checkable && (o.stories.checks === 'here' || o.stories.checks === 'copy' && o.stories.copy_fails) ? 'One at a time until the checks run in a copy or in CI' : always ? '' : 'One at a time until it runs nonstop');
+const howMany = (o, always) => set('Agents at the same time', o.stories.agents > 1 && whyAlone(o, always) || 'Each writes a story of its own', choice('Agents at the same time', 'seg', SEVERAL.map((n) => [n, String(n)]), o.stories.agents, (n) => change(o, 'agents', { id: n })));
+// The same rows while it runs and before it begins
+const runRows = (o, always, press) => [
+  press ? set('Run nonstop', (o.running ? !o.live.stories : (drafts.get(`${o.id}/way`) ?? o.stories.way) !== STORIES) ? 'When nothing is left, it looks again, and waits for quota by itself' : 'When a story is done, the next one begins', flip('Run nonstop', 'always', always, press)) : '',
+];
+const storyRows = (o, always) => (o.stories.deliver !== 'pr' ? '' : [!o.running || 'hands' in o.live ? howMany(o, always) : '', canMove(o) && o.stories.computers.length ? set('Checks on', aboutComputers(o), whichComputer(o, 'seg')) : '']);
+// It is drawn again while it is open, like the page under it
+const runBox = h('div', { class: 'set-list' });
+function showRunSettings() {
+  painted.delete(runBox);
+  openSheet('Run settings', runBox, 'low near');
+  drawRunSettings(data.overview);
 }
-const whyAlone = (o, { merge, checks, always }) => (merge !== 'overseer' ? 'Only when Overseer merges the pull requests. Until then one builds after the other.' : o.stories.checkable && (checks === 'here' || checks === 'copy' && o.stories.copy_fails) ? 'Only when the checks run in a copy or in CI. Until then one builds after the other.' : always ? '' : 'Only when it runs nonstop. Until then one builds after the other.');
-// Nothing runs here: what it takes to begin
+function drawRunSettings(o) {
+  if (!sheet.open || !runBox.isConnected) return;
+  if (!o.running) { sheet.close(); return; }
+  const { live } = o, send = (action, done) => act(() => call('/api/control', { project: o.id, action }), done);
+  const waits = live.phase === 'waiting';
+  const press = !live.talks || !live.loop && !waits ? null : () => (waits ? send('always off', 'The run ends') : send(live.always ? 'always off' : 'always on', live.always ? 'It ends when this is done' : 'It goes on until you stop it'));
+  paint(runBox, [o.id, live.always, live.talks, live.loop, waits, live.pausing, live.stories, 'hands' in live, live.moves, live.away, { ...o.stories, stories: 0, past: 0, epics: 0, ideas: 0, proposed: 0, finished: 0 }], () => [
+    runRows(o, waits || Boolean(live.always), press), live.stories ? storyRows(o, waits || live.always) : '',
+    h('div', { class: 'acts' }, h('button', { class: 'btn stop', disabled: !live.talks || live.pausing === 'stop', 'data-k': 'stop', onclick: () => stopNow(o) }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : 'Stop now'))]);
+}
+// Nothing runs here: what it takes to begin. How a story is delivered is a setting, so here one line tells it.
 function starter(o) {
-  const t = o.stories;
-  const picked = (name) => drafts.get(`${o.id}/${name}`) ?? t[name];
-  const pick = (name) => (value) => { drafts.set(`${o.id}/${name}`, value); draw(); };
-  const way = picked('way');
-  const nonstop = `${o.id}/always`;
-  const always = () => drafts.get(nonstop) ?? Boolean(o.live.always);
-  const head = [h('header', {}, h('h2', {}, 'Start a run')), o.live.ended ? h('p', { class: 'soft small', vars: { 'margin-bottom': '12px' } }, `Last run: ${plainly(o.live.ended)[0].replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}.`) : '',
-    choice('How it goes on', 'ways', [['steps', 'Step by step', `Follows the ${o.guide.there ? 'guide' : 'goal'} and ${o.gates.push ? 'pushes' : 'commits'} each step that passes.`], [STORIES, 'Story by story', 'An agent divides each epic into stories, and they are built one at a time.']], way, pick('way'))];
-  const begin = async (body) => {
-    if (await act(() => call('/api/start', { project: o.id, way, always: always(), ...body }), 'Started')) for (const name of ['way', 'deliver', 'merge', 'checks', 'agents']) drafts.delete(`${o.id}/${name}`);
-  };
+  const t = o.stories, nonstop = `${o.id}/always`;
+  const way = drafts.get(`${o.id}/way`) ?? t.way;
+  const always = drafts.get(nonstop) ?? Boolean(o.live.always);
+  const turn = () => { drafts.set(nonstop, !always); draw(); };
+  const head = [h('h2', {}, 'Start a run'), o.live.ended ? h('p', { class: 'soft small' }, `Last run: ${plainly(o.live.ended)[0].replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}.`) : '',
+    choice('How it goes on', 'ways', [[STORIES, 'Story by story', 'An agent divides each epic into stories, and each one is built and checked on its own.'], ['steps', 'Step by step', `It follows the ${o.guide.there ? 'guide' : 'goal'}, and ${o.gates.push ? 'pushes' : 'commits'} each step that passes.`]], way, (value) => { drafts.set(`${o.id}/way`, value); draw(); })];
+  const begin = async (body) => { if (await act(() => call('/api/start', { project: o.id, way, always, ...body }), 'Started')) drafts.delete(`${o.id}/way`); };
+  const start = (press) => h('button', { class: 'btn main', 'data-k': 'start', onclick: press }, icon('i-play'), 'Start');
   if (way === STORIES) {
-    const [deliver, merge, checks, agents] = ['deliver', 'merge', 'checks', 'agents'].map(picked);
-    const about = h('p', { class: 'small soft about' });
-    const keep = alwaysSwitch(always(), () => { drafts.set(nonstop, !always()); draw(); });
-    const show = () => {
-      keep.setAttribute('aria-checked', String(always()));
-      about.textContent = always() ? 'Builds every story, then divides the next epic and goes on until you stop it. Decisions for you pile up while it works on the rest.' : 'Builds the next story and stops. If the epic has no stories yet, an agent plans them and shows you the list first.';
-    };
-    show();
-    const held = t.proposed.length && !t.changes && !t.stories.some((s) => s.status === 'doing' || s.next);
     if (isBlank(o)) return [head, sayFirst(o)];
-    return [head, o.guide.there ? '' : guide(o),
-      h('div', { class: 'settings' }, h('span', { class: 'soft' }, 'Deliver each story'), choice('Deliver each story', 'seg', [['main', `Straight to ${t.base || 'the branch'}`], ['pr', 'As a pull request']], deliver, pick('deliver')),
-        deliver === 'pr' ? [h('span', { class: 'soft' }, 'Who merges it'), choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer, once it passes']], merge, pick('merge')), t.checkable ? whereChecked(o, checks, pick('checks'), drafts.has(`${o.id}/checks`)) : '', howMany(agents, pick('agents'), whyAlone(o, { merge, checks, always: always() }))] : ''),
-      h('div', { class: 'acts' }, keep, held ? h('a', { class: 'btn main of-overseer', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : h('button', { class: 'btn main of-overseer', 'data-k': 'start', onclick: () => begin({ deliver, merge, agents, checks: drafts.get(`${o.id}/checks`) || '' }) }, icon('i-play'), 'Start')), about];
+    const held = t.proposed.length && !t.changes && !t.stories.some((s) => s.status === 'doing' || s.next);
+    return [head, o.guide.there ? '' : guide(o), h('div', { class: 'set-list' }, runRows(o, always, turn), storyRows(o, always)),
+      h('div', { class: 'begin' }, h('p', { class: 'soft small' }, `${howDelivered(o)} `, h('a', { href: link(o.id, SETTINGS), 'data-k': 'to-settings' }, 'Change')), held ? h('a', { class: 'btn main', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : start(() => begin({})))];
   }
-  const key = `${o.id}/goal`;
-  const keeping = `${o.id}/keep`;
+  const key = `${o.id}/goal`, keeping = `${o.id}/keep`;
   const goal = h('textarea', { placeholder: o.guide.there ? 'Leave it empty to follow the guide.' : 'Say what to build or fix.', 'aria-label': 'Goal', 'data-k': 'goal', maxLength: 20000, oninput: () => { drafts.set(key, goal.value); show(); } });
   // With a guide an empty goal is the usual one, so the last goal is offered and not filled in
   const last = o.live.goal && o.live.goal !== o.default_goal && o.live.goal !== o.goal ? o.live.goal : '';
@@ -852,34 +885,23 @@ function starter(o) {
   const kept = () => Boolean(goal.value.trim()) && (drafts.get(keeping) ?? Boolean(o.goal));
   const every = h('button', { class: 'job-switch of-overseer', role: 'switch', title: 'It becomes the goal of every run here that starts without another one', 'data-k': 'keep', onclick: () => { drafts.set(keeping, !kept()); show(); } }, h('i'), 'Use it every time');
   const steps = h('select', { 'aria-label': 'How long', 'data-k': 'steps' }, [['', 'Until it’s done'], ['1', 'One step'], ['3', '3 steps'], ['10', '10 steps']].map(([value, label]) => h('option', { value }, label)));
-  const keep = alwaysSwitch(always(), () => { drafts.set(nonstop, !always()); show(); });
-  const about = h('p', { class: 'small soft about' });
-  const does = `${o.gates.commit ? 'Each step is committed.' : 'Nothing is committed.'} ${o.gates.push ? `What passes ${o.gates.review ? 'the review' : 'the checks'} is pushed.` : 'Nothing is pushed.'}`;
   const show = () => {
-    keep.setAttribute('aria-checked', String(always()));
     every.setAttribute('aria-checked', String(kept()));
     every.hidden = !goal.value.trim();
     if (again) again.hidden = Boolean(goal.value.trim());
-    steps.hidden = always();
-    about.textContent = `${always() ? 'Runs until nothing is left to do or you stop it. Decisions for you pile up while it works on what does not need them. Out of quota, it waits and picks up again on its own.' : 'Ends when the work is done, when it needs you, or when quota runs out.'} ${does}`;
   };
   show();
-  const start = () => begin({ goal: goal.value, steps: !always() && steps.value ? Number(steps.value) : null, keep: kept() });
-  return [head, guide(o), h('div', { class: 'say plain of-overseer' }, h('label', { class: 'small soft' }, o.guide.there ? 'Anything specific this time? (optional)' : 'What should it work on?', goal), h('div', { class: 'row' }, every, again), h('div', { class: 'row' }, keep, steps, h('button', { class: 'btn main', onclick: start, 'data-k': 'start' }, icon('i-play'), 'Start')), about)];
+  return [head, o.guide.there ? guideLine(o) : guide(o), h('div', { class: 'say plain of-overseer' }, h('label', { class: 'small soft' }, o.guide.there ? 'Anything specific this time? (optional)' : 'What should it work on?', goal), h('div', { class: 'row' }, every, again)),
+    h('div', { class: 'set-list' }, runRows(o, always, turn), always ? '' : set('How long', '', steps)),
+    h('div', { class: 'begin' }, h('p', { class: 'soft small' }, `${o.gates.commit ? 'Each step is committed.' : 'Nothing is committed.'} ${o.gates.push ? `What passes ${o.gates.review ? 'the review' : 'the checks'} is pushed.` : 'Nothing is pushed.'}`), start(() => begin({ goal: goal.value, steps: !always && steps.value ? Number(steps.value) : null, keep: kept() })))];
 }
+const howDelivered = (o) => (o.stories.deliver !== 'pr' ? `Each story goes straight to ${o.stories.base || 'the branch'}.` : o.stories.merge === 'overseer' ? 'Each story gets a pull request, and Overseer merges it once it passes.' : 'Each story gets a pull request, and you merge it.');
 // The document that says what is done and what comes next: every turn gets its beginning
-function guide(o) {
-  const g = o.guide;
-  if (!g.there) {
-    return h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, g.path ? `The guide ${g.path} says nothing yet` : 'This project has no guide yet'), h('p', { class: 'soft small' }, 'A guide says what is done and what comes next, so every agent knows where to pick up.')),
-      g.path ? '' : h('button', { class: 'btn', 'data-k': 'guide-write', onclick: () => writeGuide(o) }, icon('i-edit'), 'Write one'));
-  }
-  const read = () => showText(o, { title: 'Project guide', path: g.file, shown: g.path });
-  return h('div', { class: 'guide' }, icon('i-read'), h('div', {}, h('b', {}, `Follows ${g.path}`), g.fresh ? h('p', { class: 'small tag' }, 'New. Read it before you start.') : '',
-    g.tasks.length ? [h('p', { class: 'soft small' }, 'Next in it:'), h('ol', { class: 'small' }, g.tasks.map((t) => h('li', {}, t))), g.more ? h('p', { class: 'soft small' }, `and ${g.more} more`) : ''] : h('p', { class: 'soft small' }, 'Its list of next tasks wasn’t recognized, but the agents read it all the same.'),
-    g.configured ? '' : h('p', { class: 'soft small' }, 'Found by its name. To follow another file, set ', h('code', {}, 'state_file'), ' in overseer.json.')),
-  h('button', { class: 'btn', 'data-k': 'guide-read', onclick: read }, 'Read it'));
-}
+const readGuide = (o) => showText(o, { title: 'Project guide', path: o.guide.file, shown: o.guide.path });
+const isNew = (o) => (o.guide.fresh ? h('b', { class: 'tag' }, 'New. Read it before you start.') : '');
+const guideLine = (o) => h('p', { class: 'guide-line small' }, icon('i-read'), h('span', {}, `It follows ${o.guide.path}. `, isNew(o)), h('button', { class: 'btn bare', 'data-k': 'guide-read', onclick: () => readGuide(o) }, 'Read it'));
+const guide = (o) => h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, o.guide.path ? `The guide ${o.guide.path} says nothing yet` : 'This project has no guide yet'), h('p', { class: 'soft small' }, 'A guide says what is done and what comes next, so every agent knows where to pick up.')),
+  o.guide.path ? '' : h('button', { class: 'btn', 'data-k': 'guide-write', onclick: () => writeGuide(o) }, icon('i-edit'), 'Write one'));
 // Story by story, the guide or the user says what is wanted. An agent that found nothing would have to guess
 const isBlank = (o) => !o.guide.there && !o.stories.epics.length && !o.stories.stories.some((s) => s.status !== 'dropped');
 const sayFirst = (o) => h('div', { class: 'guide none' }, icon('i-read'), h('div', {}, h('b', {}, 'What should be built here?'), h('p', { class: 'soft small' }, 'Nothing says it yet. A guide has what you want, in its order, and each phase of it becomes an epic. An agent writes one from a few words of yours, and you read it before anything runs. Or begin with an epic of your own.'),
@@ -892,9 +914,6 @@ function writeGuide(o) {
   openSheet('Write the project guide', h('form', { class: 'stack say plain', onsubmit: ask }, h('p', {}, `An agent reads the project and writes ${o.guide.new}: what it is, what to do now, and what comes later. You read it before anything runs with it.`),
     h('label', { class: 'small soft' }, 'What is it, and what do you want next? (optional)', about), h('div', { class: 'acts' }, h('button', { class: 'btn main' }, icon('i-edit'), 'Write it'))));
   about.focus();
-}
-function alwaysSwitch(on, onclick, disabled = false) {
-  return h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(on), disabled, title: 'Waits for quota and picks up again on its own, until nothing is left to do', 'data-k': 'always', onclick }, h('i'), 'Run nonstop');
 }
 // Each project has its own sign on its tab: its crest, with a light while it works
 let signed = '';
@@ -912,31 +931,13 @@ function signTab(project, running) {
   tag.href = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   if (old.startsWith('blob:')) URL.revokeObjectURL(old);
 }
-function controls(o) {
-  const live = o.live;
-  const send = (action, done) => act(() => call('/api/control', { project: o.id, action }), done);
-  const off = !live.talks;
-  const moves = canMove(o) && o.stories.computers.length ? h('div', { class: `moves-to${live.away ? ' away' : ''}`, title: live.away && `${live.away.on} cannot run them now, so ${o.stories.here} does` }, icon(live.away ? 'i-warn' : 'i-test'), h('span', {}, 'Checks on'), whichComputer(o, 'seg at-top')) : '';
-  if (live.phase === 'waiting') return h('div', { class: 'acts' }, moves,
-    alwaysSwitch(true, () => send('always off', 'Run ended')),
-    h('button', { class: 'btn main of-overseer', onclick: () => send('resume', 'Retrying'), 'data-k': 'now' }, icon('i-again'), 'Retry now'),
-    h('button', { class: 'btn stop', disabled: live.pausing === 'stop', onclick: () => send('stop', 'Stopping'), 'data-k': 'stop' }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : 'Stop'));
-  return h('div', { class: 'acts' }, moves,
-    live.loop && live.talks ? alwaysSwitch(Boolean(live.always), () => send(live.always ? 'always off' : 'always on', live.always ? 'Ends when this round does' : 'Running nonstop until you stop it')) : '',
-    live.pausing === 'pause' ? h('button', { class: 'btn main of-overseer', disabled: off, onclick: () => send('resume', 'Pause cancelled'), 'data-k': 'pause' }, icon('i-play'), 'Cancel pause') : h('button', { class: 'btn', disabled: off, onclick: () => send('pause', 'Pausing after this step'), 'data-k': 'pause', 'aria-label': 'Pause after this step' }, icon('i-pause'), h('span', {}, 'Pause', h('span', { class: 'roomy' }, ' after this step'))),
-    h('button', { class: 'btn stop', disabled: off || live.pausing === 'stop', 'data-k': 'stop', 'aria-label': 'Stop now', onclick: () => stopNow(o) }, icon('i-stop'), live.pausing === 'stop' ? 'Stopping' : h('span', {}, 'Stop', h('span', { class: 'roomy' }, ' now'))));
-}
-
 // --- The stories: what the epics are divided into, and how far each one is
 // A decision that is only on the branch of a story is answered through the story
 const kept = (s) => (s.questions || []).map((d) => ({ ...d, id: `story-${s.id}-${d.question}`, story: s.id, more: s.questions.length - 1 }));
 const askedIn = (o, s) => o.decisions.find((d) => !d.answer && s.decisions.includes(String(d.id))) || kept(s)[0];
 // A decision that holds a story back is told with the story
 const loose = (o) => o.decisions.filter((d) => !d.answer && !o.stories.stories.some((s) => s.status === 'waiting' && s.decisions.includes(String(d.id))));
-// What only the user can settle, besides the decisions
-const heldFor = (o) => [...(o.stories.proposed.length && !o.stories.changes ? [{ title: `${plural(o.stories.proposed.length, 'story', 'stories')} to approve`, why: 'Nothing of the plan is built before' }] : []), ...o.stories.stories.filter((s) => s.status === 'ready' || (s.status === 'waiting' && !askedIn(o, s))).map((s) => ({ title: s.title, why: s.status === 'ready' ? 'It waits for you to merge it' : s.why }))];
 const pullOf = (s, words) => (/^https?:/.test(s.pr?.url || '') ? h('a', { href: s.pr.url, target: '_blank', rel: 'noreferrer' }, words || (s.pr.number ? `Pull request ${s.pr.number}` : 'Its branch'), outside()) : '');
-const change = (o, action, body, done) => act(() => call('/api/stories', { project: o.id, action, ...body }), done);
 const sentence = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 const names = (agents) => listed(agents.map(nameOf));
 // Why a run that builds stories waits, and what ends the wait
@@ -953,18 +954,11 @@ const turnsOf = (o) => o.works.filter((w) => w.phase === 'turn');
 const turnBy = (o, name) => turnsOf(o).find((w) => w.provider === name);
 // What is told of the agent that has this story, or of the run
 const workOn = (o, s) => o.works.find((w) => w.story === s.id) || o.live;
-function workRow(o, w) {
-  const s = o.stories.stories.find((each) => each.id === w.story), told = w.phase === 'turn' && w.now;
-  if (!told) return h('li', {}, h('p', { class: 'lead' }, s ? nameOfStory(o, s) : 'The next story'), h('p', { class: 'soft' }, s && w.phase !== 'starting' && goingOf(o, s).says || 'An agent is about to begin.'));
-  return h('li', { class: ownOf(w.provider) }, h('header', {}, h('p', { class: 'lead' }, `${nameOf(w.provider)} is ${inWords({ ...w, story: s?.title }, true)}.`), onward(link(o.id, w.provider, 'story', w.log), `more-${w.hand}`, 'See all it did')),
-    told.sentences.map((line) => h('p', {}, line)), doingNow(told, w.since));
-}
 const inCi = (o, s) => aheadOf(o).find((at) => at.s === s || at.story === s.id);
 // The checks that run in a copy of the project while the agents work, one story after the other
 // Until they passed there once the agents wait for them, so it is as if they ran in the project
 const inCopy = (o) => (o.running ? o.live.place === 'copy' : o.stories.way === STORIES && o.stories.deliver === 'pr' && o.stories.checkable && o.stories.checks === 'copy' && !o.stories.copy_fails);
 const copies = (o) => (o.running && o.live.copies) || [];
-const atWork = (o) => copies(o).filter((c) => c.state === 'running').map((c) => ({ ...c, title: o.stories.stories.find((s) => s.id === c.story)?.title })).filter((c) => c.title);
 const runsOn = (o, { on }) => (on ? ` on ${on}` : o.stories.on === ALL && o.live.moves ? ` on ${o.stories.here}` : o.live.away ? ` on ${o.stories.here}, because ${o.live.away.on} cannot run them now` : o.stories.on && o.live.moves ? ` on ${o.stories.here}` : '');
 function checkOf(o, s) {
   const one = copies(o).find((c) => c.story === s.id);
@@ -991,14 +985,6 @@ function underWay(o) {
   const before = now.filter((mine) => mine.pr?.number && line.some((s) => mine.pr.number < s.pr?.number)); // an agent went back to one that others are on top of
   return [...before, ...line, ...later, ...now.filter((s) => !before.includes(s))];
 }
-// Each of them has its own way from writing to the end
-const wayOf = (o, s, byPull) => {
-  const { step, says, back, waits, check, since } = goingOf(o, s);
-  const mine = s.id === o.live.story && !workOn(o, s).hand && (step === 'write' || step === 'review');
-  const pull = s.pr?.number && pullOf(s, `PR ${s.pr.number}`);
-  return h('li', { class: `journey${back ? ' returned' : ''}` }, h('div', {}, nameOfStory(o, s), h('p', { class: 'soft small' }, pull ? [pull, says ? ' · ' : ''] : '', back ? icon('i-again') : '', [says, mine && o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · '), since ? [' · ', timer(since)] : '')),
-    stepsOf(o, { byPull, at: step, waits, check }));
-};
 // What a story goes through. In a copy the checks run during the review and the next story, so they are not before the review
 function stagesOf(o, byPull) {
   const check = ['verify', 'Check', o.gates.verify, 'i-test'], after = byPull && inCopy(o);
@@ -1008,13 +994,6 @@ function stagesOf(o, byPull) {
 function marksOf(stages, { at, waits, check }) {
   const here = stages.findIndex(([key]) => key === at);
   return stages.map(([key], i) => (key === 'verify' && check && (at === 'review' || at === 'verify') ? { running: 'at', passed: 'past', failed: 'bad' }[check] || 'next' : i === here ? (waits ? 'next' : 'at') : i < here ? 'past' : ''));
-}
-// They in a row. `all` has those that are off too, for work that is not a story
-function stepsOf(o, { byPull, at, waits, check, passed, all }) {
-  const stages = stagesOf(o, byPull).filter(([, , on]) => on || all);
-  const marks = marksOf(stages, { at, waits, check }).map((mark) => (all && mark === 'past' ? '' : mark));
-  return h('ol', { class: 'path' }, stages.map(([key, label, on, sign], i) => h('li', { class: `${marks[i]}${on ? '' : ' off'}`, 'aria-current': marks[i] === 'at' && 'step', title: on ? '' : 'Off for this project' }, h('span', {}, icon({ past: 'i-ok', next: 'i-clock', bad: 'i-warn' }[marks[i]] || sign), h('i', {}, label), on ? '' : ' is off'))),
-    all ? h('li', { class: 'end small' }, [passed && 'Approved', o.waiting_commits && `${plural(o.waiting_commits, 'commit')} to review`, o.changed && plural(o.changed, 'changed file')].filter(Boolean).join(' · ') || 'Nothing changed yet') : '');
 }
 // Where the work is between writing and the end
 function stepOf(o, live = o.live) {
@@ -1096,7 +1075,7 @@ function followSwipe() {
       const near = lanes.map((lane) => [Math.abs(lane.offsetLeft - from - parts.list.scrollLeft), lane.dataset.lane]).sort(([a], [b]) => a - b)[0];
       if (!near?.[1] || near[1] === laneAt) return;
       markLane(near[1]);
-      if (parts.lanes.getBoundingClientRect().top <= 0) parts.list.scrollIntoView({ block: 'start' }); // or a short column is out of sight
+      if (parts.lanes.getBoundingClientRect().top <= parseFloat(getComputedStyle(parts.lanes).top)) parts.list.scrollIntoView({ block: 'start' }); // or a short column is out of sight
     }, 90);
   }, { passive: true });
 }
@@ -1383,7 +1362,7 @@ function storyCard(o, s, tagged) {
   const card = (...rest) => make(builders(s), '', ...rest);
   if (s.status === 'waiting') {
     const d = heldBy(o, s);
-    return card(h('p', {}, inline(d.title)), h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `answer-${s.id}`, onclick: () => readStory(o, s) }, d.retry || !d.options.length ? 'Answer' : 'Choose')));
+    return card(h('p', {}, inline(d.title)), h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `answer-${s.id}`, onclick: () => readStory(o, s) }, 'Answer')));
   }
   if (s.status === 'ready') {
     const url = /^https?:/.test(s.pr?.url || '') && s.pr.url;
@@ -1554,7 +1533,30 @@ function writeStory(o, s, into) {
     places.length ? h('label', { class: 'small soft' }, 'Epic', epic) : '', where, h('div', { class: 'acts' }, s ? h('button', { class: 'btn stop', type: 'button', onclick: drop }, 'Remove') : '', h('button', { class: 'btn main of-overseer' }, s ? 'Save' : 'Add story'))));
   title.focus();
 }
-const reply = (o, id, text, option = '', d = {}) => change(o, 'reply', { id, text, option, question: d.more === undefined ? '' : d.question }, d.more ? 'Saved. The story has another question for you' : o.running ? 'It goes on' : 'The next run goes on with it');
+const reply = (o, id, text, option = '', d = {}) => act(() => call('/api/stories', { project: o.id, action: 'reply', id, text, option, question: d.more === undefined ? '' : d.question }).then((r) => settle(o, { ...d, story: id }, text || option, r)), d.more ? 'Saved. The story has another question for you' : o.running ? 'It goes on' : 'The next run goes on with it');
+// An answer counts from the moment it is saved. What the panel was asked before that may still have the question, so it is
+// taken out here, until a reply comes that was asked for after it.
+const settled = new Set();
+function settle(o, d, said, reply) {
+  settled.add({ at: Date.now(), project: o.id, d, said });
+  if (data.overview) withoutSettled(data.overview, 0);
+  draw();
+  return reply;
+}
+function withoutSettled(o, asked) {
+  for (const one of settled) {
+    const { at, project, d, said } = one;
+    if (asked > at) { settled.delete(one); continue; }
+    if (project !== o.id) continue;
+    const loose = o.decisions.find((each) => !d.story && String(each.id) === String(d.id));
+    if (loose) loose.answer ||= said;
+    for (const s of o.stories.stories.filter((each) => each.status === 'waiting' && (each.id === d.story || loose && each.decisions.includes(String(d.id))))) {
+      s.questions = d.more === undefined ? [] : s.questions.filter((q) => q.question !== d.question);
+      if (!s.questions.length && !askedIn(o, s)) { Object.assign(s, { status: 'todo', column: 'todo', why: '' }); o.stories.needs -= 1; }
+    }
+  }
+  return o;
+}
 // What a story on hold asks, whatever it comes from: a decision, a question of its plan, or something that did not work
 function heldBy(o, s) {
   const d = askedIn(o, s);
@@ -1575,68 +1577,124 @@ function choice(label, cls, options, value, pick) {
   return h('div', { class: cls, role: 'radiogroup', 'aria-label': label, onkeydown: turn }, options.map(([key, name, about]) => h('button', { role: 'radio', 'aria-checked': String(key === value), tabindex: key === value ? '0' : '-1', 'data-k': `${cls}-${key}`, onclick: () => pick(key) }, about ? [h('i'), h('b', {}, name), h('span', { class: 'soft small' }, about)] : name)));
 }
 
-function drawStage(o) {
-  const stage = parts.stage;
-  const live = o.live;
-  const agents = o.agents;
-  if (!stage.firstChild) {
-    const beam = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    beam.setAttribute('class', 'beam');
-    const defs = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="ray" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d9f8ff" stop-opacity=".62"/><stop offset="1" stop-color="#d9f8ff" stop-opacity=".1"/></linearGradient></defs><path fill="url(#ray)"/><ellipse fill="#fff6cf" opacity=".34" ry="17"/></svg>', 'image/svg+xml').documentElement;
-    beam.append(...[...defs.childNodes].map((n) => document.importNode(n, true)));
-    const scene = art.scene.cloneNode(true);
-    scene.classList.add('scene');
-    stage.append(scene, beam, h('div', { class: 'watcher', 'aria-hidden': 'true' }, art.overseer.cloneNode(true)), h('div', { class: 'crew' }));
-  }
-  stage.classList.toggle('on', o.running);
-  const watcher = stage.querySelector('.watcher');
-  watcher.classList.toggle('asleep', !o.running || live.phase === 'waiting');
-  watcher.classList.toggle('busy', live.phase === 'verify');
-  const crew = stage.querySelector('.crew');
-  if (crew.children.length !== agents.length) {
-    crew.style.setProperty('--n', String(agents.length || 1));
-    crew.replaceChildren(...agents.map(() => h('div', { class: 'member' }, h('div', { class: 'spot' }), h('div', { class: 'plate' }))));
-  }
-  agents.forEach((a, i) => {
-    const member = crew.children[i];
-    const wears = a.state === 'working' ? a.role : a.state === 'ready' && a.next && o.running ? a.next : '';
-    member.className = `member ${ownOf(a.name)} ${a.state}`;
-    member.onclick = (event) => { if (!event.target.closest('a, button, code')) location.href = link(o.id, a.name); };
-    const sign = a.state === 'working' ? (turnBy(o, a.name)?.now?.now?.label || DOING[a.role]) : '';
-    paint(member.children[0], [a.name, a.state, wears, Boolean(a.login)], () => [h('span', { class: 'sign', hidden: true }), mascot(a.name, { role: wears, state: stateOf(a.state, a.login) }), a.state === 'resting' ? [h('span', { class: 'zz' }, 'z'), h('span', { class: 'zz' }, 'z')] : '']);
-    const board = member.children[0].querySelector('.sign');
-    board.hidden = !sign;
-    if (board.textContent !== sign) board.textContent = sign;
-    paint(member.children[1], [a, o.limits, o.live.phase, Math.floor(now() / 60)], () => plate(o, a));
-  });
-  aim(stage, agents.findIndex((a) => a.state === 'working'));
-}
-// Who builds, who reviews, and whether anybody does
-function team(o) {
+// --- The agents: what each one is at, how much it has left, and what it may do
+const chooseTeam = (o, body, done) => act(() => call('/api/team', { project: o.id, ...body }), done);
+const aliveIn = (o) => o.agents.filter((a) => !a.plan).map((a) => a.name);
+const isAlone = (o, name) => aliveIn(o).every((n) => Object.values(o.team.jobs[n]).every((takes) => takes === (n === name)));
+function turnReview(o) {
   const t = o.team;
-  const names = o.agents.map((a) => a.name);
-  const alive = o.agents.filter((a) => !a.plan).map((a) => a.name);
-  const old = o.running && !o.live.talks;
-  const choose = (body, done) => act(() => call('/api/team', { project: o.id, ...body }), done);
-  const review = () => {
-    const warning = t.verify ? 'Commits will be pushed when the checks pass, with no agent reading them first.' : 'Commits will be pushed right away: this project has no checks either.';
-    if (t.review && t.push && !confirm(`Turn cross-review off? ${warning}`)) return;
-    choose({ review: !t.review }, t.review ? 'Cross-review is off' : 'Cross-review is on');
-  };
-  const alone = (name) => alive.every((n) => Object.values(t.jobs[n]).every((takes) => takes === (n === name)));
-  const only = (name) => choose({ jobs: Object.fromEntries(names.map((n) => [n, { build: n === name, review: n === name }])) }, `Only ${nameOf(name)} works now`);
-  const agentOf = (name) => o.agents.find((a) => a.name === name);
-  const job = (name, key, label, off) => h('button', { class: `job-switch${key === 'build' && agentOf(name).no_builds_until ? ' waits' : ''}`, role: 'switch', 'aria-checked': String(t.jobs[name][key]), 'aria-label': `${nameOf(name)}: ${label.toLowerCase()}`, disabled: off, title: off ? 'Cross-review is off' : '', 'data-k': `${name}-${key}`, onclick: () => choose({ jobs: { [name]: { [key]: !t.jobs[name][key] } } }) }, h('i'), label);
-  const held = (name) => {
-    const a = agentOf(name);
-    return a.no_builds_until ? h('p', { class: 'small held', title: `A build of ${nameOf(name)} usually takes more than it has left. Your choice stays: it builds again after the reset, or if nobody else can.` }, icon('i-clock'), `No builds until ${clock(a.no_builds_until)}`) : '';
-  };
-  return [h('header', {}, h('div', {}, h('h2', {}, 'Team'), h('p', { class: 'soft small' }, t.words)),
-    h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
-  h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', {}, h('b', {}, nameOf(a.name)), h('span', { class: 'soft small' }, ' is retired')), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), h('b', {}, nameOf(name)), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
-    h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, agentOf(name))))))),
-  o.running && o.live.stories && o.stories.deliver === 'pr' && o.stories.checkable && 'checks' in o.live ? h('div', { class: 'settings' }, whereChecked(o, o.stories.checks, (value) => change(o, 'checks', { text: value }, { here: 'The next checks run in the project', copy: 'The next checks run in a copy', ci: 'The next checks run only in CI' }[value])), 'hands' in o.live ? howMany(o.stories.agents, (n) => change(o, 'agents', { id: n }, n < 2 ? 'One agent builds after the other from the next story on' : `Up to ${n} agents build at the same time`), whyAlone(o, { ...o.stories, always: o.live.always })) : '') : '',
-  t.fixed || old || t.chosen ? h('p', { class: 'soft small foot' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'It is saved, and applies after you start Overseer again here. ' : 'A change applies from the next turn on. ', t.chosen ? h('button', { class: 'btn bare', 'data-k': 'team-reset', onclick: () => choose({ reset: true }, 'Team reset') }, 'Reset to overseer.json') : '') : ''];
+  const warning = t.verify ? 'Commits will be pushed when the checks pass, with no agent reading them first.' : 'Commits will be pushed right away: this project has no checks either.';
+  if (t.review && t.push && !confirm(`Turn cross-review off? ${warning}`)) return;
+  chooseTeam(o, { review: !t.review }, t.review ? 'Cross-review is off' : 'Cross-review is on');
+}
+// What it is at in a word, and on what, or what it waits for
+function saysOf(o, a) {
+  const turn = turnBy(o, a.name), story = turn && storyNow(o, turn.story);
+  if (a.state === 'gone') return [GONE[look].sign, `${look === 'pro' ? '' : `${GONE[look].words(a.name)} `}${obituary(a)}`];
+  if (a.state === 'working') return [DOING[a.role] || 'Working', story ? inline(story.title) : ''];
+  if (a.state === 'resting') return ['At its limit', a.quota.back_at ? `Back at ${clock(a.quota.back_at)}` : ''];
+  if (a.login) return ['Needs a login', 'It gets no work until then'];
+  return [a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : waitsFor(o, a) ? 'Waiting' : 'Ready', a.state === 'ready' && !a.next && !a.no_builds_until && !waitsFor(o, a) ? '' : idleOf(o, a)];
+}
+function agentCard(o, a) {
+  const t = o.team, [state, about] = saysOf(o, a);
+  const job = (key, label, off) => h('button', { class: `job-switch of-overseer${key === 'build' && a.no_builds_until ? ' waits' : ''}`, role: 'switch', 'aria-checked': String(t.jobs[a.name][key]), 'aria-label': `${nameOf(a.name)} ${label.toLowerCase()}`, disabled: off, title: off ? 'Cross-review is off' : '', 'data-k': `${a.name}-${key}`, onclick: () => chooseTeam(o, { jobs: { [a.name]: { [key]: !t.jobs[a.name][key] } } }) }, h('i'), label);
+  return [h('header', {}, mascot(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('div', { class: 'txt' }, h('h2', {}, h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name))), h('p', { class: `at is-${a.state}` }, state), about ? h('p', { class: 'soft' }, about) : '')),
+    a.state === 'gone' ? revive(o, a) : a.login ? loginOf(o, a) : h('div', { class: 'lims' }, limitRows(a.quota, o.limits),
+      a.resets?.count ? h('a', { class: 'small', href: link(o.id, a.name), 'data-k': `${a.name}-free` }, `${resetsOf(a.resets)}${a.resets.ends[0] ? `, ${a.resets.count === 1 ? 'until' : 'the first until'} ${clock(a.resets.ends[0])}` : ''}`) : '',
+      a.no_builds_until && t.jobs[a.name].build ? h('p', { class: 'small warns', title: `A story usually takes more than ${nameOf(a.name)} has left. Your choice stays: it writes again after the reset, or if nobody else can.` }, `Writes again at ${clock(a.no_builds_until)}`) : ''),
+    a.state === 'gone' ? '' : h('footer', {}, job('build', 'Writes'), job('review', 'Reviews', !t.review))];
+}
+function drawTeam(o) {
+  const t = o.team, old = o.running && !o.live.talks;
+  paint(parts.top, [o.id, t.review, t.fixed], () => [h('div', { class: 'what' }, h('h1', {}, 'Agents'), h('p', { class: 'soft' }, 'Who works on this project, and how much each has left')),
+    h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : 'Another agent reads what one wrote before it goes on', 'data-k': 'cross-review', onclick: () => turnReview(o) }, h('i'), 'Cross-review')]);
+  paintList(parts.list, o.agents.map((a) => [a.name, `card agent ${ownOf(a.name)} is-${a.state}`, [o.id, a, t.jobs[a.name], t.review, o.limits, o.live.phase, turnBy(o, a.name)?.story, look, Math.floor(now() / 60)], () => agentCard(o, a)]));
+  paint(parts.foot, [o.id, t.fixed, old, t.chosen], () => (t.fixed || old || t.chosen ? h('p', { class: 'soft small' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'What you change here applies after you start Overseer again. ' : '', t.chosen ? h('button', { class: 'text-button', 'data-k': 'team-reset', onclick: () => chooseTeam(o, { reset: true }, 'The agents are as in overseer.json') }, 'Reset to overseer.json') : '') : ''));
+}
+// How much of each window is used, where even use would be by now, and when it ends. Only what is out of the usual gets words.
+function limitRows(quota, limits) {
+  const all = WINDOWS.filter(([key]) => quota[key]);
+  if (!all.length) return h('p', { class: 'soft small' }, quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
+  return all.map(([key, name], i) => {
+    const w = quota[key], limit = limits[key], full = w.used >= limit, even = evenness(w, limit);
+    const ends = !full && w.pace?.limit_at, step = ends && ends - now() < 12 * 3600 ? 300 : 3600;
+    const note = full ? h('span', { class: 'warns' }, w.used >= 100 ? 'Used up' : `At its limit of ${limit}%`) : ends ? h('span', { class: 'bad' }, `Runs out at about ${clock(Math.round(ends / step) * step)}`) : quota.stale && !i ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '';
+    return h('div', { class: 'lim', title: [`At ${limit}% it gets no more work.`, even?.title, w.pace && `Lately it used ${w.pace.per_hour.toFixed(w.pace.per_hour < 1 ? 2 : 1)}% per hour, and this changes with the work.`].filter(Boolean).join(' ') }, h('p', {}, h('span', {}, key === 'five_hour' && w.label !== '5h' ? w.label : name), h('b', { class: 'num' }, `${w.used.toFixed(0)}%`)),
+      barOf(w.used, full ? 'full' : '', even ? h('s', { class: even.over ? 'over' : '', vars: { left: `${Math.min(100, w.even)}%` } }) : ''), h('p', { class: 'soft small num' }, h('span', {}, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`), note));
+  });
+}
+// Where the use would be by now if it were spent evenly, up to the limit at the reset
+function evenness(w, limit) {
+  if (w.even == null || w.used >= limit) return null;
+  const gap = Math.round(w.used - w.even);
+  return { over: gap > 2, title: `Spent evenly, to reach ${limit}% at the reset, it would be at ${Math.round(w.even)}% now: ${Math.abs(gap) <= 2 ? 'it is on pace' : gap > 0 ? `${gap}% too much` : `${-gap}% in reserve`}.` };
+}
+// --- The settings: what is chosen once and then left alone. What changes while it runs is in the run settings.
+const settingsOf = (title, about, ...rows) => h('section', {}, h('h2', {}, title), about ? h('p', { class: 'soft small' }, about) : '', h('div', { class: 'set-list' }, rows));
+function deliveryRows(o) {
+  const t = o.stories, runs = o.running, picked = t.checks === 'ci' && !t.ci ? 'here' : t.checks, fails = picked === 'copy' && t.copy_fails;
+  const pick = (action) => (text) => change(o, action, { text });
+  const locked = (node) => { if (runs) for (const button of node.querySelectorAll('button')) button.disabled = true; return node; };
+  const checks = (text) => change(o, 'checks', { text }, runs ? 'It applies from the next checks on' : '');
+  return [
+    set('Deliver each story', '', locked(choice('Deliver each story', 'seg', [['main', `Straight to ${t.base || 'the branch'}`], ['pr', 'As a pull request']], t.deliver, pick('deliver')))),
+    t.deliver === 'pr' ? set('Who merges it', 'Overseer merges what passed the checks and the review', locked(choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer']], t.merge, pick('merge')))) : '',
+    t.deliver === 'pr' && t.checkable && (!runs || 'checks' in o.live) ? set('Where the checks run', {
+      here: 'The agents wait while they run', copy: fails ? ['They failed in a copy and passed in the project, so they run in the project. ', h('button', { class: 'text-button', 'data-k': 'copy-again', onclick: () => checks('copy') }, 'Try a copy again')] : 'The agents go on meanwhile',
+      ci: 'The agents go on, and a mistake shows up later' }[picked], choice('Where the checks run', 'seg', [['here', 'In the project'], !runs || 'place' in o.live ? ['copy', 'In a copy'] : '', t.ci ? ['ci', 'Only in CI'] : ''].filter(Boolean), picked, checks)) : '',
+  ];
+}
+function drawSettings(o) {
+  const { guide: g, stories: t } = o, names = linkList(o).filter((l) => l.sign !== 'i-repo').map((l) => l.name);
+  const button = (key, words, press) => h('button', { class: 'btn', 'data-k': key, onclick: press }, words);
+  paint(parts.top, [o.name], () => h('div', { class: 'what' }, h('h1', {}, 'Settings'), h('p', { class: 'soft' }, `Of ${o.name}, and of this browser`)));
+  paint(parts.list, [o.id, o.running, 'checks' in o.live, 'place' in o.live, t.deliver, t.merge, t.checks, t.ci, t.base, t.checkable, t.copy_fails, t.computers, t.here, g, names, look, alerts.on, alerts.able, Boolean(install), data.version], () => [
+    settingsOf('Stories', o.running ? 'How they are delivered can change once this run has ended.' : '', deliveryRows(o)),
+    settingsOf('Project', '', set('Guide', !g.there ? 'It says what is done and what comes next. This project has none yet.' : [`${g.path}${g.configured ? '' : ', found by its name'}. `, isNew(o)], g.there ? button('guide-read', 'Read it', () => readGuide(o)) : g.path ? '' : button('guide-write', 'Write one', () => writeGuide(o))),
+      set('Pages and links', names.length ? listed(names) : 'A gallery, the docs, the file in Figma', button('pages', names.length ? 'Change' : 'Add one', () => choosePages(o.id)))),
+    settingsOf('Computers for the checks', 'They check stories while the agents work here, in every project of yours.', set(t.here, 'This one', ''), t.computers.map((one) => computerRow(o, one)), h('button', { class: 'text-button', 'data-k': 'computer-add', onclick: () => addComputer(o) }, icon('i-plus'), 'Add a computer')),
+    settingsOf('This browser', '', set('Look', LOOKS[look].name, button('look', 'Change', showLooks)), set('Alerts', alerts.on ? 'On' : alerts.able ? 'A nudge when something needs you, also with this page closed' : 'Not with this address', button('alerts-of', alerts.on ? 'Change' : 'Set up', openAlerts)),
+      install ? set('App', 'Its own icon and window, without the bars of the browser', button('install', 'Install', () => install.prompt())) : ''),
+    h('p', { class: 'soft small' }, `Overseer ${data.version}`)]);
+}
+function computerRow(o, one) {
+  const ask = () => act(() => call('/api/computers', { action: 'ask', name: one.name }), `${one.name} answers`);
+  const drop = () => { if (confirm(`Remove ${one.name}? The checks run on ${o.stories.here} then, in every project. Its folder .overseer-checks stays there.`)) act(() => call('/api/computers', { action: 'remove', name: one.name }), `${one.name} is off the list`); };
+  return set(one.name, [h('span', { class: 'mono' }, one.address), one.kind ? `, ${one.kind}` : ''], h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `${one.name}-ask`, 'aria-label': `Test ${one.name}`, onclick: ask }, 'Test'), h('button', { class: 'btn bare', 'data-k': `${one.name}-drop`, title: 'Remove', 'aria-label': `Remove ${one.name}`, onclick: drop }, icon('i-remove'))));
+}
+
+// --- All that happened, the last thing first: the turns, the commits and what the run said
+const KINDS_OF_NEWS = [['', 'All'], ['turns', 'Turns'], ['commits', 'Commits'], ['run', 'Run']];
+const TOLD_TWICE = ['i-agent', 'i-play', 'i-commit']; // a turn and a commit have a row of their own
+const PASSING = /^Waiting for |^The checks of .* are not over/; // what comes next says how it ended
+let only = '';
+function happened(o) {
+  const at = turnsOf(o).map((w) => w.log);
+  const rows = [
+    ...o.turns.map((t) => ({ kind: 'turns', at: t.began, key: t.log, build: () => [face(t.provider, { role: t.role, tiny: true }), h('div', { class: 'txt' }, h('a', { class: 'name', href: link(o.id, t.provider, 'story', t.log), 'data-k': t.log }, `${nameOf(t.provider)}, ${(ROLES[t.role] || t.role).toLowerCase()}`), h('p', { class: 'soft small' }, at.includes(t.log) ? 'Working on it' : inline(t.first || 'Stopped before answering')), t.verdict ? h('p', { class: `small ${t.verdict === 'APPROVED' ? 'plus' : 'minus'}` }, t.verdict === 'APPROVED' ? 'Approved' : 'Sent back') : '')] })),
+    ...o.commits.map((c) => ({ kind: 'commits', at: c.at, key: c.sha, build: () => [signFor('i-commit'), h('div', { class: 'txt' }, h('button', { class: 'name', 'data-k': c.sha, onclick: () => showCommit(o, c) }, c.subject), c.waiting || c.pushed === false ? h('p', { class: 'soft small' }, c.waiting ? 'To review' : 'Not pushed') : '')] })),
+    ...(o.live.events || []).map((e, n) => { const [text, sign] = plainly(e), address = /^(.+): (https?:\/\/\S+)$/.exec(text); return { kind: 'run', at: e.at, key: `${e.at}-${n}`, twice: TOLD_TWICE.includes(sign) || PASSING.test(text), build: () => [signFor(sign, e.kind === 'error' ? 'failed' : ''), h('div', { class: 'txt' }, address ? h('a', { class: 'name', href: address[2], target: '_blank', rel: 'noreferrer' }, address[1], outside()) : h('p', {}, text))] }; }),
+  ];
+  return rows.filter((r) => (only ? r.kind === only : !r.twice)).sort((a, b) => b.at - a.at);
+}
+function drawActivity(o) {
+  paint(parts.top, [o.id, only], () => [h('div', { class: 'what' }, h('p', { class: 'crumb' }, h('a', { href: link(o.id), 'data-k': 'back' }, 'Overview')), h('h1', {}, 'Activity')), choice('What to show', 'seg', KINDS_OF_NEWS, only, (kind) => { only = kind; draw(); })]);
+  lateEdits(o);
+  parts.told.hidden = !o.messages.length || Boolean(only);
+  paint(parts.told, [o.id, o.messages, whileTheyWait(o), opened.has('told'), [...edits.keys()]], () => [h('h2', {}, 'Your messages'), upTo('told', o.messages, 3, (some) => h('ul', { class: 'messages' }, some.map((m) => messageRow(o, m))))]);
+  parts.fresh.hidden = !o.assets.length || Boolean(only);
+  paint(parts.fresh, [o.assets], () => [h('h2', {}, 'New assets'), h('div', { class: 'strip', 'data-scroll': 'fresh' }, o.assets.map((a) => asset(o, a)))]);
+  const rows = happened(o), key = `${o.id}/happened`;
+  paint(parts.list, [o.id, only, rows, opened.has(key), look, new Date().toDateString()], () => {
+    let day = '';
+    return [rows.length ? '' : h('p', { class: 'soft' }, 'Nothing yet.'), h('ol', {}, some(rows, key, 40).map((r) => {
+      const date = new Date(r.at * 1000), name = isToday(r.at) ? 'Today' : isToday(r.at + 86400) ? 'Yesterday' : date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+      const head = name === day ? '' : h('li', { class: 'day' }, h('h2', {}, name));
+      day = name;
+      return [head, h('li', { class: 'way' }, r.build(), h('span', { class: 'num soft small' }, date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })))];
+    })), more(rows, key, 40)];
+  });
 }
 // What the agents reach through MCP. Each CLI is asked when the window is open, and does the rest itself: it has the list and
 // the logins, and nothing of that is kept here.
@@ -1666,23 +1724,17 @@ function servicesOf(o) {
   const has = (s) => names.flatMap((name) => { const mine = (told[name]?.services || []).filter((one) => one.called.toLowerCase() === s.called.toLowerCase()); return mine.length ? mine.map((one) => [name, one]) : [[name, undefined]]; });
   return { names, told, all, has, own: all.filter((s) => !s.fixed) };
 }
-function linksInWords(o) {
-  const { own, has } = servicesOf(o);
-  const wants = own.filter((s) => has(s).some(([, one]) => one?.state === 'login')).length;
-  return wants ? `${wants} ${wants === 1 ? 'needs' : 'need'} a login` : own.length ? plural(own.length, 'service') : 'Tools and services';
-}
 function drawLinks(o) {
   const { names, told, all, has, own } = servicesOf(o);
   const waits = names.filter((name) => !told[name]);
   const card = (s) => h('section', { class: 'card service' }, h('h2', {}, s.called), h('p', { class: 'soft small mono' }, s.where), h('ul', {}, has(s).filter(([name, one]) => one || (told[name] && s.name !== 'codex_apps')).map(([name, one]) => serviceRow(o, name, s, one, has(s).filter(([, its]) => its).map(([n]) => n)))));
-  paint(parts.top, [o.id, waits.length > 0], () => [h('div', { class: 'what' }, h('h1', {}, 'Connections'), h('p', {}, 'What the agents reach besides the project, through MCP. Each one has its own list and its own login, in its own CLI. Overseer keeps no keys and no logins.')),
+  paint(parts.top, [o.id, waits.length > 0], () => [h('div', { class: 'what' }, h('h1', {}, 'Connections'), h('p', {}, 'What the agents reach besides the project. Each has its own list and logins, and Overseer keeps none of them.')),
     h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': 'service-again', disabled: waits.length > 0, onclick: () => { askServices(o, true); draw(); } }, icon('i-again'), 'Look again'), h('button', { class: 'btn main of-overseer', 'data-k': 'service-add', onclick: () => addService(o) }, icon('i-plus'), 'Connect a service'))]);
-  paint(parts.list, [o.id, told, links.logins, names, o.stories.computers], () => [
+  paint(parts.list, [o.id, told, links.logins, names], () => [
     names.filter((name) => told[name]?.trouble).map((name) => h('p', { class: 'note', role: 'alert' }, `${nameOf(name)}: ${told[name].trouble}`)),
     waits.length ? h('p', { class: 'planning', role: 'status' }, icon('i-hourglass'), `Asking ${listed(waits.map(nameOf))}`) : '',
     own.length ? h('div', { class: 'cards' }, own.map(card)) : waits.length ? '' : h('section', { class: 'card' }, h('h2', {}, 'Nothing connected yet'), h('p', { class: 'soft' }, 'Connect a design tool, an issue tracker or the docs of a library, and the agents use it in their turns.')),
     all.length > own.length ? fold(`${o.id}/brought`, `Show ${all.length - own.length} more from accounts and plugins`, () => h('div', { class: 'cards' }, all.filter((s) => s.fixed).map(card))) : '',
-    computerList(o),
   ]);
 }
 const HOW_IT_IS = { ready: ['i-ok', 'Ready'], login: ['i-key', 'Needs a login'], failed: ['i-warn', 'Does not answer'], off: ['i-off', 'Off'], asks: ['i-hold', 'Asks before each use'], there: ['i-ok', 'Added'] };
@@ -1786,13 +1838,6 @@ const waitsFor = (o, a) => (a.state === 'ready' && (o.live.phase === 'ci' || a.n
 // Why one that does not work now does not
 const idleOf = (o, a) => (a.state === 'resting' ? `At its limit${backAt(a.quota, ', back at')}` : a.login ? 'Gets no work until you log in' : a.state === 'away' ? a.quota.reason : a.state === 'left_out' ? 'Only works when you message it'
   : a.no_builds_until && a.state === 'ready' ? `${o.team.review ? 'Only reviews' : 'No builds'} until ${clock(a.no_builds_until)}` : o.live.phase === 'verify' && o.turns[0]?.provider === a.name ? 'Did its part. The checks are running' : a.next ? `Up next: ${a.next === 'review' ? 'review' : 'build'}${waitsFor(o, a) ? `, after ${waitsFor(o, a)}` : ''}` : waitsFor(o, a) ? `Goes on after ${waitsFor(o, a)}` : 'Waiting for its turn');
-function plate(o, a) {
-  const name = h('a', { href: link(o.id, a.name), 'data-k': `${a.name}-open` }, nameOf(a.name));
-  if (a.state === 'gone') return [h('h2', {}, name, h('span', { class: 'state gone' }, GONE[look].sign)), look === 'pro' ? '' : h('p', { class: 'role small' }, GONE[look].words(a.name)), h('p', { class: 'soft small' }, `${obituary(a)} It gets no work or messages.`)];
-  const states = { working: 'Working', ready: waitsFor(o, a) ? 'Waiting' : 'Ready', resting: 'Resting', away: a.login ? 'Logged out' : 'Away', left_out: 'Left out' };
-  const says = a.state === 'working' ? `${ROLES[a.role] || a.role}${a.detail ? ` · ${effortOf(a.detail)}` : ''}` : idleOf(o, a);
-  return [h('h2', {}, name, h('span', { class: `state ${a.state}` }, states[a.state])), a.email ? h('p', { class: 'soft small', title: `It uses the account of ${a.email}` }, a.email) : '', h('p', { class: 'role small' }, a.state === 'working' && look === 'pro' ? icon(JOBS[a.role] || 'i-agent') : '', says), a.login ? loginOf(o, a) : gauges(a.quota, o.limits), a.resets?.count ? h('a', { class: `chip${a.state === 'resting' ? ' hot' : ''}`, href: link(o.id, a.name), title: `Use it on the page of ${nameOf(a.name)}`, 'data-k': `${a.name}-free` }, icon('i-again'), h('b', {}, resetsOf(a.resets)), a.resets.ends[0] ? h('span', {}, `${a.resets.count === 1 ? 'expires' : 'first expires'} ${clock(a.resets.ends[0])}`) : '') : ''];
-}
 // A free reset of the quota: Codex takes it from here, and the others only on their own screen
 const OWN_RESETS = {
   claude: () => ['Claude gives a free reset now and then. If you have one, type ', h('code', {}, '/limit-reset'), ' in Claude Code, or use it in ', h('a', { href: 'https://claude.ai/settings/usage', target: '_blank', rel: 'noreferrer' }, 'its settings', outside()), '. Overseer notices.'],
@@ -1818,53 +1863,6 @@ function loginOf(o, a) {
   return h('div', { class: 'login' }, h('p', { class: 'small' }, a.login.command ? 'Its login ran out. On the computer it runs on, type:' : 'Its login ran out. Log in again with its own CLI, on the computer it runs on.'), a.login.command ? h('code', {}, a.login.command) : '',
     h('button', { class: 'btn', title: 'Overseer gives it work again', 'data-k': `${a.name}-login`, onclick: () => act(() => call('/api/login', { project: o.id, agent: a.name }), `${nameOf(a.name)} gets work again`) }, 'I logged in'));
 }
-function gauges(quota, limits) {
-  const rows = [['five_hour', limits.five_hour, 'The 5-hour window'], ['weekly', limits.weekly, 'The week'], ['monthly', limits.monthly, 'The month']].filter(([key]) => quota[key]);
-  if (!rows.length) return h('p', { class: 'soft small' }, quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
-  return rows.map(([key, limit, title], i) => {
-    const w = quota[key];
-    const used = Math.min(100, Math.max(0, w.used));
-    const even = evenness(w, limit);
-    return h('div', { class: 'gauge', title: `${title}: ${w.used.toFixed(0)}% used. At ${limit}%, the thin line on the bar, it gets no more work.${i === 1 && quota.eligible ? ` It can use ${quota.headroom_pct_per_h.toFixed(2)}% per hour until the reset. The agent with the most room goes first.` : ''}` }, h('span', { class: 'soft' }, { '5h': '5 hours', wk: 'Week', mo: 'Month' }[w.label] || w.label),
-      h('span', { class: 'bar' }, h('i', { class: used >= limit ? 'full' : used >= limit - 10 ? 'high' : '', vars: { width: `${used}%` } }), h('u', { vars: { left: `${limit}%` } }), even ? h('s', { class: even.over ? 'over' : '', title: even.title, vars: { left: `${Math.min(100, w.even)}%` } }) : ''), h('b', { class: 'num' }, `${w.used.toFixed(0)}% used`),
-      h('span', { class: 'when' }, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`, quota.stale && i === 0 ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '', outlook(w, limit, even)));
-  });
-}
-// Where the use would be by now if it were spent evenly, up to the limit at the reset: quota in reserve, or in deficit
-function evenness(w, limit) {
-  if (w.even == null || w.used >= limit) return null;
-  const gap = Math.round(w.used - w.even);
-  return { over: gap > 2, words: Math.abs(gap) <= 2 ? 'On pace' : gap > 0 ? `${gap}% in deficit` : `${-gap}% in reserve`, title: `Spent evenly, to reach ${limit}% at the reset, it would be at ${Math.round(w.even)}% now` };
-}
-// And when the agent stops for quota if it goes on as lately. A minute more or less would be a promise that nobody can keep.
-function outlook(w, limit, even) {
-  const gap = even ? h('b', { class: even.over ? 'over' : 'spare', title: even.title }, even.words) : '';
-  if (!w.pace) return gap && h('span', {}, gap);
-  const { per_hour: speed, limit_at: at } = w.pace;
-  const step = at - now() < 12 * 3600 ? 300 : 3600;
-  const title = `Lately it used ${speed.toFixed(speed < 1 ? 2 : 1)}% per hour, and this changes with the work. At ${limit}% it gets no more.`;
-  const then = at ? `${limit}% at ~${clock(Math.round(at / step) * step)}` : !even || even.over ? 'lasts at this pace' : '';
-  return h('span', { title }, gap, then ? h('span', { class: at ? 'out' : '' }, `${gap ? ', ' : ''}${gap ? then : at ? `At this pace, ${then}` : 'Lasts at this pace'}`) : '');
-}
-function aim(stage, index) {
-  const beam = stage.querySelector('.beam');
-  const pupil = stage.querySelector('.o-pupil');
-  const target = index >= 0 ? stage.querySelector('.crew').children[index]?.children[0] : null;
-  beam.classList.toggle('on', Boolean(target));
-  if (!target) { pupil.style.transform = ''; return; }
-  const box = stage.getBoundingClientRect();
-  const spot = target.getBoundingClientRect();
-  const from = box.width / 2;
-  const to = spot.left - box.left + spot.width / 2;
-  const half = Math.min(120, spot.width * 0.42);
-  const [ray, pool] = [beam.querySelector('path'), beam.querySelector('ellipse')];
-  ray.setAttribute('d', `M${from - 9} 58L${from + 9} 58L${to + half} 324L${to - half} 324Z`);
-  pool.setAttribute('cx', to); pool.setAttribute('cy', 324); pool.setAttribute('rx', half);
-  const far = Math.hypot(to - from, 230);
-  pupil.style.transform = `translate(${(18 * (to - from)) / far}px, ${(9 * 230) / far}px)`;
-}
-addEventListener('resize', () => { if (data.overview && !route.agent && parts.stage?.isConnected) drawStage(data.overview); });
-
 // --- What an agent does, in words
 function story(told, since) {
   return h('div', { class: 'story' }, h('p', { class: 'lead' }, told.headline), told.sentences.map((s) => h('p', {}, s)), told.said ? h('div', { class: 'quote prose' }, prose(told.said)) : '', doingNow(told, since));
@@ -1896,14 +1894,15 @@ function drawAgent(o) {
   const gone = agent.state === 'gone';
   const working = agent.state === 'working';
   const latest = d.turns[0];
-  paint(parts.who, [agent.state, agent.role, agent.detail, agent.next, agent.plan, agent.login, agent.email, agent.account, agent.no_builds_until, agent.quota, agent.resets, latest?.log, latest?.story, latest?.gate, o.limits, o.live.phase], () => {
+  paint(parts.who, [agent.state, agent.role, agent.detail, agent.next, agent.plan, agent.login, agent.email, agent.account, agent.no_builds_until, agent.quota, agent.resets, latest?.log, latest?.story, latest?.gate, o.limits, o.live.phase, o.live.why], () => {
     const states = { working: 'Working', ready: waitsFor(o, agent) ? 'Waiting' : 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out', gone: GONE[look].sign };
     const does = working && latest ? inWords(latest, true) : '';
+    const why = working && o.live.why && o.live.provider === agent.name && !o.live.hands ? whyOf(o, agent.name, o.live.why, /review/.test(o.live.role || '') ? 'review' : 'build') : '';
     return [face(agent.name, { role: working ? agent.role : agent.next && o.running ? agent.next : '', state: stateOf(agent.state, agent.login) }),
-      h('div', { class: 'names' }, h('div', { class: 'row' }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
+      h('div', { class: 'names' }, h('p', { class: 'crumb small' }, h('a', { href: link(o.id, TEAM), 'data-k': 'back' }, 'Agents')), h('div', { class: 'row' }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
         h('p', { class: gone ? '' : 'soft' }, gone ? `${GONE[look].words(agent.name)} ${obituary(agent)}` : does ? `${does[0].toUpperCase()}${does.slice(1)}` : idleOf(o, agent)),
-        h('p', { class: 'soft small whose' }, gone ? `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.` : [working && agent.detail ? h('span', {}, effortOf(agent.detail)) : '', agent.quota.status === 'unavailable' ? '' : h('span', {}, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : '')])),
-      gone ? revive(o, agent) : agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, gauges(agent.quota, o.limits)), gone ? '' : freeReset(o, agent)];
+        h('p', { class: 'soft small whose' }, gone ? `It gets no turns, reviews or messages, in any project that uses ${accountOf(agent)}. What it did stays below.` : [working && agent.detail ? h('span', {}, effortOf(agent.detail)) : '', why ? h('span', {}, `Its turn because ${why}`) : '', agent.quota.status === 'unavailable' ? '' : h('span', {}, `Uses ${accountOf(agent)}`, agent.email && agent.account !== '~' ? `, in ${agent.account}` : '')])),
+      gone ? revive(o, agent) : agent.login ? loginOf(o, agent) : h('div', { class: 'meters' }, limitRows(agent.quota, o.limits)), gone ? '' : freeReset(o, agent)];
   });
   const tabs = TABS.filter(([key]) => key !== 'roles' || !agent.plan);
   const about = ['roles', 'skills', 'instructions'].includes(route.tab);
@@ -1920,7 +1919,6 @@ function drawAgent(o) {
   drawTalk(o, agent, d, live, past);
 }
 // --- What the user told the agents: who has it, and what came of it
-const ANSWERED_LATELY = 3600; // seconds that an answer stays on the overview
 const edits = new Map(); // by message: what it is being changed into
 const changeMessage = (o, m, action, done, text = '') => act(() => call('/api/messages', { project: o.id, action, id: m.id, text }), done);
 // What the words about a message that waits depend on
@@ -2104,7 +2102,7 @@ function drawTab(o, agent, d) {
   if (route.tab === 'commands') {
     const steps = d.chapters.flatMap((c) => c.steps).reverse();
     const { counts, files, sentences } = d.story;
-    paint(body, [at, steps, counts, files, sentences, opened.has('commands')], () => h('div', { class: 'split' },
+    paint(body, [at, steps, counts, files, sentences, opened.has('commands')], () => h('div', { class: 'two' },
       h('section', { class: 'card steps-of' }, sentences.length ? h('div', { class: 'story' }, sentences.map((s) => h('p', {}, s))) : '', h('div', { class: 'steps' }, steps.length ? some(steps, 'commands', 40).map((e) => stepRow(e, `${turn.log}:${e.n}`)) : h('p', { class: 'empty' }, 'No commands yet.')), more(steps, 'commands', 40)),
       steps.length ? h('div', { class: 'stack' }, h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'In numbers')), h('div', { class: 'facts' }, Object.entries(KINDS).filter(([k]) => counts[k]).map(([k, label]) => h('span', {}, icon(`i-${k}`), ` ${label} ${counts[k]}×`)), counts.failed ? h('span', { class: 'bad' }, `${counts.failed} failed`) : '')),
         files.length ? h('section', { class: 'card' }, h('header', {}, h('h2', {}, 'Files it edited')), h('ul', { class: 'files small' }, files.map((f) => h('li', { class: 'mono' }, f.replace(`${o.path}/`, ''))))) : '') : ''));
@@ -2130,7 +2128,8 @@ function roles(o, agent, about) {
   }, by > 0 ? 'Effort raised in every role' : 'Effort lowered in every role');
   const when = o.running && !o.live.talks ? 'Saved. It applies once you restart Overseer here.' : 'Changes apply from the next turn. Higher effort thinks longer and uses more quota. The underlined level is the default.';
   const takes = usualCost(agent.quota.costs || {});
-  const leave = h('section', { class: 'card leave' }, h('div', {}, h('h2', {}, 'When its plan ends'), h('p', { class: 'soft small' }, `Retire ${nameOf(agent.name)}, and it gets no more work or messages in any project that uses ${accountOf(agent)}. You can bring it back at any time.`)), bury(o, agent));
+  const leave = h('section', { class: 'card' }, h('div', { class: 'set-list' }, aliveIn(o).length > 1 && !agent.plan ? set('Work alone', isAlone(o, agent.name) ? 'It writes and reviews all of this project now' : 'It writes and reviews all of this project, and the others get nothing', h('button', { class: 'btn', disabled: isAlone(o, agent.name), 'data-k': `${agent.name}-only`, onclick: () => chooseTeam(o, { jobs: Object.fromEntries(o.agents.map((a) => [a.name, { build: a.name === agent.name, review: a.name === agent.name }])) }, `Only ${nameOf(agent.name)} works now`) }, icon('i-solo'), `Use only ${nameOf(agent.name)}`)) : '',
+    set('When its plan ends', `Retired, it gets no more work or messages in any project that uses ${accountOf(agent)}. You can bring it back at any time.`, bury(o, agent))));
   if (!about.models.length) return [h('section', { class: 'card' }, h('p', { class: 'empty' }, `The models of ${nameOf(agent.name)} couldn’t be read, so there is nothing to adjust.`)), leave];
   return [h('div', { class: 'row', vars: { 'margin-bottom': '16px', 'flex-wrap': 'wrap' } }, h('div', {}, h('p', { class: 'soft' }, when), takes ? h('p', { class: 'soft', title: 'The average of its last turns here and in your other projects. Overseer gives the work by it.' }, takes) : ''), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => shift(-1), 'data-k': 'less' }, 'Lower all'), h('button', { class: 'btn', onclick: () => shift(1), 'data-k': 'more' }, 'Raise all'),
     h('button', { class: 'btn bare', disabled: !about.roles.some((r) => r.tuned), 'data-k': 'back', onclick: () => again(() => tune('*', { model: '', effort: '' }), 'Back to the defaults') }, 'Reset to defaults'))),
@@ -2193,26 +2192,6 @@ async function showAsset(o, a) {
   if (!a.type.startsWith('image/')) { const url = await picture(o, a); openSheet(a.name, h('div', { class: 'stack' }, facts, h('audio', { controls: true, src: url }))); return; }
   openSheet(a.name, h('div', { class: 'stack' }, facts, h('div', { class: 'compare' }, a.before ? h('figure', {}, h('figcaption', {}, 'Before'), filled(o, a, true)) : '', h('figure', {}, a.before ? h('figcaption', {}, 'After') : '', filled(o, a, false)))));
 }
-function decisions(o) {
-  const open = asksOf(o);
-  const done = o.decisions.filter((d) => d.answer);
-  const goesOn = o.running && o.live.phase !== 'waiting';
-  const held = heldFor(o);
-  const all = open.length + held.length;
-  return [h('header', {}, h('h2', {}, 'Waiting for you'), all ? h('span', { class: 'badge' }, String(all)) : ''),
-    held.length ? h('a', { class: 'to-stories', href: link(o.id, STORIES), 'data-k': 'to-stories' }, icon('i-hold'), h('b', {}, held.length === 1 ? held[0].title : `${held.length} stories need you`), h('span', { class: 'soft small' }, held.length === 1 ? held[0].why : held.map((s) => s.title).join(' · '))) : '',
-    open.length && goesOn ? h('p', { class: 'soft small ease' }, 'Take your time: the agents go on with what doesn’t depend on these.') : '',
-    open.length ? open.map((d, i) => {
-      const key = `ask/${o.id}/${d.id}`;
-      const box = h('details', { class: 'ask', open: (i === 0 && !phone.matches) || opened.has(key), ontoggle: (e) => { if (e.target.open) { opened.add(key); fill(); } else opened.delete(key); } }, h('summary', { 'data-k': key }, h('b', { vars: { color: 'var(--ink)' } }, d.title), d.media ? h('span', { role: 'img', 'aria-label': 'With pictures or sounds', title: 'With pictures or sounds' }, icon('i-image')) : ''));
-      // A closed one asks for no pictures
-      const fill = () => { if (box.children.length === 1) box.append(...question(o, d, false)); };
-      if (box.open) fill();
-      return box;
-    }) : held.length ? '' : h('p', { class: 'empty' }, 'Nothing needs your decision.'),
-    done.length ? h('details', { class: 'ask', open: opened.has(`${o.id}/done`), ontoggle: (e) => { if (e.target.open) opened.add(`${o.id}/done`); else opened.delete(`${o.id}/done`); } }, h('summary', {}, `${plural(done.length, 'answer')} not read by the agents yet`), done.map((d) => h('div', { class: 'row small' }, h('p', {}, `${d.title}: `, h('span', { class: 'told' }, d.answer)),
-      h('button', { class: 'btn bare', 'data-k': `undo-${d.id}`, onclick: () => act(() => call('/api/take-back', { project: o.id, id: d.id }), 'Answer taken back') }, 'Undo')))) : ''];
-}
 // A decision, or the question of a story, with what it is about in view. `whole` is in a window of its own, with every picture.
 function question(o, d, whole) {
   const key = `ask/${o.id}/${d.id}`;
@@ -2228,7 +2207,7 @@ function question(o, d, whole) {
     const said = [note.value.trim(), pieces.length ? `Chosen: ${pieces.join('; ')}.` : ''].filter(Boolean).join('\n');
     const all = [own, ...picks].filter((button) => button && !button.disabled);
     for (const button of all) button.disabled = true; // one press is one answer
-    const saved = await (d.story ? reply(o, d.story, said, option, d) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }), (r) => r.warning || 'Saved. The next turn will see it.'));
+    const saved = await (d.story ? reply(o, d.story, said, option, d) : act(() => call('/api/answer', { project: o.id, id: d.id, option, note: said, question: d.question }).then((r) => settle(o, d, said || option, r)), (r) => r.warning || 'Saved. The next turn will see it.'));
     if (!saved) { for (const button of all) button.disabled = false; return; }
     drafts.delete(key);
     drafts.delete(`${key}/pieces`);
@@ -2536,8 +2515,8 @@ async function turnOff() {
 }
 const PRIVACY = 'To wake this device, an empty message goes through the maker of the browser, such as Google. No project name and no text is in it: the device gets those from your computer.';
 function alertsOffer() {
-  return h('section', { class: 'card offer alerts' }, icon('i-bell'), h('p', {}, h('b', {}, 'Get a nudge when it needs you'), h('span', { class: 'soft small' }, 'For a decision, the end of a run, or a run that looks stuck. Also with this page closed.')),
-    h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', 'data-k': 'alerts-more', onclick: showAlerts }, 'Set up'), h('button', { class: 'btn bare', 'data-k': 'alerts-no', onclick: () => { remembered('overseer-no-alerts', '1'); alerts.offer = false; draw(); } }, 'No thanks')));
+  return h('div', { class: 'nudge' }, icon('i-bell'), h('p', { class: 'soft small' }, 'Get a nudge for these, also with this page closed. ', h('button', { class: 'text-button', 'data-k': 'alerts-more', onclick: showAlerts }, 'Set up')),
+    h('button', { class: 'btn bare', title: 'No thanks', 'aria-label': 'No thanks', 'data-k': 'alerts-no', onclick: () => { remembered('overseer-no-alerts', '1'); alerts.offer = false; draw(); } }, icon('i-close')));
 }
 const TEST = {
   sent: 'A test is on its way. It may take up to half a minute.',
@@ -2569,8 +2548,10 @@ function showAlerts() {
             h('div', { class: 'acts' }, h('button', { class: 'btn main of-overseer', disabled: alerts.busy, onclick: () => beginAlerts(false) }, icon('i-bell'), alerts.busy ? 'Turning on' : alerts.trouble ? 'Try again' : 'Turn on'))]));
 }
 const sheet = document.getElementById('sheet');
-function openSheet(title, content) {
+// `low` comes from the bottom on a phone, and `beside` stands next to what opened it on a computer
+function openSheet(title, content, cls = '') {
   if (!content.querySelector?.('.comments')) reading = null;
+  sheet.className = cls;
   sheet.replaceChildren(h('header', {}, h('h2', { id: 'sheet-title', tabindex: '-1', autofocus: true }, title), h('button', { class: 'btn bare', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('i-close'))), h('div', {}, content));
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;

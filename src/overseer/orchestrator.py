@@ -29,7 +29,7 @@ from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answe
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
 from .comments import to_answer
 from .config import OverseerConfig
-from .decisions import DecisionStore, Snapshot, ensure_decisions_server, in_words
+from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .hands import told_by
 from .history import Presence, done_since
@@ -2763,6 +2763,7 @@ class Overseer:
                         log=self.session.log_name(log_path),
                         why=reason,
                         listens=adapters[prov].listens,
+                        asked=[_question_digest(item) for item in self.decisions.load_items()],
                         **({"step": autonomous_step} if autonomous_step is not None else {}),
                         **({} if self._panel_depth > 1 else {"goal": user_message[:2000], "loop": False}),
                     )

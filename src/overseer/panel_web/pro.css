@@ -3,7 +3,6 @@
   --page: #0c0e11; --panel: #13161a; --raised: #1b1f25; --line: #272c33; --edge: #747e8b; --ink: #e8eaed; --soft: #9ba3ae; --faint: #6f7782;
   --good: #4cb782; --warn: #dca63c; --bad: #ec7267; --focus: #6aa8ff; --track: #7d8794;
   --claude: #d9784f; --codex: #8290f7; --antigravity: #45ad78; --opencode: #b9bdc6; --other: #a47ce8; --overseer: #3fb6b2;
-  --set-1: #171a1f; --set-2: #0e1013; --glow: 17%;
   --corner-tag: 4px; --corner-control: 6px; --corner-box: 8px; --corner-card: 8px; --corner-window: 12px; --face: 36px; --face-small: 28px;
   --round: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
 }
@@ -12,36 +11,25 @@
     --page: #f5f6f8; --panel: #fff; --raised: #eff1f4; --line: #dce0e6; --edge: #7b8490; --ink: #171a1f; --soft: #59626e; --faint: #87909c;
     --good: #1b7a49; --warn: #8a5a00; --bad: #b93a2c; --focus: #1f63d6; --track: #8b95a2;
     --claude: #ad4d2b; --codex: #4553cf; --antigravity: #1d7643; --opencode: #555a64; --other: #7a4fc9; --overseer: #0b7c83;
-    --set-1: #fcfcfd; --set-2: #e9ecf0; --glow: 13%;
   }
 }
-.num, .gauge b, .when { font-variant-numeric: tabular-nums; }
+.num, .when { font-variant-numeric: tabular-nums; }
 
 /* The rail */
-#rail { --around: var(--page); background: var(--page); } .brand svg { width: 32px; }
-.go[aria-current="page"] { box-shadow: none; } .go:hover, .go[aria-current="page"] { --around: var(--raised); }
+#rail { --around: var(--page); background: var(--page); } .brand svg { width: 28px; } .go .crest { border: 0; background: none; }
 .face { background: none; overflow: visible; } .face .shot { width: 48px; } .who .face .shot { width: 84px; } .face > .icon { width: 20px; height: 20px; color: var(--soft); } .face.tiny .shot { width: 37px; } .face > .mascot { width: 34px; }
 .crest { width: 32px; height: 32px; margin: 2px; background: var(--raised); color: hsl(var(--hue) 42% 72%); border: 1px solid var(--line); } .crest .icon { width: 16px; height: 16px; } .project .crest { margin: 0; }
 @media (prefers-color-scheme: light) { .crest { color: hsl(var(--hue) 48% 36%); } }
 
 /* Buttons and signs */
 .btn.main { background: var(--ink); color: var(--page); } .btn.main:hover:not(:disabled) { filter: none; opacity: .9; } .btn.coin i { display: none; }
-.stamp { transform: none; border-width: 1px; } .path .at:not(.off) span { box-shadow: inset 0 0 0 1px var(--edge); } .path .at span { background: var(--raised); color: var(--ink); } .path .at .icon { color: var(--overseer); }
-.bar { height: 6px; } .bar i { background: var(--track); } :is(.working, .who) .bar i:not(.high, .full) { background: var(--own); } .bar u { opacity: .5; }
+.stamp { transform: none; border-width: 1px; }
+.bar { height: 6px; } .bar:not(.full) i { background: var(--track); } .who .bar:not(.full) i { background: var(--own); }
 .state, .state.working, .state.gone { display: inline-flex; align-items: center; gap: 4px; background: none; color: var(--soft); padding: 0; letter-spacing: 0; } .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .state.working { color: var(--ink); } .state.working::before { background: var(--own); } .state.resting::before { background: var(--warn); } .state.away::before { background: var(--bad); } .state.gone::before { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .power { --level: 16px; } .job .row h2 { display: flex; align-items: center; gap: 8px; } .job h2 .icon { color: var(--soft); } .job.at h2 .icon { color: var(--own); } .job.at { box-shadow: none; }
 
 /* The agents */
-.stage { --around: var(--set-2); background: linear-gradient(var(--set-1), var(--set-2)); } .away .mascot { filter: none; } .stage > svg.scene, .beam, .watcher, .zz { display: none; }
-.member .spot { padding: 0; align-items: center; overflow: hidden; } .member + .member { border-left: 1px solid var(--line); } .member .mascot { width: 240px; flex: none; margin-top: 8px; } .member:hover .mascot { transform: none; }
-.member.working .spot { background: radial-gradient(75% 80% at 50% 42%, color-mix(in srgb, var(--own) var(--glow), transparent), transparent 72%); }
-.member .plate { border-top: 1px solid var(--line); border-left: 0; } .member.working .plate { box-shadow: inset 0 2px 0 var(--own); }
-/* What runs now stands under the character, which makes room for it */
-@media (min-width: 821px) { .member { grid-template-rows: 208px 1fr; } .member .spot:has(.sign:not([hidden])) .mascot { width: 200px; margin: 0 0 48px; } }
-.sign { inset: auto 0 0; max-width: none; padding: 24px 16px 12px; border: 0; border-radius: 0; background: linear-gradient(transparent, var(--set-2) 26px); box-shadow: none; color: var(--soft); font-family: var(--mono); font-size: var(--tiny); font-weight: 400; line-height: 1.4; text-align: left; z-index: 1; } .sign::before { content: "› "; color: var(--own); }
+.away .mascot { filter: none; } .agent .mascot { width: 96px; margin: -12px; } .sign { --icon: 16px; } .way .sign { --icon: 20px; }
 
-@media (max-width: 820px) {
-  .sign { display: none; } .who .face .shot { width: 64px; } .go .mark { right: -4px; bottom: 3px; } .member { grid-template-columns: 96px minmax(0, 1fr); } .member + .member { border-left: 0; border-top: 1px solid var(--line); } .member .mascot { width: 108px; margin: 0; } .member .plate { background: none; padding: 12px 16px; border-left: 0 !important; } .member + .member .plate { border-top: 0; } .member:first-child .plate { border-top: 0; }
-  .member.working .plate { box-shadow: inset 2px 0 0 var(--own); } .member.working .spot { background: radial-gradient(90% 34% at 50% 50%, color-mix(in srgb, var(--own) var(--glow), transparent), transparent 75%); }
-}
+@media (max-width: 820px) { .who .face .shot { width: 64px; } .brand svg { width: 32px; } }

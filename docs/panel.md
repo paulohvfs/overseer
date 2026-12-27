@@ -9,13 +9,25 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 
 ![The panel on a phone: what was done while you were away, the board of the stories, and a question with two drawings to choose from](overseer-phone.png)
 
-[Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Accounts and quotas](#accounts-and-quotas) · [Look](#look) · [On your phone](#on-your-phone) · [Alerts](#alerts) · [Updates](#updates)
+[The pages](#the-pages) · [Start a run](#start-a-run) · [See what happens](#see-what-happens) · [Decide](#decide) · [Steer](#steer) · [Connect a service](#connect-a-service) · [Accounts and quotas](#accounts-and-quotas) · [Look](#look) · [On your phone](#on-your-phone) · [Alerts](#alerts) · [Updates](#updates)
+
+## The pages
+
+| | |
+| --- | --- |
+| **Overview** | What needs you, what is under way, what was merged today, and how much each agent has left |
+| **Plan** | [Epics and stories](stories.md), on a board |
+| **Agents** | Who writes and who reviews, and the limits of each. The page of an agent has its conversation, commands, model and effort |
+| **Connections** | What the agents reach besides the project |
+| **Settings** | What you choose once: how stories are delivered, where the checks run, the guide, links, the look, alerts |
+
+They are on the left on a computer, and at the bottom on a phone. What you change while a run goes on is in its "Run settings".
 
 ## Start a run
 
-**Projects.** Choose one, and it opens in its own tab. The list has every repository where Overseer ran, one where it runs now, and the other repositories next to those or in folders such as `~/Projects`. Several can work at the same time, and one panel follows them all.
+**Projects.** Choose one on the left, or under its name at the top on a phone. "Add a project" has every repository where Overseer ran, one where it runs now, and the other repositories next to those or in folders such as `~/Projects`. Several can work at the same time, and one panel follows them all.
 
-**Start.** The card names [the guide of the project](how-it-works.md#the-guide-of-a-project) and its next tasks, so that you can press Start without writing anything. Write a goal when you want something else this time, and keep it for every run if you like.
+**Start.** When nothing runs, the overview has a card for it. It names [the guide of the project](how-it-works.md#the-guide-of-a-project), so that you can press Start without writing anything. Write a goal when you want something else this time, and keep it for every run if you like.
 
 The loop runs as with `overseer continue`, and goes on when you close the panel.
 
@@ -23,7 +35,7 @@ The loop runs as with `overseer continue`, and goes on when you close the panel.
 
 A project without a guide has a button that asks an agent to write one, for you to read before anything runs with it.
 
-**Run nonstop.** A switch next to Start, and at the top while the loop runs. When nobody has quota, Overseer waits and picks up again on its own.
+**Run nonstop.** A switch above Start, and in the run settings while the loop runs. When nobody has quota, Overseer waits and picks up again on its own.
 
 A decision that waits for you does not stop it: the agent leaves it open and takes other work that does not depend on it, also when the plan puts that work later, so the decisions pile up until you look.
 
@@ -33,25 +45,27 @@ A Mac stays awake while the loop runs, with the screen off if you like; on Linux
 
 ## See what happens
 
-**Overview.** Who works and in which role, the 5h and weekly quotas, the stories under way with the step that each is in, the current command, the last turns with their verdicts, the images and sounds that wait for approval, and the pending decisions. You can pause or stop the loop.
+**Overview.** "Needs you" is always first: the questions, what waits for your approval or your merge, and a login that ran out. "Under way" has a row for each story, with who works on it, in which role, and how far it is. "Pause" ends the run after this step, and "Stop now" is in the run settings.
 
-While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you. To have the agents go on meanwhile, let [the checks run in a copy](stories.md#how-they-are-delivered). The review and the checks of a story are then at work at the same time. More than one agent can also [build at the same time](stories.md#how-they-are-delivered), each a story of its own: the overview then has a card with what each one does now. They can also go to another computer of yours: "Checks on" at the top of the project moves them there and back.
+**Activity.** All that happened, the last thing first: the turns with their verdicts, the commits, what the run said, your messages, and the new images and sounds. It opens from what was merged today, on the overview.
+
+While the project's checks run no agent works: the page says so, with the time that they took before, so that it does not look like something waits for you. To have the agents go on meanwhile, let [the checks run in a copy](stories.md#how-they-are-delivered). The review and the checks of a story are then at work at the same time. More than one agent can also [build at the same time](stories.md#how-they-are-delivered), each a story of its own, and the overview has a row for each. The checks can also go to another computer of yours: "Checks on" in the run settings moves them there and back.
 
 **One page per agent.** What it is doing in plain words, each command with its time and result, the assets it made (with the version from before), its answer, and the skills and instructions that it reads. The summary comes from the log of the turn: no model is asked, so it uses no quota.
 
-**The repository.** The first button under the name of the project opens it on GitHub, GitLab or wherever `origin` is.
+**Links.** The overview has the repository on GitHub, GitLab or wherever `origin` is, and what you add under "Pages and links" on the Settings page. That takes a web address, such as the project's file in Figma or its board, which goes by the name of the service or one that you give it. Overseer only keeps the address: it does not open it, and the agents do not get it. For that, see [Connect a service](#connect-a-service).
 
-**Links.** "Add a page or a link" also takes a web address, such as the project's file in Figma or its board. It gets a button next to the one of the repository, with the name of the service or one that you give it. Overseer only keeps the address: it does not open it, and the agents do not get it. For that, see [Connect a service](#connect-a-service).
+**Pages of the project.** A gallery that the agents build, a coverage report, the docs: in the same place you add any `.html` file of the project to those links, for all your devices. It opens in a new tab, always as the file is at that moment, and its address stays the same, so you can keep it as a bookmark. The page may load what is in its folder and below. It cannot load anything from the internet, keep data in the browser, or send forms. A page goes by its own title, and you can give it another name for the panel. The list is yours alone: it is not in the repository.
 
-**Pages of the project.** A gallery that the agents build, a coverage report, the docs: "Add a page or a link" puts any `.html` file of the project at the top of its overview, for all your devices. It opens in a new tab, always as the file is at that moment, and its address stays the same, so you can keep it as a bookmark. The page may load what is in its folder and below. It cannot load anything from the internet, keep data in the browser, or send forms. A page goes by its own title, and the pencil next to the buttons gives it another name for the panel. The list is yours alone: it is not in the repository.
+**What changed.** A commit on the Activity page opens with what it did to every file and, for an image, the one from before next to the new one.
 
-**What changed.** The last commits, with what each did to every file and, for an image, the one from before next to the new one.
-
-When you come back after 20 minutes or more, a card tells what was done since your last look, in the words of the agents, and stays until you close it.
+**While you were away.** When you come back after 20 minutes or more, a card tells what was done since your last look, in the words of the agents, and stays until you close it.
 
 ## Decide
 
 A decision that is about an image, a video or a sound shows it, with its versions side by side. Enlarge one and go from version to version in the same place, listen to each sound, choose a version of each piece, and answer. Until an agent has read an answer you can take it back.
+
+An agent may write a question in the middle of its work and go on with what the question is about, such as a drawing. So the page shows it once that turn has ended, when it no longer changes.
 
 A clip has a picture from inside it, its length, and a mark when it was made without sound. It begins to play before all of it is loaded. Next to it are the clips of the other answers, and the button that chooses this one.
 
@@ -89,19 +103,19 @@ A reviewer reads your message too, but it changes no files. When you ask it for 
 
 With `OVERSEER_LIVE_MESSAGES=off` where Overseer runs, every message waits for the next step.
 
-Each message says where it is, in the conversation and under "Your messages" on the overview: it waits for the next step, an agent has it, or it has an answer. Until an agent has it you can edit it or take it back. The agent answers in a few sentences, and "See all it did" opens the turn. When the agent that you chose cannot work, another one gets it, and the message says which. Messages that wait stay for the next run when this one ends. When you stop a run, they are kept as not answered, and "Send again" puts one back.
+Each message says where it is, in the conversation and under "Your messages" on the Activity page: it waits for the next step, an agent has it, or it has an answer. Until an agent has it you can edit it or take it back. The agent answers in a few sentences, and "See all it did" opens the turn. When the agent that you chose cannot work, another one gets it, and the message says which. Messages that wait stay for the next run when this one ends. When you stop a run, they are kept as not answered, and "Send again" puts one back.
 
-**Team.** Which agents build and which review, in this repository. Leave one out, let one only review, or work with a single agent. The same card turns cross-review on and off, also while the loop runs. "No builds until" a time under an agent means that a build would not fit in what it has left: it only reviews until then, unless nobody else can build. Your switches stay as you left them. See [which agent gets the turn](how-it-works.md#which-agent-gets-the-turn).
+**Who does what.** The Agents page says which agents write and which review, in this repository. Leave one out, let one only review, or work with a single agent. Cross-review is at the top of it, and turns on and off also while the loop runs. "Writes again at" a time under an agent means that a story would not fit in what it has left: it only reviews until then, unless nobody else can write. Your switches stay as you left them. See [which agent gets the turn](how-it-works.md#which-agent-gets-the-turn).
 
 With review off, a commit goes on when the verify command passes, and at once when there is none. An agent that is left out still answers when you write to it.
 
 **Model and effort,** per agent and role. A change applies from the next turn of that agent.
 
-`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT`, `OVERSEER_AGY_MODEL` and `OVERSEER_OPENCODE_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Team card, for that run.
+`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT`, `OVERSEER_AGY_MODEL` and `OVERSEER_OPENCODE_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Agents page, for that run.
 
 ## Connect a service
 
-"Connections", next to the plan, has [the computers for the checks](stories.md#how-they-are-delivered), and what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the page shows, for each service, how it is for each of them.
+"Connections" has what the agents reach besides the project through [MCP](https://modelcontextprotocol.io), such as Figma, Linear, Notion or a tool of yours. Each agent has its own list in its own CLI, so the page shows, for each service, how it is for each of them.
 
 **Connect.** Choose a service that is known, or give the address of another one, or the command that starts it, and which agents get it. If it wants a key, open "It needs a key, not a login" and write it as the service tells you: Overseer gives it to the CLI and keeps nothing.
 
@@ -136,13 +150,13 @@ When Claude Code or Codex itself says that the plan ended, Overseer does the sam
 
 ## Look
 
-The palette at the top changes how the page looks, for this browser only. What it says and does is the same in both looks, and each follows the dark or light setting of your system.
+"Look" on the Settings page changes how the page looks, for this browser only. What it says and does is the same in both looks, and each follows the dark or light setting of your system.
 
 **Pro,** the one it starts with. Each agent is lit while it can work, and one mark in its corner tells the rest:
 
 | Mark | Meaning |
 | --- | --- |
-| The sign of a role, in the color of the agent | It works, in that role |
+| The sign of a role | It works, in that role |
 | No mark | Ready |
 | Clock | Out of quota, until the reset |
 | Key | Its login ran out, and it needs you |
@@ -162,7 +176,7 @@ Who has the key can give orders to your agents, so do not put it on the internet
 
 What you start there runs with the environment of the panel, so set `OVERSEER_CODEX_SANDBOX` and the like for `overseer panel` too.
 
-**As an app.** Chrome and Edge can install the panel, from the list of projects or from their own menu. It gets its icon and its own window, on a computer and on Android. A phone asks for the `https` address above.
+**As an app.** Chrome and Edge can install the panel, from the Settings page or from their own menu. It gets its icon and its own window, on a computer and on Android. A phone asks for the `https` address above.
 
 The app shows what `overseer panel` serves, so that has to be running.
 

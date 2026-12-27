@@ -1123,10 +1123,18 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
         "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "checks": book["checks"], "agents": book["agents"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
         "epics": _epics(book), "epic": now, "divided": divided["id"] if divided else None, "loose": {"done": sum(s["status"] == "done" for s in loose), "total": len(loose)},
         "needs": sum(s["status"] in ("waiting", "ready") for s in rows) + bool(proposed and not book["changes"]),
+        "finished": _finished(stories),
         "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],
         "planned_by": book["planned_by"], "is_new": epic is not None and epic["by"] not in (USER, GUIDE), "changes": book["changes"],
         "ideas": [{"id": s["id"], "status": "idea", "title": s["title"], "about": s["about"], "done_when": s["done_when"], "by": s["by"], "why": s["why"], "after": [], "part_of": {"id": of["id"], "title": of["title"]} if (of := _takes_tasks(book, s["part_of"])) else None, "epic": _of_idea(book, s), **_offered(s)} for s in stories if s["status"] == "idea"],
     }
+
+
+def _finished(stories: List[Story]) -> Dict[str, Any]:
+    """The last ones that are done, of whatever epic, and when those of the last days were: whoever looks knows which of
+    them are of today there."""
+    done = sorted((s for s in stories if s["status"] == "done"), key=lambda s: -s["ended"])
+    return {"last": [{"id": s["id"], "title": s["title"], "ended": s["ended"], "epic": s["epic"], "merged": bool(s["pr"])} for s in done[:3]], "at": [s["ended"] for s in done if s["ended"] > time.time() - 2 * 86400]}
 
 
 def stories_of(book: Dict[str, Any], epic: int) -> List[Dict[str, Any]]:

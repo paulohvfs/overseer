@@ -373,12 +373,13 @@ class Project:
         running = self.running()
         ended = live.get("ended") if not running else None
         sign = self.needs_a_look(live, turns, self.works(live, turns)) if running else None
-        book, (opened, answered) = StoryBook(self.root).read(), store.open_and_answered()
+        book = StoryBook(self.root).read()
+        opened, answered = self._open(store, book, live)
 
         def key(item: Dict[str, Any]) -> str:
             return f"{item.get('id')}/{_question_digest(item)}"
 
-        asked = {key(item): item for item in unsettled(book, opened)}
+        asked = {key(item): item for item in opened}
         return {
             "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
             "decisions": {key: str(item.get("title") or item.get("titulo") or item.get("id") or "") for key, item in asked.items()},
@@ -592,7 +593,7 @@ class Project:
         busy = [work for work in told_by(self.root, live) if work["phase"] == "turn"]
         at_work = busy[0] if busy else live
         book = StoryBook(self.root).read()
-        opened = unsettled(book, DecisionStore(self.root, decisions_dir=self.config().decisions_dir).open_and_answered()[0])
+        opened = self._open(DecisionStore(self.root, decisions_dir=self.config().decisions_dir), book, live)[0]
         return {
             "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": at_work["phase"],
             "provider": at_work.get("provider") or "", "role": at_work.get("role") or "", "cause": live.get("cause") or "", "busy": len(busy),
@@ -641,7 +642,7 @@ class Project:
         changes = self._changes.get() or {"paths": {}, "branch": ""}
         return {
             "id": self.id, "name": config.project_name, "path": str(self.root), "branch": changes.get("branch") or "", "problem": self.problem or "; ".join(usage["problems"] if usage else []),
-            "running": self.running(), "live": live, "agents": agents, "works": works, "turns": turns[:14], "decisions": self._decisions(store), "unread": store.unread_warning(),
+            "running": self.running(), "live": live, "agents": agents, "works": works, "turns": turns[:14], "decisions": self._decisions(store, live), "unread": store.unread_warning(),
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct, "monthly": config.weekly_limit_pct},
             "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
@@ -726,16 +727,23 @@ class Project:
         return told
 
     @staticmethod
-    def _decisions(store: DecisionStore) -> List[Dict[str, Any]]:
+    def _open(store: DecisionStore, book: Mapping[str, Any], live: Mapping[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """The decisions that wait for the user, and those with an answer. One that the agent at work has begun to ask is not
+        there until its turn ends: it may still change the question, and the answer to what it was would not count."""
+        opened, answered = store.open_and_answered()
+        known = live.get("asked") if live["phase"] == "turn" else None
+        return [item for item in unsettled(book, opened) if known is None or _question_digest(item) in known], answered
+
+    def _decisions(self, store: DecisionStore, live: Mapping[str, Any]) -> List[Dict[str, Any]]:
         def shown(item: Dict[str, Any], answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             return {
                 **in_words(item), "media": has_media(item), "question": _question_digest(item),
                 "answer": " ".join(filter(None, (str(answer.get("option") or ""), str(answer.get("note") or "")))) if answer else "",
             }
 
-        opened, answered = store.open_and_answered()
         book = StoryBook(store.repo_root).read()
-        return [shown(item, None) for item in unsettled(book, opened)] + [shown(pair["item"], pair["answer"]) for pair in answered if not is_heard(book, pair)]
+        opened, answered = self._open(store, book, live)
+        return [shown(item, None) for item in opened] + [shown(pair["item"], pair["answer"]) for pair in answered if not is_heard(book, pair)]
 
     def media(self, item_id: str, story: str = "", question: str = "") -> Dict[str, Any]:
         """The pictures, clips and sounds of a decision, or of what a story asks: its own question, or a decision that is
@@ -1064,10 +1072,12 @@ class Project:
             "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "comment": lambda: book.comment(n, told("text")), "edit comment": lambda: book.change_comment(n, told("comment"), told("text") or " ", running=self.running()), "remove comment": lambda: book.change_comment(n, told("comment"), "", running=self.running()),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
-            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "computer": lambda: book.choose(on=told("text")), "agents": lambda: book.choose(agents=n or -1), "write epic": lambda: len(book.ask_to_write(n)),
+            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "deliver": lambda: book.choose(deliver=told("text")), "merge": lambda: book.choose(merge=told("text")), "computer": lambda: book.choose(on=told("text")), "agents": lambda: book.choose(agents=n or -1), "write epic": lambda: len(book.ask_to_write(n)),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
+        if action in ("deliver", "merge") and self.running():
+            raise Refused("A run keeps to what it began with. Change this once it has ended.", 409)
         if action.endswith("comment") and self.running() and not self.live().get("comments"):
             raise Refused("The Overseer that runs here is older than the comments, and would lose them. Write it when a run begins with the new one.", 409)
         with _in_words_of_the_book():

@@ -210,7 +210,7 @@ class LiveStatus:
             self._on = True
             self._events.clear()
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
-            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci", "hands"):
+            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci", "hands", "asked"):
                 self._told.pop(name, None)
             self._write()
 

@@ -71,7 +71,7 @@ overseer continue "Work through docs/plan.md task by task"     # straight to wor
 <details>
 <summary>It also has a playful look, with drawn mascots that dress for the job</summary>
 <p align="center">
-  <img src="docs/overseer-playful.png" alt="The same page in the playful look: the mascots on a stage at night, the one at work with the hat and the tool of its role" width="100%" />
+  <img src="docs/overseer-playful.png" alt="The same page in the playful look: the drawn mascots next to what each agent has left, the one at work with the hat and the tool of its role" width="100%" />
 </p>
 </details>
 

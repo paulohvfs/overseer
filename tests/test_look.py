@@ -7,7 +7,6 @@ from typing import Dict, Iterator, List, Tuple
 WEB = pathlib.Path(__file__).resolve().parents[1] / "src" / "overseer" / "panel_web"
 SPACES = {0, 1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 64}
 WEIGHTS = {"400", "500", "600", "700", "inherit"}
-DRAWN = {".watcher", ".zz"}  # part of the drawing, which has its own measures
 LETTERS = {"--tiny", "--small", "--body", "--head", "--lead", "--title"}
 
 
@@ -17,7 +16,7 @@ def rules(name: str) -> Iterator[Tuple[str, str, str]]:
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
         for declaration in re.split(r";(?![^(]*\))", body):
             key, colon, value = declaration.partition(":")
-            if colon and " ".join(selector.split()) not in DRAWN:
+            if colon:
                 yield " ".join(selector.split()), key.strip(), value.strip()
 
 
