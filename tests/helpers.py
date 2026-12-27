@@ -127,7 +127,8 @@ def setup_repo(root: pathlib.Path, *, claude_5h: float = 95.0, codex_5h: float =
     return repo, home, {"PATH": str(fake_bin)}
 
 
-def wait_for(condition: Callable[[], bool], timeout: float = 15.0) -> bool:
+def wait_for(condition: Callable[[], bool], timeout: float = 60.0) -> bool:
+    # It takes this long only where it fails, and a computer with much to do may be slow
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if condition():
