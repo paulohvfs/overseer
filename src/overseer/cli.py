@@ -24,7 +24,7 @@ from .panel import DEFAULT_PANEL_PORT, run as run_panel
 from .preflight import find_executable, path_outside_repo
 from .providers import exit_on_termination
 from .state import LockHeldError, StateDirError, git_dir, owner_is_running
-from .stories import DELIVERIES, MERGERS, StoryBook, StoryRefused, pass_on, view as view_stories
+from .stories import CHECKERS, DELIVERIES, MERGERS, StoryBook, StoryRefused, pass_on, view as view_stories
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
 KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "connections", "init"}
@@ -76,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cont.add_argument("--stories", action="store_true", help="Go story by story: divide the next epic into stories, and build one, or with --always one after the other")
     p_cont.add_argument("--deliver", choices=DELIVERIES, help="With --stories: send each story straight to the branch (main), or as a pull request (pr). It is remembered")
     p_cont.add_argument("--merge", choices=MERGERS, help="With --deliver pr: who merges a pull request that passes. It is remembered")
+    p_cont.add_argument("--checks", choices=CHECKERS, help="With --deliver pr: whether the checks run on this computer before CI (here), or only there (ci). It is remembered")
     how_far.add_argument("--always", action="store_true", help="Keep going: wait when nobody has quota, and begin again after a pause, until nothing is left to do")
 
     p_panel = sub.add_parser("panel", help="Open the panel: every project and agent, live, in the browser")
@@ -362,12 +363,12 @@ def _run(raw_argv: List[str]) -> int:
         remember_project(repo_root)
         return 0 if overseer.stories_command(words, shell=True, color=supports_color()) else 1
 
-    if args.command == "continue" and (args.stories or args.deliver or args.merge):
+    if args.command == "continue" and (args.stories or args.deliver or args.merge or args.checks):
         if not args.stories:
-            parser.error("--deliver and --merge go with --stories")
+            parser.error("--deliver, --merge and --checks go with --stories")
         if args.goal or args.max_steps is not None:
             parser.error("with --stories the goal of a run is one story after the other. `overseer stories add` puts one of yours in")
-        StoryBook(repo_root).choose(way="stories", deliver=args.deliver or "", merge=args.merge or "")
+        StoryBook(repo_root).choose(way="stories", deliver=args.deliver or "", merge=args.merge or "", checks=args.checks or "")
     remember_project(repo_root)  # what is left runs agents here
     overseer.presence.typed(time.time())
     if args.command == "continue":

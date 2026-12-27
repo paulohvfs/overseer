@@ -622,11 +622,21 @@ class Project:
             "running": self.running(), "live": live, "agents": agents, "now": step, "turns": turns[:14], "decisions": self._decisions(store), "unread": store.unread_warning(),
             "route": {k: {"provider": v.provider, "reason": v.reason} for k, v in route.items()}, "team": team,
             "limits": {"five_hour": config.five_hour_limit_pct, "weekly": config.weekly_limit_pct},
-            "gates": {"verify": bool(config.run_verify and config.verify_command.strip()), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
+            "gates": {"verify": self._checks_here(live), "review": team["review"], "push": config.auto_push, "commit": config.auto_commit},
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.stuck(live, turns, step), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
             "messages": self.messages(live), "stories": self.stories(changes.get("branch") or ""), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
         }
+
+    def _checks_here(self, live: Dict[str, Any]) -> bool:
+        """Whether the checks run on this computer: a run says so, and the next one does as the user chose."""
+        config = self.config()
+        if not (config.run_verify and config.verify_command.strip()):
+            return False
+        if self.running():
+            return live.get("checks") is not False
+        book = StoryBook(self.root).read()
+        return (book["way"], book["deliver"], book["checks"]) != ("stories", "pr", "ci")
 
     def change_pages(self, action: str, path: str, name: str) -> None:
         """A page of the project by its path, or a link by its address."""
@@ -652,14 +662,15 @@ class Project:
         book = StoryBook(self.root).read()
         # In the middle of a story the checkout is on the branch of that story
         begun = StoryBook(self.root).of_branch(branch) if book["way"] == "stories" else None
-        return {**view(book), "base": begun["base"] if begun else branch}
+        config = self.config()
+        return {**view(book), "base": begun["base"] if begun else branch, "checkable": bool(config.run_verify and config.verify_command.strip())}
 
     def _team(self, live: Dict[str, Any], names: List[str], gone: Iterable[str]) -> Dict[str, Any]:
         config, team = self.config(), load_team(self.root)
         # An Overseer that was started with --no-review, or that is too old to know of a team, goes by its own.
         fixed = self.running() and bool(live.get("no_review"))
         review = not fixed and (config.cross_review if team.review is None else team.review)
-        verify = config.run_verify and bool(config.verify_command.strip())
+        verify = self._checks_here(live)
         return {
             "review": review, "fixed": fixed, "default": config.cross_review, "chosen": team != Team(), "words": team.in_words([n for n in names if n not in gone], review=review, verify=verify, push=config.auto_push),
             "jobs": {name: {job: team.takes(name, job) for job in JOBS} for name in names}, "verify": verify, "push": config.auto_push,
@@ -916,7 +927,7 @@ class Project:
         self.send(writer.provider, "implement", writing_request(about), "next", of_user=False)
         return writer.provider
 
-    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None, *, way: str = "", deliver: str = "", merge: str = "") -> None:
+    def begin(self, goal: str, steps: Any, always: Any, keep: Any = None, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "") -> None:
         """Starts the loop, as `overseer continue` does in a terminal. With `keep` the goal is that of the next runs too.
         `way` says whether it goes step by step or story by story, and the next run is offered the same."""
         if self.running():
@@ -953,7 +964,7 @@ class Project:
         remember_project(self.root)
         if way:
             with _in_words_of_the_book():
-                book.choose(way=way, deliver=deliver, merge=merge)
+                book.choose(way=way, deliver=deliver, merge=merge, checks=checks)
         if isinstance(keep, bool) and not by_story:
             save_goal(self.root, goal if keep else "")
         if by_story:
@@ -1016,7 +1027,7 @@ class Project:
             "take": lambda: book.take(n, into), "take out": lambda: book.take_out(n, told("title")), "reply": lambda: book.reply(n, told("text"), told("option"), told("question")), "merged": lambda: book.merged_by_hand(n), "approve": book.approve, "change": lambda: book.ask_changes(told("text")),
             "comment": lambda: book.comment(n, told("text")), "edit comment": lambda: book.change_comment(n, told("comment"), told("text") or " ", running=self.running()), "remove comment": lambda: book.change_comment(n, told("comment"), "", running=self.running()),
             "add epic": lambda: book.add_epic(told("title"), told("about"), after, goal=told("goal"), done_when=told("done_when")), "edit epic": lambda: book.edit_epic(n, title=told("title"), about=told("about"), goal=told("goal"), done_when=told("done_when")), "remove epic": lambda: book.remove_epic(n),
-            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "write epic": lambda: len(book.ask_to_write(n)),
+            "epic up": lambda: book.move_epic(n, up=True), "epic down": lambda: book.move_epic(n, up=False), "checks": lambda: book.choose(checks=told("text")), "write epic": lambda: len(book.ask_to_write(n)),
         }
         if action not in does:
             raise Refused(f"unknown action: {action}")
@@ -1237,7 +1248,7 @@ class Panel:
         if path == "/api/messages":
             return {"result": project.change_message(told("action"), told("id"), told("text"))}
         if path == "/api/start":
-            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"))
+            return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"), checks=told("checks"))
         if path == "/api/stories":
             return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"), body.get("into"))
         if path == "/api/connections":

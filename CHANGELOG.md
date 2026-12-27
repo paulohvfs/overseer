@@ -14,6 +14,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - What a reviewer sends back is in the story, one problem after the other in plain words, each with what the author did about it: fixed, or not changed and why. The next reviewer gets those reasons.
 - An agent that finds out something that another story needs leaves a note on that story, for whoever builds it.
 - A card on the board shows how many comments its story has.
+- You choose where the checks of a pull request run: on this computer before CI, as until now, or only in CI. Then the agents wait less, a mistake shows up later, and each fix runs your CI again. It is where you start a run, on the team card while one goes on, and in the terminal: `/stories checks ci`. Without CI for pull requests the checks run here all the same.
 - Links at the top of a project, next to its repository: its file in Figma, its board, any web address. "Add a page or a link" takes them, and the pencil there renames or removes one. Pages can have another name there too.
 
 ### Changed

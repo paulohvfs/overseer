@@ -32,6 +32,7 @@ SCHEMA = 1
 WAYS = ("steps", "stories")
 DELIVERIES = ("main", "pr")
 MERGERS = ("you", "overseer")
+CHECKERS = ("here", "ci")  # where the checks of a pull request run: on this computer before CI, or only there
 # proposed: in a plan that the user did not approve yet. waiting: the user has to say something. ready: its pull request
 # waits for the user to merge it.
 STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dropped")
@@ -305,7 +306,7 @@ def _book(raw: Any) -> Dict[str, Any]:
     return {
         "schema": SCHEMA, "stories": found, "epics": epics, "next": max([data["next"] if type(data.get("next")) is int else 1, *(s["id"] + 1 for s in found)]),
         "way": data["way"] if data.get("way") in WAYS else WAYS[0], "deliver": data["deliver"] if data.get("deliver") in DELIVERIES else DELIVERIES[0],
-        "merge": data["merge"] if data.get("merge") in MERGERS else MERGERS[0], "changes": _long(data.get("changes")),
+        "merge": data["merge"] if data.get("merge") in MERGERS else MERGERS[0], "checks": data["checks"] if data.get("checks") in CHECKERS else CHECKERS[0], "changes": _long(data.get("changes")),
         "planned_by": str(data.get("planned_by") or ""), "source": str(data.get("source") or ""),
         # The answers that a story has, and which story asked what while it was built.
         "heard": [one for one in data["heard"] if isinstance(one, str)][-MAX_KEPT:] if isinstance(data.get("heard"), list) else [],
@@ -358,12 +359,12 @@ class StoryBook:
 
     # --- What the user does
 
-    def choose(self, *, way: str = "", deliver: str = "", merge: str = "") -> None:
-        for value, known in ((way, WAYS), (deliver, DELIVERIES), (merge, MERGERS)):
+    def choose(self, *, way: str = "", deliver: str = "", merge: str = "", checks: str = "") -> None:
+        for value, known in ((way, WAYS), (deliver, DELIVERIES), (merge, MERGERS), (checks, CHECKERS)):
             if value and value not in known:
                 raise StoryRefused(f"`{one_line(value, 40)}` is not one of: {', '.join(known)}")
         with self._change() as data:
-            data.update({name: value for name, value in (("way", way), ("deliver", deliver), ("merge", merge)) if value})
+            data.update({name: value for name, value in (("way", way), ("deliver", deliver), ("merge", merge), ("checks", checks)) if value})
 
     def add(self, text: str, done_when: str = "", about: str = "", epic: Optional[int] = None) -> Story:
         """A story of the user goes before what the agents planned, and after what the user added before. It is part of
@@ -615,7 +616,7 @@ class StoryBook:
         data = self.read()
         free = [s for s in _free(data, under) if s["id"] not in ahead]
         numbers = {s["id"] for s in free}
-        return min(free, key=lambda s: (not (here and s["branch"] == here), _under(s) in numbers, s["status"] != "doing", not s["branch"], data["stories"].index(s)), default=None)
+        return min(free, key=lambda s: (not (here and s["branch"] == here), _under(s) in numbers, s["status"] != "doing", s["began"] if s["status"] == "doing" else 0, not s["branch"], data["stories"].index(s)), default=None)
 
     def goes_before(self, number: int) -> Optional[Story]:
         """The story that this one was built on top of, while that one is still to come: it goes on by itself, or this one
@@ -1067,7 +1068,7 @@ def view(book: Dict[str, Any]) -> Dict[str, Any]:
     divided = to_divide(book)
     loose = [s for s in stories if s["epic"] is None and s["status"] in ORDER]
     return {
-        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
+        "way": book["way"], "deliver": book["deliver"], "merge": book["merge"], "checks": book["checks"], "source": book["source"], "stories": rows, "past": _rows(book, past), "done": sum(s["status"] == "done" for s in rows), "total": len(rows),
         "epics": _epics(book), "epic": now, "divided": divided["id"] if divided else None, "loose": {"done": sum(s["status"] == "done" for s in loose), "total": len(loose)},
         "needs": sum(s["status"] in ("waiting", "ready") for s in rows) + bool(proposed and not book["changes"]),
         "proposed": [{"id": s["id"], "title": s["title"], "about": s["about"], "done_when": s["done_when"], "asks": s["why"], "after": [places[n] for n in s["after"] if n in places], **_offered(s)} for s in proposed],

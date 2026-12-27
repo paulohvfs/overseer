@@ -1817,16 +1817,21 @@ class Overseer:
         chosen = load_team(self.repo_root).review
         return not self.no_review and (self.config.cross_review if chosen is None else chosen)
 
+    @property
+    def checks_here(self) -> bool:
+        """Whether `verify_command` runs before a commit is reviewed, and not only in the CI of its pull request."""
+        return self.config.run_verify and bool(self.config.verify_command.strip()) and not (self._story_loop and self._story_loop.checks_in_ci)
+
     def _tell_team(self, *, review: bool, color: bool) -> None:
         """What the user chose in the panel holds for the terminal too, where nothing else shows it."""
         team = load_team(self.repo_root)
-        verify = self.config.run_verify and bool(self.config.verify_command.strip())
+        verify = self.checks_here
         names = [name for name, settings in self.config.providers.items() if settings.enabled]
         words = team.in_words(names, review=review, verify=verify, push=self.config.auto_push) if team != Team() else ""
         if words != self._told_team:
             self._emit(format_notice(f"Your choice in the panel: {words.rstrip('.')}" if words else "The choices in the panel are gone: overseer.json holds again", kind="info", color=color))
             self._told_team = words
-        self.live.tell(review=review, no_review=self.no_review)
+        self.live.tell(review=review, no_review=self.no_review, checks=verify)
 
     def standing(self, quotas: Dict[str, ProviderQuota], now: float) -> Standing:
         """What the terminal tells of the agents besides their quotas."""
@@ -1916,7 +1921,7 @@ class Overseer:
         book = StoryBook(self.repo_root)
         told, lock = read_json(self.store.root / LIVE_NAME), self.store.read_lock()
         here = isinstance(told, dict) and lock is not None and told.get("pid") == lock.get("pid") and (self._always is not None or owner_is_running(lock))
-        doing = doing_now(told, book.read(), checks=self.config.run_verify and bool(self.config.verify_command.strip()), review=self.reviews_are_on(), push=self.config.auto_push) if here else None
+        doing = doing_now(told, book.read(), checks=bool(told.get("checks", self.config.run_verify and self.config.verify_command.strip())), review=self.reviews_are_on(), push=self.config.auto_push) if here else None
         opened = {str(item["id"]) for item in self._open_decisions()}
         rows = show_stories(book, argument, opened=opened, doing=doing, cols=self._cols(), shell=shell, color=color)
         if rows is not None:
@@ -2152,7 +2157,7 @@ class Overseer:
 
     def _stages(self) -> List[str]:
         """What a step of the loop goes through. A turn on its own has none."""
-        checks = self.config.run_verify and bool(self.config.verify_command.strip())
+        checks = self.checks_here
         by_pull = bool(self._story_loop and self._story_loop.by_pull)
         wanted = (("Write", True), ("Check", checks), ("Review", self.reviews_are_on()), ("Push", self.config.auto_push), ("CI", by_pull), ("Merge", by_pull))
         return [name for name, on in wanted if on] if self._always is not None else []
@@ -3080,7 +3085,7 @@ class Overseer:
         tasks, source = next(filter(None, map(_named_tasks, asked)), []), "the goal"
         if not tasks:
             tasks, source = _named_tasks(reply), "the agent's reply"
-        if self.config.run_verify and "{task}" in self.config.verify_command and tasks:
+        if self.checks_here and "{task}" in self.config.verify_command and tasks:
             if len(tasks) > 1:
                 self._emit(format_notice(f"{sentence(source)} names more than one task ({', '.join(tasks)}), so which one to check is not known", kind="warn", color=color))
             else:
@@ -3094,7 +3099,7 @@ class Overseer:
         agent can fix. NO_RESULT is not: the command could not run, or /stop ended it.
         """
         raw_cmd = self.config.verify_command.strip()
-        if not self.config.run_verify or not raw_cmd:
+        if not self.checks_here:
             return "PASSED", ""
         values = {"{plan}": plan_file, "{task}": task_id}
         missing = " and ".join(name for name, value in values.items() if name in raw_cmd and not value)

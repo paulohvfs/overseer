@@ -600,7 +600,7 @@ function drawOverview(o) {
     o.running ? controls(o) : h('button', { class: 'btn main of-overseer', 'data-k': 'begin', onclick: () => { parts.now.scrollIntoView({ block: 'center', behavior: 'smooth' }); view.querySelector('[data-k="start"]').focus({ preventScroll: true }); } }, icon('i-play'), 'Start'),
   ]);
   drawStage(o);
-  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks], () => team(o));
+  paint(parts.team, [o.team, o.agents.map((a) => a.name), o.running, live.talks, live.stories, live.checks, o.stories.deliver, o.stories.checks], () => team(o));
   const phase = stepOf(o);
   const byPull = o.stories.deliver === 'pr' && (o.running ? live.stories : o.stories.way === STORIES);
   const passed = o.gates.review && (phase === 'ci' || phase === 'merge');
@@ -717,6 +717,9 @@ function plainly(event) {
   }
   return [event.text.charAt(0).toUpperCase() + event.text.slice(1).replace(/(?<!\. .*)\.$/s, ''), { ok: 'i-ok', warn: 'i-warn', error: 'i-warn' }[event.kind] || 'i-note'];
 }
+// The checks of a story, on this computer before its pull request or not
+const whereChecked = (value, pick) => [h('span', { class: 'soft' }, 'Where the checks run'), choice('Where the checks run', 'seg', [['here', 'Here, then in CI'], ['ci', 'Only in CI']], value, pick),
+  value === 'ci' ? h('p', { class: 'small soft note-of' }, 'The agents wait less. A mistake shows up later, and each fix runs your CI again.') : ''];
 // Nothing runs here: what it takes to begin
 function starter(o) {
   const t = o.stories;
@@ -728,10 +731,10 @@ function starter(o) {
   const head = [h('header', {}, h('h2', {}, 'Start a run')), o.live.ended ? h('p', { class: 'soft small', vars: { 'margin-bottom': '12px' } }, `Last run: ${plainly(o.live.ended)[0].replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}.`) : '',
     choice('How it goes on', 'ways', [['steps', 'Step by step', `Follows the ${o.guide.there ? 'guide' : 'goal'} and ${o.gates.push ? 'pushes' : 'commits'} each step that passes.`], [STORIES, 'Story by story', 'An agent divides each epic into stories, and they are built one at a time.']], way, pick('way'))];
   const begin = async (body) => {
-    if (await act(() => call('/api/start', { project: o.id, way, always: always(), ...body }), 'Started')) for (const name of ['way', 'deliver', 'merge']) drafts.delete(`${o.id}/${name}`);
+    if (await act(() => call('/api/start', { project: o.id, way, always: always(), ...body }), 'Started')) for (const name of ['way', 'deliver', 'merge', 'checks']) drafts.delete(`${o.id}/${name}`);
   };
   if (way === STORIES) {
-    const [deliver, merge] = [picked('deliver'), picked('merge')];
+    const [deliver, merge, checks] = ['deliver', 'merge', 'checks'].map(picked);
     const about = h('p', { class: 'small soft about' });
     const keep = alwaysSwitch(always(), () => { drafts.set(nonstop, !always()); show(); });
     const show = () => {
@@ -743,8 +746,8 @@ function starter(o) {
     if (isBlank(o)) return [head, sayFirst(o)];
     return [head, o.guide.there ? '' : guide(o),
       h('div', { class: 'settings' }, h('span', { class: 'soft' }, 'Deliver each story'), choice('Deliver each story', 'seg', [['main', `Straight to ${t.base || 'the branch'}`], ['pr', 'As a pull request']], deliver, pick('deliver')),
-        deliver === 'pr' ? [h('span', { class: 'soft' }, 'Who merges it'), choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer, once it passes']], merge, pick('merge'))] : ''),
-      h('div', { class: 'acts' }, keep, held ? h('a', { class: 'btn main of-overseer', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : h('button', { class: 'btn main of-overseer', 'data-k': 'start', onclick: () => begin({ deliver, merge }) }, icon('i-play'), 'Start')), about];
+        deliver === 'pr' ? [h('span', { class: 'soft' }, 'Who merges it'), choice('Who merges it', 'seg', [['you', 'You'], ['overseer', 'Overseer, once it passes']], merge, pick('merge')), t.checkable ? whereChecked(checks, pick('checks')) : ''] : ''),
+      h('div', { class: 'acts' }, keep, held ? h('a', { class: 'btn main of-overseer', href: link(o.id, STORIES), 'data-k': 'start' }, `See the ${plural(t.proposed.length, 'story', 'stories')} to approve`) : h('button', { class: 'btn main of-overseer', 'data-k': 'start', onclick: () => begin({ deliver, merge, checks }) }, icon('i-play'), 'Start')), about];
   }
   const key = `${o.id}/goal`;
   const keeping = `${o.id}/keep`;
@@ -1498,6 +1501,7 @@ function team(o) {
     h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(t.review), disabled: t.fixed, title: t.fixed ? 'This run was started with --no-review' : '', 'data-k': 'cross-review', onclick: review }, h('i'), 'Cross-review')),
   h('div', { class: 'team-grid', vars: { '--n': String(names.length || 1) } }, o.agents.map((a) => (a.plan ? h('div', { class: ownOf(a.name) }, face(a.name, { tiny: true, state: 'gone' }), h('span', {}, h('b', {}, nameOf(a.name)), h('span', { class: 'soft small' }, ' is retired')), revive(o, a)) : a.name)).map((name) => (typeof name !== 'string' ? name : h('div', { class: ownOf(name) }, face(name, { tiny: true, state: Object.values(t.jobs[name]).some(Boolean) ? '' : 'left_out' }), h('b', {}, nameOf(name)), job(name, 'build', 'Builds'), job(name, 'review', 'Reviews', !t.review), held(name),
     h('span', { class: 'more' }, alive.length > 1 ? h('button', { class: 'btn bare', disabled: alone(name), 'data-k': `${name}-only`, onclick: () => only(name) }, icon('i-solo'), alone(name) ? 'Working solo' : 'Use only this') : '', bury(o, agentOf(name))))))),
+  o.running && o.live.stories && o.stories.deliver === 'pr' && o.stories.checkable && 'checks' in o.live ? h('div', { class: 'settings' }, whereChecked(o.stories.checks, (value) => change(o, 'checks', { text: value }, value === 'ci' ? 'The checks run only in CI now' : 'The checks run here too now'))) : '',
   t.fixed || old || t.chosen ? h('p', { class: 'soft small foot' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'It is saved, and applies after you start Overseer again here. ' : 'A change applies from the next turn on. ', t.chosen ? h('button', { class: 'btn bare', 'data-k': 'team-reset', onclick: () => choose({ reset: true }, 'Team reset') }, 'Reset to overseer.json') : '') : ''];
 }
 // What the agents reach through MCP. Each CLI is asked when the window is open, and does the rest itself: it has the list and

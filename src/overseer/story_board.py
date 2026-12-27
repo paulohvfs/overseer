@@ -7,7 +7,7 @@ import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from .comments import HANDED, REVIEW, WAITS, Comment, how_many
-from .stories import DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
+from .stories import CHECKERS, DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
 
@@ -45,6 +45,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("move <number> <epic>", "put a story into another epic, or into none with 0"),
     ("deliver <main|pr>", "send each story straight to the branch, or as a pull request"),
     ("merge <you|overseer>", "say who merges the pull requests that pass"),
+    ("checks <here|ci>", "run the checks on this computer before CI, or only in CI"),
 )
 
 
@@ -402,7 +403,7 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
 
     form = next((f"{command} {form}" for form, _ in FORMS if form.split(" ")[0] == word and word), "")
     needs_number = word in ("reply", "comment", "remove", "merged", "take", "move")
-    if not form or (needs_number and not first.isdigit()) or (word in ("add", "change", "deliver", "merge") and not rest) or (word == "comment" and not said.strip()):
+    if not form or (needs_number and not first.isdigit()) or (word in ("add", "change", "deliver", "merge", "checks") and not rest) or (word == "comment" and not said.strip()):
         return False, format_notice(f"Usage: {form}" if form else f"There is no `{plain_line(f'{command} {word}')}`", kind="warn", more="" if form else f"{command} help tells what there is", color=color)
     try:
         if word == "epic":
@@ -416,13 +417,14 @@ def change(book: StoryBook, argument: str, *, shell: bool = False, running: bool
         if word == "change":
             book.ask_changes(rest)
             return well("The plan is made again with that", "" if running else f"{begins} does it")
-        if word == "deliver" or word == "merge":
+        if word in ("deliver", "merge", "checks"):
             wanted = {"overseer": "overseer", "you": "you", "me": "you", "pull": "pr", "prs": "pr"}.get(first.lower(), first.lower())
-            if wanted not in (DELIVERIES if word == "deliver" else MERGERS):
+            if wanted not in {"deliver": DELIVERIES, "merge": MERGERS, "checks": CHECKERS}[word]:
                 return False, format_notice(f"Usage: {form}", kind="warn", color=color)
             book.choose(**{word: wanted})
-            says = {"main": "Each story goes straight to the branch", "pr": "Each story goes into a pull request of its own", "you": "You merge the pull requests", "overseer": "Overseer merges a pull request once it passes"}
-            return well(says[wanted], "From the next run on" if running else "")
+            says = {"main": "Each story goes straight to the branch", "pr": "Each story goes into a pull request of its own", "you": "You merge the pull requests", "overseer": "Overseer merges a pull request once it passes",
+                    "here": "The checks run on this computer, and then in CI", "ci": "The checks of a pull request run only in CI"}
+            return well(says[wanted], "" if not running else "From the next checks on" if word == "checks" else "From the next run on")
         number = int(first)
         if word == "move":
             if not said.strip().isdigit():

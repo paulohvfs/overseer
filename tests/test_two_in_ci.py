@@ -227,6 +227,37 @@ class TestTwoInCI(StoryCase):
         self.all_done(PIER, BELL, LAMP)
         self.assertEqual((self.built(), len(self.github.pulls)), ([PIER, BELL, LAMP, LAMP], 3))
 
+    def test_meanwhile_the_next_one_is_built_and_goes_after_it(self) -> None:
+        self.beside_each_other()
+        self.plans = []
+        self.without_news = {"Hang the flags"}
+        self.book.add("Hang the flags")
+        self.says[1] = lambda _sha: PASSED if self.landed() or sum(s["stage"] == "later" for s in self.book.read()["stories"]) == 2 else RUNNING
+        self.go(always=True)
+        self.assertEqual((set(self.status().values()), self.built()), ({"done"}, [PIER, BELL, LAMP, "Hang the flags", LAMP]), self.h.notices())
+        self.assertIn("“Hang the flags” is built. It goes next, once “Paint the lamp” is merged", self.h.notices())
+        self.assertEqual([self.github.pulls[n]["branch"] for n in sorted(self.github.pulls)][2:], ["overseer/paint-the-lamp", "overseer/hang-the-flags"])
+
+    def test_one_that_was_on_hold_goes_to_ci_with_the_others_again(self) -> None:
+        self.without_news = {PIER}
+        self.plans = [a_plan(PIER, BELL)]
+        self.says[1] = lambda _sha: RUNNING
+        self.paused(lambda: len(self.github.pulls) == 1)
+        first = self.book.read()["stories"][0]
+        git(self.h.repo, "switch", "-q", "main")
+        self.book.update(1, status="waiting", stage="", why="CI did not start on pull request 1", built=first["built"])
+
+        def checks(_sha: str) -> Tuple[Check, ...]:
+            if self.status()[PIER] == "waiting":
+                self.book.reply(1, "")
+            return PASSED if len(self.heads[1]) > 1 else RUNNING
+
+        self.says = {2: checks}
+        self.go(always=True)
+        self.assertEqual((self.status(), self.built()), ({PIER: "done", BELL: "done"}, [PIER, BELL]), self.h.notices())
+        self.assertIn("overseer/light-the-pier has the work of “Ring the bell” too, so CI can have both at the same time", self.h.notices())
+        self.assertEqual(len(self.github.pulls), 2)
+
     def test_ci_that_never_began_begins_with_what_is_new_under_it(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         self.says[1] = lambda _sha: RUNNING

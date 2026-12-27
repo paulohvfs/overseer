@@ -489,6 +489,47 @@ class TestPullRequests(StoryCase):
         self.assertEqual(self.github.dropped, ["overseer/light-the-pier", "overseer/ring-the-bell"])
         self.assertTrue(self.h.ov.config.auto_push)
 
+    def checked(self) -> pathlib.Path:
+        """A file with one line for each time that the checks ran here."""
+        ran = self.h.repo.parent / "checks.log"
+        self.h.new_overseer(self.turn, verify_command=f"echo ran >> {ran}")
+        return ran
+
+    def test_the_checks_may_run_only_in_ci(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.book.choose(checks="ci")
+        ran = self.checked()
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True):
+            self.go(always=True)
+        self.assertEqual((self.status(), ran.exists()), ({"Light the pier": "done"}, False), self.h.notices())
+        self.assertIn("The checks run only in CI, as you chose", self.h.notices())
+        self.assertNotIn("passed before this was opened", str(self.github.pulls[1]["body"]))
+
+    def test_without_ci_they_run_here_whatever_was_chosen(self) -> None:
+        self.plans = [a_plan("Light the pier")]
+        self.book.choose(checks="ci")
+        ran = self.checked()
+        self.go(always=True)
+        self.assertTrue(ran.exists(), self.h.notices())
+        self.assertIn("The checks run here all the same, because this repository has no CI for pull requests", self.h.notices())
+        self.assertIn("passed before this was opened", str(self.github.pulls[1]["body"]))
+
+    def test_the_place_of_the_checks_can_change_while_it_runs(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        self.book.choose(checks="ci")
+        ran = self.checked()
+        opened = self.github.open
+
+        def opens(**what: str) -> object:
+            self.book.choose(checks="here")
+            return opened(**what)
+
+        self.github.open = opens  # type: ignore[method-assign,assignment]
+        with mock.patch.object(story_loop.StoryLoop, "_has_ci", lambda _self: True):
+            self.go(always=True)
+        self.assertEqual((set(self.status().values()), ran.read_text(encoding="utf-8")), ({"done"}, "ran\n"), self.h.notices())
+        self.assertIn("The checks run here again, before the review", self.h.notices())
+
     def test_a_run_that_is_stopped_says_where_the_checkout_is(self) -> None:
         self.go()
         self.book.approve()

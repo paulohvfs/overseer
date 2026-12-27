@@ -134,7 +134,9 @@ You choose it at the start, and it is remembered for the project.
 - CI was stopped, takes more than 2 hours, or did not run at all, as when the account has no minutes left: the story waits for you.
 - The repository has no CI for pull requests: the checks and the review on your computer are what counts. If the branch has workflows for them and none starts, Overseer does not merge.
 
-**While CI runs.** A nonstop run does not wait for CI while there is another story to build. It begins the next one, and looks at CI in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
+**Where the checks run.** Your `verify_command` runs on this computer before a story is reviewed, and then your CI runs. If both do the same, you can leave it to CI: choose "Only in CI" where you start a run, or on the team card while one goes on. The agents wait less then. A mistake shows up later, and each fix runs your CI again, which may cost minutes there. It holds only for pull requests whose CI Overseer can see: without that, the checks run here whatever you chose.
+
+**While CI runs.** A nonstop run does not wait for CI while there is another story to build. It begins the next one, and looks at CI in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. A story that git cannot bring together with those that CI has waits until they are merged, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
 
 - When Overseer merges, each story begins on top of the one before it, so it has what that one made. Its pull request says so, and shows the changes of both until the first one is merged.
 - If the first one is merged as CI saw it, the second one goes after it without another run of CI. CI runs again if the first one had to be fixed, if something else was merged meanwhile, or if the rules of your repository ask for checks on the last commit.
@@ -154,6 +156,7 @@ From the terminal:
 ```bash
 overseer continue --stories --deliver pr --merge you
 overseer stories deliver main
+overseer stories checks ci
 ```
 
 ## When one needs you
@@ -194,5 +197,6 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories ideas` / `/stories take <number> [story]` | Shows what the agents noticed, and adds it to the story it belongs to, or to the one you say. With `0` it is a story of its own |
 | `/stories merged <number>` | Says that you merged a branch that Overseer cannot look at |
 | `/stories deliver <main\|pr>` / `/stories merge <you\|overseer>` | Changes how they are delivered, and who merges |
+| `/stories checks <here\|ci>` | Runs the checks of a pull request on this computer before CI, or only there |
 
 From the shell it is `overseer stories …`, and `overseer --json stories` for scripts.

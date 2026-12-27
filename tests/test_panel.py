@@ -808,6 +808,16 @@ class TestStories(PanelCase):
         self.book.update(1, status="waiting", decisions=["beam"])  # it asks again
         self.assertEqual(sorted(asks(project.seen()).values()), ["Which beam?", "Which rope?"])
 
+    def test_the_checks_can_be_left_to_ci(self) -> None:
+        (self.h.repo / "overseer.json").write_text(json.dumps({"verify_command": "make test"}), encoding="utf-8")
+        self.assertEqual((self.told()["checks"], self.told()["checkable"], self.get("overview")["gates"]["verify"]), ("here", True, True))
+        self.assertEqual(self.post("stories", action="checks", text="ci")[0], 200)
+        self.assertTrue(self.get("overview")["gates"]["verify"])  # the next run goes step by step, and has no pull requests
+        self.book.choose(way="stories", deliver="pr")
+        told = self.get("overview")
+        self.assertEqual((told["stories"]["checks"], told["gates"]["verify"], told["team"]["verify"]), ("ci", False, False))
+        self.assertEqual(self.post("stories", action="checks", text="nowhere")[0], 409)
+
     def test_the_branch_of_a_story_is_not_the_branch_of_the_project(self) -> None:
         self.plan("A", approved=True)
         git(self.h.repo, "checkout", "-qb", "overseer/a")

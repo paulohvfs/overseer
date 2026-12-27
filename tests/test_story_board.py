@@ -287,6 +287,8 @@ class TestCommands(BoardCase):
         self.do("deliver pr")
         self.assertEqual(self.do("merge overseer", running=True), "  ✓ Overseer merges a pull request once it passes  From the next run on")
         self.do("merge me")
+        self.assertEqual(self.do("checks ci", running=True), "  ✓ The checks of a pull request run only in CI  From the next checks on")
+        self.assertIn("Usage: /stories checks <here|ci>", self.do("checks nowhere"))
         self.assertEqual(self.do("epic add Boats | They come home."), "  ✓ Added: “Boats” is epic 3 now  /stories epics")
         self.assertEqual(self.do("epic down 3"), "  ✓ Moved: “Boats” is epic 4 now  /stories epics")
         self.assertEqual(self.do("epic UP 4", shell=True), "  ✓ Moved: “Boats” is epic 3 now  overseer stories epics")
