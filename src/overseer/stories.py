@@ -18,7 +18,7 @@ import shutil
 import time
 import unicodedata
 from collections import Counter
-from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_user, text_of, told_to_builder
 from .decisions import DecisionStore, _question_digest, answer_of, in_words
@@ -40,6 +40,7 @@ STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dr
 AGENTS = (1, 2, 3)  # that build at the same time, each a story of its own
 SECONDS_FOR_ALL = AGENTS[-1] + 1  # one for each hand, and one for the run: a commit of a hand is made in a second of its own
 CLOSED = ("done", "dropped")
+UNFINISHED = ("todo", "doing", "waiting", "ready")
 TAKES_TASKS = ("todo", "waiting")  # nobody works on it now, so what is added to it is read by whoever does
 TAKES_COMMENTS = ("todo", "doing", "waiting", "ready", "done")
 # Of an epic. later: no agent has divided it yet. now: its stories are the ones to build. done: another one came after it.
@@ -676,6 +677,18 @@ class StoryBook:
             if story["status"] == "doing" and story not in free and any(s["id"] in story["after"] and s["status"] not in ("doing", *CLOSED) for s in data["stories"]):
                 self.update(story["id"], status="todo", stage="")
 
+    def wait_for_choices(self, number: int, why: str, asked: Iterable[Mapping[str, Any]] = ()) -> List[Story]:
+        """An agent stopped for something that another story asks the user already. This one waits for that story, so that
+        nobody has to choose the same thing twice. Returns those that it waits for: without any, it has to ask by itself."""
+        names = {str(item.get("id")) for item in asked}
+        with self._change() as data:
+            story = _find(data, number, STATUSES)
+            others = [s for s in data["stories"] if s["id"] != number and s["status"] in UNFINISHED and number not in _all_before(data, s) and (
+                any(str(q.get("id")) in names or named_in(why, q) for q in s["questions"]) or (s["epic"] == story["epic"] and re.search(rf"#{s['id']}(?!\d)", why)))]
+            if others:
+                story.update(status="todo", stage="", built="", after=[*story["after"], *(s["id"] for s in others if s["id"] not in story["after"])])
+        return others
+
     def update(self, number: int, **what: Any) -> Story:
         with self._change() as data:
             story = _find(data, number, STATUSES)
@@ -880,8 +893,9 @@ class StoryBook:
                 story = _new(data, planned["title"], by=by, status=status, about=planned.get("about"), done_when=planned["done_when"], why=why, options=planned.get("options"), recommended=planned.get("recommended"))
                 story["meets"] = [line for n, line in enumerate(epic["done_when"].splitlines()) if n in planned.get("meets", ())]
                 stories.append(story)
+            there = {s["id"] for s in data["stories"] if s["status"] in UNFINISHED}
             for story, planned in zip(stories, plan.stories):
-                story["after"] = [stories[n]["id"] for n in planned["after"]]
+                story["after"] = [*(n for n in planned.get("before", ()) if n in there), *(stories[n]["id"] for n in planned["after"])]
             data["stories"].extend(stories)
             data.update(planned_by=by, source=source, changes="")
         return stories
@@ -1235,6 +1249,18 @@ def asks_of(stories: Mapping[str, Any], opened: Collection[str]) -> Dict[str, st
     return asks
 
 
+def _all_before(data: Mapping[str, Any], story: Story) -> Set[int]:
+    """The stories that this one waits for, and those that they wait for."""
+    known, left = {s["id"]: s for s in data["stories"]}, list(story["after"])
+    found: Set[int] = set()
+    while left:
+        number = left.pop()
+        if number not in found:
+            found.add(number)
+            left += known[number]["after"] if number in known else []
+    return found
+
+
 def _held_by(story: Story, known: Dict[int, Story]) -> List[int]:
     return [n for n in story["after"] if n in known and known[n]["status"] not in CLOSED]
 
@@ -1480,7 +1506,7 @@ def _json_with(text: str, name: str) -> Optional[Dict[str, Any]]:
 def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem: str = "") -> str:
     stories, epic, names = book["stories"], to_divide(book), names_epic(book)
     proposed = [s for s in stories if s["status"] == "proposed"]
-    unfinished = [s for s in stories if s["status"] in ("todo", "doing", "waiting", "ready")]
+    unfinished = [s for s in stories if s["status"] in UNFINISHED]
     done = [s["title"] for s in stories if s["status"] == "done"][-60:]
     epics = [e for e in book["epics"] if e is not epic]
     writes = _to_write(book, epic)
@@ -1491,7 +1517,7 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
 
     def told(story: Story) -> str:
         notes = [f"part of the epic “{of['title']}”" if (of := epic_of(book, story)) else "", f"waits for the user: {story['why']}" if story["status"] == "waiting" and story["why"] else "", f"with the task{'s' * (len(story['tasks']) > 1)} {'; '.join(task['title'] for task in story['tasks'])}" if story["tasks"] else ""]
-        return story["title"] + (f" ({', '.join(filter(None, notes))})" if any(notes) else "")
+        return f"#{story['id']} {story['title']}" + (f" ({', '.join(filter(None, notes))})" if any(notes) else "")
 
     asked = [*(['"title": "…"'] if names else []), *(text for name, text in (("goal", '"goal": "…"'), ("about", '"about": "## Why now\\n\\n…\\n\\n## What there will be\\n\\n### …\\n\\n…"'), ("done_when", '"done_when": ["…", "…"]')) if name in writes)]
     says = {"done": "done, or being finished", "now": "the one before this", "later": "comes later", "dropped": "the user took it out: leave it out"}
@@ -1527,7 +1553,8 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         "    - `## Out of scope`: what somebody could expect here and will not find, as a list. Leave the part out when there is nothing.",
         "  Short sentences, as long as it has to be, up to 400 words in all, and only what the epic or the project says: no guesses.",
         f"- `done_when` has 2 to {MAX_CRITERIA} sentences. Each is one thing that somebody can check by itself, with a yes or a no.",
-        "- The order is the order in which to build them. `after` has the numbers of the earlier stories whose result it needs, all of them and no other: one that is not named there may be built at the same time by another agent, and a story that waits holds back the ones after it.",
+        "- The order is the order in which to build them. `after` has the numbers of the earlier stories whose result it needs, all of them and no other: one that is not named there may be built at the same time by another agent, and a story that waits holds back the ones after it."
+        + (' One of those above that are not finished goes in there too, when this one needs its result or the choice that it asks for, with its number as text: `[1, "#12"]`.' if unfinished else ""),
         "- Any of the agents that work here can build it, with the files and the commands of the project. When a way needs a tool or an account that only one of them has, plan another way.",
         "- `meets` has the numbers of the sentences in `done_when` of the epic that the story is needed for. Such a sentence is ticked off for the user once every story that has its number is done.",
         "- `asks` is a question that only the user can answer and without which the story cannot be built, such as a matter of taste, of money or of accounts. Most stories have none.",
@@ -1592,10 +1619,12 @@ def read_plan(text: str, *, names: bool) -> Plan:
         if not name or not done_when:
             raise PlanProblem(f"story {number} needs a `title` and a `done_when`")
         after = raw.get("after") if isinstance(raw.get("after"), list) else []
+        before = [int(n.strip()[1:]) for n in after if isinstance(n, str) and re.fullmatch(r"\s*#\d{1,6}\s*", n)]
+        after = [n for n in after if not (isinstance(n, str) and re.fullmatch(r"\s*#\d{1,6}\s*", n))]
         if not all(type(n) is int and 1 <= n < number for n in after):
             raise PlanProblem(f"`after` of story {number} may only have the numbers of stories before it")
         asks = one_line(raw.get("asks"), MAX_LINE)
         options = _options(raw.get("options")) if asks else []
         meets = raw.get("meets") if isinstance(raw.get("meets"), list) else []
-        stories.append({"title": name, "about": text, "done_when": done_when, "meets": sorted({n - 1 for n in meets if type(n) is int and n > 0}), "after": sorted({n - 1 for n in after}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
+        stories.append({"title": name, "about": text, "done_when": done_when, "meets": sorted({n - 1 for n in meets if type(n) is int and n > 0}), "after": sorted({n - 1 for n in after}), "before": sorted(set(before)), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options)})
     return Plan(says, epics, stories, data.get("more") is True, names and data.get("new_plan") is True, "")

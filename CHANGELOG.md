@@ -40,6 +40,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Two stories could ask you for the same choice, when one was planned after the other. The later one waits for the first now, and goes on with what you chose there.
 - An epic whose stories are all done, with an idea of an agent left, looked as if it waited for a decision of yours. It says "Built, 1 idea left" now, and its page says that adding or dismissing the idea closes it.
 - A phone that slept or changed networks could go on showing the panel as it was before, with stories that were merged long ago still in CI. The page asks again as soon as you come back to it, and says so when the panel does not answer.
 - A story that is merged says so on its card and in its window, with the sign of a merge. Until now it had the sign of an open pull request.

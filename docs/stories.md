@@ -88,6 +88,8 @@ A nonstop run begins without asking when the epic is yours or comes from your gu
 
 A question that only you can answer is part of the plan, with the answers to choose from. The one that the planner recommends is green. That story waits for you, and the others go on.
 
+You choose each thing once. A new story that needs a choice, or the result of a story that is not finished, comes after that one. When an agent finds out while it builds that another story asks you the same already, its story goes on after that one instead of asking again.
+
 If you do not answer, nothing is lost: the story stays in the list. A nonstop run builds the others, then divides and builds the next epic. It goes no further than that while a story of an earlier epic waits for you.
 
 ## Your own stories

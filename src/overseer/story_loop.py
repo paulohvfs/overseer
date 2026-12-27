@@ -582,7 +582,7 @@ class StoryLoop:
                     return
                 if not o._goes_on() and not self._line.open and not self.book.one_is_built() and not self._hands.busy:
                     break
-                self._aside = self._aside + 1 if result == "aside" else 0
+                self._aside = self._aside if result == "later" else self._aside + 1 if result == "aside" else 0
                 if self._aside >= MAX_ASIDE:
                     self._aside = 0
                     if not self._rest(f"{MAX_ASIDE} stories in a row need you", "stories"):
@@ -895,7 +895,9 @@ class StoryLoop:
                         o._story = None
                     if turns.result in ("asks", "failed") and self._may_leave():
                         asked = self._asked(story, turns, opened)
-                        return "aside" if self._set_aside(story, turns.why, asked) else "stopped"
+                        if not self._set_aside(story, turns.why, asked, may_wait=turns.result == "asks"):
+                            return "stopped"
+                        return "aside" if self._read(story["id"])["status"] == "waiting" else "later"
                     if turns.result != "built":
                         return "stopped"
                     if turns.extra and o.head_sha() == story["built"] and in_copy:
@@ -1206,8 +1208,9 @@ class StoryLoop:
         self._tell(f"“{story['title']}” goes on with your answer", "ok")
         return True
 
-    def _set_aside(self, story: Story, why: str, asked: List[Dict[str, Any]]) -> bool:
-        """`asked` are the decisions that it opened. Those that are only on its branch stay with the story."""
+    def _set_aside(self, story: Story, why: str, asked: List[Dict[str, Any]], *, may_wait: bool = False) -> bool:
+        """`asked` are the decisions that it opened. Those that are only on its branch stay with the story. With `may_wait`
+        it goes on after the story that asks the user the same already, if there is one."""
         o = self.o
         if self.by_pull and o._dirty_agent_paths():
             self.o._user_paths = o._user_edits(o._signatures(o._tree_status() or {}), in_doubt=True)
@@ -1215,6 +1218,11 @@ class StoryLoop:
             o._user_paths = None
             if not saved:
                 return False
+        others = self.book.wait_for_choices(story["id"], why, asked) if may_wait else []
+        if others:
+            self._tell(f"“{story['title']}” goes on after {listed(['“' + s['title'] + '”' for s in others])}: the choice that it needs is asked there", about="story")
+            o.loop_failed = False
+            return self._home()
         if self.by_pull:
             self._keep(story["id"], asked)
         story = self._hold(story, why, asked)

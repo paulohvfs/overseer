@@ -316,7 +316,7 @@ class TestStoryRun(StoryCase):
         self.assertEqual(self.built(), ["Hang a lamp", "Build a stand"])
         asked = next(text for _p, role, text in self.h.prompts if role == "plan")
         self.assertIn("**The night market** (the user wrote it, so what it says is what they want)\n\nTen stands with lamps.", asked)
-        self.assertIn("- Hang a lamp (part of the epic “The night market”)", asked)
+        self.assertIn(" Hang a lamp (part of the epic “The night market”)", asked)
         self.assertIn("> Ten stands with lamps.", next(text for _p, role, text in self.h.prompts if role == "implement"))
 
     def test_an_epic_that_is_there_already_is_passed_over(self) -> None:
@@ -722,6 +722,19 @@ class TestPullRequests(StoryCase):
         self.assertEqual((story["status"], story["said"]), ("todo", "Which beam-low? (decision `beam-low`)\nAnswer: White (`white`)"))
         self.go()
         self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
+
+    def test_what_another_story_asks_already_is_not_asked_again(self) -> None:
+        self.asks_with_a_picture("asks")
+        self.book.add("Paint the beam")
+        self.answers["Paint the beam"] = ["OVERSEER_NEXT: PAUSE_FOR_USER: The user has to choose in `beam` first"]
+        self.assertTrue(wait_for(lambda: "“Paint the beam” goes on after “Light the pier”: the choice that it needs is asked there" in self.h.notices()), self.h.notices())
+        self.assertTrue(wait_for(lambda: self.phase() == "waiting"), self.h.notices())
+        first, _bell, paint = self.book.read()["stories"]
+        self.assertEqual((self.status()["Paint the beam"], paint["after"], paint["questions"], paint["decisions"]), ("todo", [first["id"]], [], []))
+        self.assertEqual(self.built().count("Paint the beam"), 1)  # not again before the choice is made
+        self.book.reply(first["id"], "amber")
+        self.assertTrue(wait_for(lambda: set(self.status().values()) == {"done"}), self.h.notices())
+        self.assertEqual([t for t in self.built() if t != "Ring the bell"], ["Light the pier", "Paint the beam", "Light the pier", "Paint the beam"])
 
     def test_a_question_outside_of_git_keeps_the_picture_that_is_on_the_branch(self) -> None:
         store = self.asks_with_a_picture("")
