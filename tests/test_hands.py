@@ -368,8 +368,9 @@ class TestHands(HandCase):
         with mock.patch.object(hand_loop.HandLoop, "_open_at_home", lambda loop: loop._open()):  # as if the project had it too
             self.in_background()
             choices = lambda: [[o["id"] for o in q["options"]] for s in self.book.read()["stories"] if s["title"] == PIER for q in questions_of(s)]  # noqa: E731
-            self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"} and choices() == [["white", "amber"]], 40), f"{self.status()}\n{self.h.notices()}")
-            self.assertEqual(len(self.who[PIER]), 2)
+            kept = lambda: self.status() == {PIER: "waiting", BELL: "done"} and choices() == [["white", "amber"]]  # noqa: E731
+            self.assertTrue(wait_for(lambda: len(self.who.get(PIER, [])) == 2 and kept(), 40), f"{self.status()}\n{self.h.notices()}")
+            self.assertFalse(wait_for(lambda: len(self.who[PIER]) > 2, 1))
 
     def test_a_question_that_the_project_has_too_is_answered_there(self) -> None:
         self.asks_for_a_beam()
