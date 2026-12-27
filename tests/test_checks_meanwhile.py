@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
+import subprocess
 import time
 import unittest
 from typing import Any, Callable, Dict, List
 from unittest import mock
 
 from overseer import live, story_loop
+from overseer.elsewhere import FOLDER, add_computer
 from overseer.forge import Pull
 from overseer.providers import ProviderResult
 
 from .helpers import REVIEW_ROLES, Harness, git, reply, wait_for
+from .test_elsewhere import fake_ssh
 from .test_story_run import FAILED, PASSED, StoryCase, a_plan, title_in
 
 PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
@@ -139,6 +143,35 @@ class TestChecksMeanwhile(StoryCase):
         self.assertIn("The checks fail in a copy of the project and pass here. So they go on here, before the review", self.h.notices())
         self.book.choose(checks="copy")
         self.assertIsNone(self.book.read()["copy"])
+
+    def test_they_run_on_another_computer(self) -> None:
+        fake_ssh(self.root)
+        patched = mock.patch.dict(os.environ, {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"})
+        patched.start()
+        self.addCleanup(patched.stop)
+        add_computer("PC", "pc")
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(self.held())
+        self.book.choose(on="PC")
+        seen: List[Any] = []
+
+        def meanwhile() -> None:
+            self.assertTrue(wait_for(lambda: self.ran.exists()))
+            seen.extend([self.live("copies")[0]["on"], self.live("place")])
+            (self.root / "away").touch()  # it goes away in the middle, which its connection notices
+            subprocess.run(["pkill", "-KILL", "-f", f"{FOLDER}/.*/run.sh"], check=False)
+            self.assertTrue(wait_for(lambda: self.live("away")))
+            seen.extend([self.live("away")["on"], self.live("copies")[0]["on"]])
+            (self.root / "away").unlink()
+            self.go_on.touch()
+
+        self.when[BELL] = meanwhile
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((seen, self.live("away")), (["PC", "copy", "PC", ""], None))
+        said = self.h.notices()
+        for text in ("The checks run on PC, and the agents go on meanwhile", "The checks run here for now, because PC cannot run them: the connection ended before the checks did", "The checks of “Ring the bell” passed on PC"):
+            self.assertIn(text, said)
 
     def test_they_say_why_they_run_in_the_project(self) -> None:
         self.plans = [a_plan(PIER)]

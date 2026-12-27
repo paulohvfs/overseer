@@ -19,6 +19,7 @@ from . import copy_checks
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
 from .copy_checks import CheckRun, CopyChecks, CopyProblem
 from .decisions import _question_digest
+from .elsewhere import Chosen, computer_named
 from .forge import ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
 from .history import closing_of
@@ -186,6 +187,7 @@ class StoryLoop:
         self._copies: Optional[CopyChecks] = None
         self._no_copy = ""  # why they cannot run in one
         self._told_why_here = False
+        self._silent = ""  # the other computer, while it does not run them
         self._send_after = 0.0  # a push that did not get through is tried again then
         self._told_no_ci = False
         self._other_ci = False  # a service that nothing in the repository tells of
@@ -293,6 +295,8 @@ class StoryLoop:
             return
         place = "copy" if self.checks_in_copy else "here" if o.checks_here else "ci"
         o.live.tell(place="first" if place == "copy" and not self.copy_is_known else place)
+        if place == "copy" and self.copy_is_known and computer_named(self.book.read()["on"]):
+            place = self.book.read()["on"]
         if place == "here" and self.book.read()["checks"] == "copy" and self.by_pull and not self._told_why_here:
             self._told_why_here = True
             why = (
@@ -302,7 +306,7 @@ class StoryLoop:
             self._tell(f"The checks run here and not in a copy, because {plain_line(why)}", "warn", about="checks")
         if place != self._told_checks:
             says = {"here": "The checks run here again, before the review", "copy": "The checks run in a copy of the project, and the agents go on meanwhile", "ci": "The checks run only in CI, as you chose"}
-            self._tell(says[place], about="checks")
+            self._tell(says.get(place, f"The checks run on {place}, and the agents go on meanwhile"), about="checks")
             self._told_checks = place
 
     # --- The checks in a copy
@@ -366,7 +370,7 @@ class StoryLoop:
         try:
             if place is None:
                 raise CopyProblem("there is no home directory to put it in")
-            self._copies = self._copies or CopyChecks(o.repo_root, place / COPIES_DIR, o._git_bytes, self._checks_told)
+            self._copies = self._copies or CopyChecks(o.repo_root, place / COPIES_DIR, o._git_bytes, self._checks_told, Chosen(o.repo_root, self.book, self._computer_told))
             self._copies.forget(number)
             self.book.update(number, unchecked=sha)
             with o._spinner("", "A copy of the project for the checks", stage="Check"):
@@ -384,28 +388,43 @@ class StoryLoop:
         self._told_checks, self._told_why_here = "here", True
         self.o.live.tell(place="here")
 
+    def _computer_told(self, what: str, name: str, why: str) -> None:
+        """In the background: what became of the checks on the other computer."""
+        if what == "silent":
+            if self._silent != name:
+                self._tell(f"The checks run here for now, because {name} cannot run them: {plain_line(why)}", "warn", about="checks", more="The next ones go there again")
+            self._silent = name
+            self.o.live.tell(away={"on": name, "why": plain_line(why), "at": time.time()})
+            return
+        if what == "fails":
+            self._told_checks = "copy"
+            self._tell(f"The checks fail on {name} and pass here. So they run here again", "warn", about="checks", more=f"Something that they need may be missing on {name}. Choose it again once it is there")
+        self._silent = ""
+        self.o.live.tell(away=None)
+
     def _checks_told(self, runs: List[CheckRun]) -> None:
         """In the background: these began, or ended."""
         if not runs:
             return
         last, names = runs[-1], listed([f"“{self._read(run.story)['title']}”" for run in runs])
+        where = f" on {last.on}" if last.on else ""
         if last.state == copy_checks.PASSED:
             for run in runs:
                 if self._read(run.story)["unchecked"] == run.sha:
                     self.book.update(run.story, unchecked="")
             self.o.live.checks_took(last.took)
-            self._tell(f"The checks of {names} passed{', all in one' if len(runs) > 1 else ''}", "ok", more="" if last.took < 1 else span(last.took), about="checks")
+            self._tell(f"The checks of {names} passed{where}{', all in one' if len(runs) > 1 else ''}", "ok", more="" if last.took < 1 else span(last.took), about="checks")
         elif last.state == copy_checks.FAILED:
-            self._tell("\n".join([f"The checks of {names} failed: {last.failure}", *self.o.end_of(last.said)]), "error", about="checks")
+            self._tell("\n".join([f"The checks of {names} failed{where}: {last.failure}", *self.o.end_of(last.said)]), "error", about="checks")
         elif last.state == copy_checks.WAITING and last.by_itself:
-            self._tell(f"The checks of {names} failed together, so each is checked by itself", "warn", about="checks")
+            self._tell(f"The checks of {names} failed together{where}, so each is checked by itself", "warn", about="checks")
         elif last.state == copy_checks.STOPPED and self._copies and self._copies.problem:
             self._tell(f"The checks could not run in a copy: {plain_line(self._copies.problem)}", "warn", about="checks")
         self._show_checks()
         self.o._wake.set()
 
     def _show_checks(self) -> None:
-        self.o.live.tell(copies=[{"story": run.story, "state": run.state, "since": run.began} for run in (self._copies.runs if self._copies else [])] or None)
+        self.o.live.tell(copies=[{"story": run.story, "state": run.state, "since": run.began, "on": run.on} for run in (self._copies.runs if self._copies else [])] or None)
 
     def _checks_of(self, story: Story) -> Optional[CheckRun]:
         """Those of the story in the copy. They begin again when what they said is about other files than it has now. None when they

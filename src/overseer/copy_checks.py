@@ -3,6 +3,9 @@
 The copy is a worktree of the commit, with what git ignores as it is in the checkout: installed packages, caches, local settings. It
 is outside the repository, and gone when the checks are over. Nothing in here changes the checkout.
 
+The user may have them run on another computer. The copy is made all the same: when that one does not answer, or the user takes the
+checks back, they begin here at once.
+
 They run one after the other. A story that is built on top of others has their work too, so when some wait, the last one is checked
 for all of them. Only when that fails is each looked at by itself.
 """
@@ -21,6 +24,7 @@ import threading
 import time
 from typing import Callable, List, Optional, Tuple
 
+from .elsewhere import LATE, Chosen, Place, Unreachable
 from .providers import start_process, stop_process_tree
 from .state import STATE_DIR_NAME, private_dir
 from .words import span
@@ -28,6 +32,7 @@ from .words import span
 WAITING, RUNNING, PASSED, FAILED = "waiting", "running", "passed", "failed"
 STOPPED = "stopped"  # nobody knows: one under it failed, or they could not run
 POLL_SECONDS = 0.2
+LOOK_SECONDS = 1.0
 COPY_SECONDS = 120.0
 MAX_SAID = 2000
 CLONE_NOFOLLOW = 1
@@ -48,6 +53,7 @@ class CheckRun:
         self.failure = ""  # in a few words
         self.said = ""  # the end of what they printed
         self.began = self.took = 0.0
+        self.on = ""  # the other computer that they run on, or ran
         self.by_itself = False  # it failed together with others
         self.together = False  # it passed as a part of one that is on top of it
         self.unwanted = False  # the story has another commit by now
@@ -61,8 +67,8 @@ class CheckRun:
 class CopyChecks:
     """`told` is called from the background with those that begin, or end, together."""
 
-    def __init__(self, repo_root: pathlib.Path, place: pathlib.Path, git: Git, told: Callable[[List[CheckRun]], None]) -> None:
-        self._repo, self._place, self._git, self._told = repo_root, place, git, told
+    def __init__(self, repo_root: pathlib.Path, place: pathlib.Path, git: Git, told: Callable[[List[CheckRun]], None], chosen: Optional[Chosen] = None) -> None:
+        self._repo, self._place, self._git, self._told, self._chosen = repo_root, place, git, told, chosen
         self._runs: List[CheckRun] = []
         self._changed = threading.Condition()
         self._thread: Optional[threading.Thread] = None
@@ -204,26 +210,23 @@ class CopyChecks:
                 return waiting[: last + 1]
         return waiting[:1]
 
-    def _become(self, state: str, runs: List[CheckRun]) -> None:
+    def _become(self, state: str, runs: List[CheckRun], on: Optional[str] = None) -> None:
         with self._changed:
             for run in runs:
-                run.state, run.began = state, time.time() if state == RUNNING else run.began
+                run.state, run.on = state, run.on if on is None else on
+                run.began = time.time() if state == RUNNING else run.began
             self._changed.notify_all()
         self._told([run for run in runs if not run.unwanted])
 
     def _check(self, runs: List[CheckRun]) -> None:
         last, under = runs[-1], runs[:-1]
         if not last.failure:  # or it failed already, and those under it did not
-            self._become(RUNNING, runs)
-            began = time.monotonic()
             try:
-                ended = self._run(last, lambda: last.unwanted and all(run.unwanted for run in under))
+                ended = self._run(runs)
             except (OSError, CopyProblem) as exc:
                 self.problem = str(exc)
                 self._become(STOPPED, runs)
                 return
-            for run in runs:
-                run.took = time.monotonic() - began
             if not ended:
                 self._become(STOPPED, runs)
                 return
@@ -241,30 +244,82 @@ class CopyChecks:
             if on_top:
                 self._become(STOPPED, on_top)
 
-    def _run(self, run: CheckRun, unwanted: Callable[[], bool]) -> bool:
-        """False when they were stopped. Otherwise `failure` and `said` have what came of them."""
+    def _run(self, runs: List[CheckRun]) -> bool:
+        """Those of the last one, where the user wants them. False when they were stopped. Otherwise `failure` and `said` have what
+        came of them."""
+        run, not_there = runs[-1], False
+        doubted: Optional[Place] = None  # they failed there, and never passed there before: it may be about the computer
+
+        def unwanted() -> bool:
+            return self._over or all(one.unwanted for one in runs)
+
+        def wanted_at() -> Optional[Place]:
+            return self._chosen.place(run.command) if self._chosen and not not_there else None
+
+        while not unwanted():
+            place = wanted_at()
+            self._become(RUNNING, runs, place.computer.name if place else "")
+            began = time.monotonic()
+
+            def stop(at: Optional[Place] = place) -> bool:
+                return unwanted() or wanted_at() is not at
+
+            try:
+                came = self._there(run, place, stop) if place else self._here(run, stop)
+            except Unreachable as exc:
+                assert place and self._chosen
+                self._chosen.silent(place, str(exc))
+                not_there = True
+                continue
+            if came is None:  # stopped, or the user wants them somewhere else
+                continue
+            for one in runs:
+                one.took = time.monotonic() - began
+            run.failure, run.said = came
+            if place and self._chosen:
+                if run.failure and not self._chosen.knows(place, run.command):
+                    doubted, not_there = place, True
+                    continue
+                self._chosen.answered(place, run.command)
+            elif doubted and self._chosen and not run.failure:
+                self._chosen.fails(doubted, run.command)
+            return True
+        run.failure = run.said = ""
+        return False
+
+    @staticmethod
+    def _late(run: CheckRun) -> str:
+        return f"they did not end in {span(run.limit)}"
+
+    def _there(self, run: CheckRun, place: Place, stop: Callable[[], bool]) -> Optional[Tuple[str, str]]:
+        came = place.run(run.sha, run.limit, stop) if place.send(run.sha, run.command, stop) else None
+        return came and (self._late(run) if came[0] == LATE else came[0], came[1])
+
+    def _here(self, run: CheckRun, stop: Callable[[], bool]) -> Optional[Tuple[str, str]]:
+        """Why they failed or "", and the end of what they printed. None when they were stopped."""
         went, said = self._run_git("-C", str(run.place), "reset", "--hard", "--quiet", run.sha, timeout=COPY_SECONDS)
         if not went:
             raise CopyProblem(said or "git did not fill the copy")
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:  # no pipe: a process that they leave behind would hold it open
             proc = start_process(run.command, shell=True, cwd=str(run.place), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
-            deadline, late = time.monotonic() + run.limit, False
+            deadline, late, look, stopped = time.monotonic() + run.limit, False, 0.0, False
             try:
-                while proc.poll() is None and not late and not self._over and not unwanted():
+                while proc.poll() is None and not late and not self._over and not stopped:
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         proc.wait(timeout=POLL_SECONDS)
+                    if time.monotonic() - look >= LOOK_SECONDS:
+                        look, stopped = time.monotonic(), stop()
                     late = proc.returncode is None and time.monotonic() >= deadline
             finally:
                 running = proc.returncode is None
                 if running:
                     stop_process_tree(proc)
             if running and not late:
-                return False
-            if late or proc.returncode:
-                run.failure = f"they did not end in {span(run.limit)}" if late else f"exit {proc.returncode}"
-                out.seek(0)
-                run.said = out.read().strip()[-MAX_SAID:]
-        return True
+                return None
+            if not late and not proc.returncode:
+                return "", ""
+            out.seek(0)
+            return self._late(run) if late else f"exit {proc.returncode}", out.read().strip()[-MAX_SAID:]
 
 
 def _clone(source: pathlib.Path, target: pathlib.Path, seconds: float) -> None:
