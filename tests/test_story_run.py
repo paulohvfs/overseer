@@ -763,6 +763,43 @@ class TestPullRequests(StoryCase):
         self.h.new_overseer(self.turn)
         return number
 
+    def sent_back_without_quota(self, *, always: bool, **config: object) -> None:
+        """The run ended while the fix of the story waited for an agent. There is one by now."""
+        self.book.add("Light the pier")
+
+        def turn(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role in REVIEW_ROLES:
+                for name in ("codex", "antigravity"):
+                    h.ov.store.set_cooldown(name, h.clock + 3600)
+                return reply_rejected(provider, role, out)
+            return self.turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(turn, **config)
+        if always:
+            thread = self.in_background()
+            self.assertTrue(wait_for(lambda: "Everyone is out of quota" in self.h.notices()), self.h.notices())
+            self.h.ov.handle_live_line("/pause")
+            thread.join(30)
+            self.assertFalse(thread.is_alive())
+        else:
+            self.go()
+        self.assertEqual(self.status(), {"Light the pier": "doing"}, self.h.notices())
+        self.assertNotIn("needs you", self.h.notices())
+        self.h.clock += 3600 + 1
+        self.h.new_overseer(self.turn)
+        self.go()
+        self.assertEqual(self.status(), {"Light the pier": "done"}, self.h.notices())
+
+    def test_a_story_whose_fix_waits_for_quota_does_not_need_the_user(self) -> None:
+        self.sent_back_without_quota(always=True)
+
+    def test_the_same_in_a_run_that_does_not_go_on(self) -> None:
+        self.sent_back_without_quota(always=False)
+        self.assertRegex(self.h.notices(), r"Paused: .+ is back (at|on) ")
+
+    def test_a_story_that_did_not_get_its_second_try_does_not_need_the_user(self) -> None:
+        self.sent_back_without_quota(always=True, max_consecutive_failures=1)
+
     def goes_on(self, *, builds: int) -> None:
         self.go()
         story = self.book.read()["stories"][0]

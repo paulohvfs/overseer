@@ -200,7 +200,7 @@ class SessionStore:
 
 _HOW_TO_ASK = (
     "- A choice that only the user can make goes into `{file}`, a JSON list, in the form of the entries there or as `{{\"id\", \"title\", \"context\", \"options\": [{{\"id\", \"text\"}}], \"recommended\"}}`; then go on with what does not depend on it. "
-    "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`."
+    "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. Look at them as a whole before you ask: what anybody can see is wrong there is fixed first."
 )
 _NONSTOP = (
     "- This run is nonstop and the user may be away: an open decision does not end it. Leave it open, do not decide it yourself, and take other work of the goal or the plan that builds neither on the answer nor on what waits for it. "
@@ -336,6 +336,13 @@ def _quoted(text: str) -> str:
     return "\n".join(f"> {line}".rstrip() for line in text.strip().splitlines())
 
 
+SEEN_RULE = (
+    "When the work changes what people see, open its pictures before the code, or take some when there are none, and look at all of a picture before its parts. "
+    "Somebody who sees it for the first time has to understand it. These are Important issues, also when the task does not name them: something is covered that has to be seen, "
+    "things cannot be told apart, or a piece is there that belongs to nothing. When you cannot look at pictures, say so."
+)
+
+
 def build_review_request(
     *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", left: Sequence[str] = (), extra_rule: str = "", said: Sequence[str] = ()
 ) -> str:
@@ -386,6 +393,7 @@ def build_review_request(
             "",
             "### What to answer",
             "Check spec compliance, edge cases, and test quality, and list any Critical/Important issues.",
+            SEEN_RULE,
             *([extra_rule] if extra_rule else []),
             "End your reply with exactly one verdict line, with nothing after it and outside any quote, list or code block: `OVERSEER_REVIEW: APPROVED` or `OVERSEER_REVIEW: REJECTED`.",
         ]

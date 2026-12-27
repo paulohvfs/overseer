@@ -177,7 +177,7 @@ class StoryTurns:
         """After a round: whether the loop is through with this story. Without quota it is not, and waits."""
         o, last = self._overseer, outcomes[-1] if outcomes else None
         self.result, self.why = "", ""
-        if o._stop_requested or last is None or last.nobody or (o._pause_requested and not self._is_through(last)):
+        if o._stop_requested or last is None or last.nobody or o.fix_waits or (o._pause_requested and not self._is_through(last)):
             return o._stop_requested or o._pause_requested
         if last.control_signal == "PAUSE_FOR_USER":
             self.result, self.why = "asks", plain_line(last.pause_reason)
@@ -189,6 +189,11 @@ class StoryTurns:
         self._failures += 1
         self.result, self.why = "failed", o._trouble or plain_line(last.pause_reason)
         return self._failures > 1 and self.may_leave()
+
+    def put_off(self) -> None:
+        """The run ends before the next try, which is up to the next run then: the user has nothing to do for it."""
+        if self.result == "failed":
+            self.result = self.why = ""
 
 
 class StoryLoop:

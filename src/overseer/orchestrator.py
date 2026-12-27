@@ -382,6 +382,7 @@ class Overseer:
         self._story: Optional[StoryTurns] = None  # the one that is being built, in a run that goes story by story
         self._goes_into = ""  # the published branch that its pull request goes into
         self._trouble = ""  # the last thing that went wrong, as the user was told
+        self.fix_waits = False  # what the checks or the review found waits for an agent that can fix it
         self._push_said = ""  # by the server, on the last push
         self._story_loop: Optional[StoryLoop] = None
         self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
@@ -3228,9 +3229,18 @@ class Overseer:
         return "FAILED" if failure else "PASSED", tail[-2000:]
 
     def _fix(self, request: str, role: str, step: int, *, by: List[str], color: bool) -> Optional[Fixed]:
-        """Has an agent fix what the checks or the review found, and commits it. None when the run cannot go on with it."""
-        outcome = self.ask(request, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
+        """Has an agent fix what the checks or the review found, and commits it. None when the run cannot go on with it.
+        When nobody can take it, a run that goes on by itself waits here: the one that is back gets what was found."""
+        while True:
+            outcome = self.ask(request, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
+            if not (outcome.nobody and self._goes_on()) or self._somebody_can_build() or not self._wait_for_quota():
+                break
+        self.fix_waits = outcome.nobody
         self._tell_answer(outcome, color=color)
+        if outcome.nobody:
+            if not (self._stop_requested or self._pause_requested):
+                self._tell_pause(outcome.pause_reason, nobody=True, color=color)
+            return None
         if not outcome.ok or outcome.status != "DONE" or self._stop_is_requested():
             self._emit(format_notice(f"The fix was not finished ({outcome.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
             return None
@@ -3324,7 +3334,7 @@ class Overseer:
         fruitless = 0
         for number in itertools.count(1):
             before, answers = self.head_sha(), len(self.decisions.open_and_answered()[1])
-            self.loop_failed = False
+            self.loop_failed = self.fix_waits = False
             outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
             self._user_paths = None
             if self._story and self._story.ends(outcomes):
@@ -3348,6 +3358,8 @@ class Overseer:
                 rest = min(FRUITLESS_REST_SECONDS * 2 ** (fruitless - 2), MAX_REST_SECONDS) if self._waits_for else FRUITLESS_REST_SECONDS
                 on_time = self._wait_for_next_round(rest, "Two rounds in a row brought no commit", "fruitless")
             if not on_time or not self._goes_on():
+                if self._story:
+                    self._story.put_off()
                 break
             if len(self.decisions.open_and_answered()[1]) != answers:
                 self._waits_for = ""  # it may have waited for just that

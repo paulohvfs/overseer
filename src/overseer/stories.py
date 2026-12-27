@@ -1604,6 +1604,7 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         "    - `## Out of scope`: what somebody could expect here and will not find, as a list. Leave the part out when there is nothing.",
         "  Short sentences, as long as it has to be, up to 400 words in all, and only what the epic or the project says: no guesses.",
         f"- `done_when` has 2 to {MAX_CRITERIA} sentences. Each is one thing that somebody can check by itself, with a yes or a no.",
+        "- When a story changes what people see, one of these sentences is about all of it together, as it is in use: what somebody who sees it for the first time understands, and that nothing covers what has to be seen. Parts that are right by themselves do not make sure of that.",
         "- The order is the order in which to build them. `after` has the numbers of the earlier stories whose result it needs, all of them and no other: one that is not named there may be built at the same time by another agent, and a story that waits holds back the ones after it."
         + (' One of those above that are not finished goes in there too, when this one needs its result or the choice that it asks for, with its number as text: `[1, "#12"]`.' if unfinished else ""),
         "- Any of the agents that work here can build it, with the files and the commands of the project. When a way needs a tool or an account that only one of them has, plan another way.",

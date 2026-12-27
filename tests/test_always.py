@@ -22,7 +22,7 @@ from overseer.cli import main
 from overseer.decisions import DecisionStore
 from overseer.team import Team, save_team
 
-from .helpers import REVIEW_ROLES, Harness, ProviderResult, implement_then_approve, reply, reply_implemented, wait_for, write_codex_quota
+from .helpers import REVIEW_ROLES, Harness, ProviderResult, implement_then_approve, reply, reply_implemented, reply_rejected, wait_for, write_codex_quota
 
 
 def one_commit(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
@@ -210,6 +210,30 @@ class TestAlways(unittest.TestCase):
             self.ends(thread)
         self.assertEqual([role for _, role in h.calls], ["implement", "review", "review", "implement"])
         self.assertNotIn("was not finished", h.notices())
+
+    def test_a_fix_waits_for_an_agent_and_gets_what_was_found(self) -> None:
+        def turn(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "review":
+                for name in ("codex", "antigravity"):
+                    h.ov.store.set_cooldown(name, h.clock + 3600)
+                return reply_rejected(provider, role, out, "It is dark.")
+            if role == "implement" and len(h.calls) == 3:
+                (h.repo / "feature.txt").write_text("It is lit now\n", encoding="utf-8")
+                return reply(provider, role, out, "Suggested commit: fix: light it\n")
+            return one_commit(h, provider, role, prompt, out)
+
+        h = Harness(self.root, turn)
+        with mock.patch.object(orchestrator, "WAIT_TICK_SECONDS", 0.01), self.running(h) as thread:
+            self.waits(h)
+            self.assertEqual([role for _, role in h.calls], ["implement", "review"])
+            self.assertNotIn("Paused", h.notices())
+            h.clock += 3600 + 1
+            live.send_request(h.repo, "resume")
+            self.ends(thread)
+        self.assertEqual([role for _, role in h.calls][:4], ["implement", "review", "implement", "re_review"])
+        self.assertIn("It is dark.", h.prompts[2][2])
+        self.assertNotIn("not finished", h.notices())
+        self.assertIn("feature.txt", h.origin_files())
 
     def test_a_run_that_does_not_go_on_says_who_could_review_first(self) -> None:
         h = self.without_a_reviewer()

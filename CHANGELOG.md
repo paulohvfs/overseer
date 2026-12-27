@@ -10,8 +10,11 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - A story whose review is all that it misses goes straight to the review when the run begins again, also after an update. An agent had to look at it first, only to say that it is done.
 - While agents wait for you and you say nothing, a nonstop run that goes step by step tries again after 30 minutes, then after 1 hour, and then every 2 hours. It was every 30 minutes. Your answer or a message still ends the rest at once.
 
+- When the work changes what people see, the reviewer looks at its pictures before the code, all of a picture before its parts, and sends back what is covered, what cannot be told apart and what belongs to nothing. Stories about such a change also say what somebody who sees it for the first time has to understand.
+
 ### Fixed
 
+- A story whose fix waits for quota does not go to "On hold" when the run ends meanwhile, such as with an update. It said that the story needs you, although there was nothing for you to do. The agent that is back first gets what the review or the checks found.
 - A story that waits for you takes no more turns until something new comes. When its question got lost, agents could begin it again and again, only to say that they wait: 37 turns in half an hour in one case. Now an agent looks once more at most. After that the question stays with the story, with its choices, until you answer, comment or change the story.
 - A story that waited for the choice in another one asks you itself when that choice was not enough. It could begin again and stop for the same until the other one was merged.
 - The overview does not warn that the list of decisions is not valid while an agent is at work in it, such as when it resolves a conflict there.

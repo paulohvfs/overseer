@@ -76,6 +76,8 @@ A long epic is divided in parts: the first stories, and more when those are done
 
 A story has one scope: one result that can be reviewed, merged or undone without the others. The planner is told to split what would need an "and" in its title, and the reviewer sends back work that belongs to another story.
 
+When a story changes what people see, what has to be true at its end is also about all of it together, and not only about its parts.
+
 Open one to read it: why it is worth doing and what is there today, what there will be, what is not part of it, and a list of what has to be true when it is done. Later it also has who built and reviewed it, and its pull request.
 
 You can edit all of it until an agent begins with it. The agent that builds a story and the one that reviews it both get your version.
