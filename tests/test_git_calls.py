@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import time
 import unittest
-from typing import List, Optional
+from typing import Any, List, Optional
 from unittest import mock
 
 from overseer import orchestrator
@@ -82,6 +83,32 @@ class TestGitNeverWaits(TrackingCase):
             with self.assertRaises(KeyboardInterrupt):
                 h.ov._git("hang")
         self.assertIsNotNone(started[0].returncode)
+
+
+class TestGitWhileAWorktreeGoesAway(TrackingCase):
+    def test_the_command_runs_again(self) -> None:
+        h = self.harness()
+        git(h.repo, "branch", "done")
+        git(h.repo, "worktree", "add", "-q", "--detach", str(self.tmp / "copy"))
+        known, once, codes = h.repo / ".git" / "worktrees" / "copy", h.ov._git_once, []
+        (known / "commondir").write_bytes(b"")  # as git may find it while another one takes the worktree out
+
+        def git_once(*args: str, **more: Any) -> "subprocess.CompletedProcess[bytes]":
+            done = once(*args, **more)
+            codes.append(done.returncode)
+            shutil.rmtree(known, ignore_errors=True)
+            return done
+
+        with mock.patch.object(h.ov, "_git_once", git_once):
+            self.assertEqual(h.ov._git("branch", "-D", "done")[0], 0)
+        self.assertEqual(codes, [128, 0])
+
+    def test_it_ends_when_that_does_not_help_and_any_other_failure_is_told_at_once(self) -> None:
+        h = self.harness()
+        for said, times in (b"fatal: Invalid path '/bay/.git/worktrees/copy': No such file or directory\n", 3), (b"fatal: invalid reference: bay\n", 1):
+            failed = subprocess.CompletedProcess([], 128, b"", said)
+            with self.subTest(said=said), mock.patch.object(h.ov, "_git_once", return_value=failed) as once:
+                self.assertEqual((h.ov._git("switch", "bay"), once.call_count), ((128, "", said.decode().strip()), times))
 
 
 class TestGitThatCannotRun(TrackingCase):

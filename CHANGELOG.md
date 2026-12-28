@@ -37,6 +37,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- With more agents at the same time, a run goes on when git stumbles over the copy of a check that is deleted at that moment. The run ended there with "The branch was not changed: fatal: Invalid path", although nothing was wrong.
 - What Overseer itself merges into the branch of a story is nobody's work. With more agents at the same time it counted as the work of those that were at something else then, and as long as they were, they could not review that story. The run also said that "a turn began in another worktree, and that turn has not ended", and the push called it "commits that no agent made".
 - A story that waited for you keeps its title when it is merged. The commit with what it had until then was called "WIP: …", and when nothing or little was added later, that was the title on your main branch.
 - When the model of Devin ends its turn without an answer, it is asked once to go on, with all that it knows of the work. Another agent took over, and began with reading. When that does not help either, the notice says what Devin said, and not only "provider exited with code 1".
