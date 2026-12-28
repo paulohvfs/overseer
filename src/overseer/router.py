@@ -8,7 +8,7 @@ import time
 from typing import Dict, Iterable, Optional, Set, Tuple
 
 from .costs import KEPT_TURNS
-from .quotas import IS_FREE, NOT_TOLD, ProviderQuota
+from .quotas import ProviderQuota
 from .specialists import get_specialist
 from .words import name_of
 
@@ -72,7 +72,7 @@ def _quota_brief(q: ProviderQuota, job: str, now: float) -> str:
     if q.status == "no_data":
         return f"no quota telemetry: {q.reason}"
     if q.unmeasured:
-        return IS_FREE if q.free else NOT_TOLD
+        return q.reason
     p5 = f"{q.five_hour.used_pct:.0f}%" if q.five_hour is not None else "?"
     pw = f"{q.weekly.used_pct:.0f}%" if q.weekly is not None else "?"
     headroom = f"{q.headroom_per_hour(now):.2f}%/h" if q.weekly is not None else "?"

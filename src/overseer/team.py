@@ -15,9 +15,10 @@ from .specialists import get_specialist
 from .words import name_of
 
 JOBS = ("build", "review")
-# What an agent does not get until the user says so. OpenCode runs the models of many makers, Devin one of its own that is new,
-# and a wrong review costs less than a wrong build.
-AT_FIRST: Mapping[str, FrozenSet[str]] = {"opencode": frozenset({"build"}), "devin": frozenset({"build"})}
+# What an agent does not get until the user says so. OpenCode runs the models of many makers, and a wrong review costs less than a
+# wrong build. The free model of Devin builds well, and approves what others send back: see docs/configuration.md. What its plan
+# has goes into reviews.
+AT_FIRST: Mapping[str, FrozenSet[str]] = {"opencode": frozenset({"build"}), "devin": frozenset({"review"}), "devin_plan": frozenset({"build"})}
 TEAM_NAME = "team.json"
 
 
@@ -38,14 +39,9 @@ class Team:
         """The quotas as the router has to see them for this role: an agent that does not get the job has none."""
         job = job_of(role)
         return {
-            name: quota.for_role(role) if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}" if name in self.spared else f"it does not {job} until you say so in the panel")
+            name: quota if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}" if name in self.spared else f"it does not {job} until you say so in the panel")
             for name, quota in quotas.items()
         }
-
-    def as_used(self, provider: str, quota: ProviderQuota) -> ProviderQuota:
-        """With a model for each job, it rests once none of the jobs that it gets has one with room."""
-        seen = [quota.for_role(role) for role in ("implement", "review") if self.takes(provider, job_of(role))]
-        return quota if not seen or any(each.eligible for each in seen) else seen[0]
 
     def with_choices(self, *, review: object = "", jobs: Mapping[str, Mapping[str, bool]] = {}) -> "Team":
         """`review` is None to follow overseer.json again, and "" to leave it as it is."""

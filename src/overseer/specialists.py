@@ -18,10 +18,9 @@ def split_agy_model(model: str) -> Tuple[str, str]:
 
 
 def plain_model(model: str) -> str:
-    """As its maker writes it: `opencode-go/kimi-k3.1-pro` is Kimi K3.1 Pro, and `glm-5.4` is GLM-5.4."""
-    first, _, rest = model.rpartition("/")[2].partition("-")
+    """As its maker writes it: `opencode-go/kimi-k3.1-pro` is Kimi K3.1 Pro, `glm-5.4` is GLM-5.4, and `swe-2-1` is SWE-2.1."""
+    first, _, rest = re.sub(r"(?<=\d)-(?=\d)", ".", model.rpartition("/")[2]).partition("-")
     if first in ("glm", "gpt", "swe"):
-        rest = re.sub(r"(?<=\d)-(?=\d)", ".", rest)  # `swe-2-1` is SWE-2.1
         return "-".join(filter(None, (first.upper(), rest.replace("-", " ").title())))
     return " ".join(word[:1].upper() + word[1:] for word in (first, *rest.split("-")) if word)
 
@@ -47,6 +46,7 @@ class SpecialistProfile:
     requires_cross_review: bool = False
     write_access: bool = True
     codex_model: str = ""  # what the configuration of codex says
+    devin_plan_model: str = "claude-sonnet-5-6-high"
 
     def model_and_effort(self, provider: str) -> Tuple[str, str]:
         if provider == "claude":
@@ -57,8 +57,8 @@ class SpecialistProfile:
             return split_agy_model(self.agy_model)
         if provider == "opencode":
             return split_opencode_model(self.opencode_model)
-        if provider == "devin":
-            return split_agy_model(self.devin_model)
+        if provider in ("devin", "devin_plan"):
+            return split_agy_model(getattr(self, f"{provider}_model"))
         return "", ""
 
     def tuned_for(self, provider: str, choice: Mapping[str, str]) -> "SpecialistProfile":
@@ -75,6 +75,8 @@ class SpecialistProfile:
             return dataclasses.replace(self, opencode_model=f"{model}#{effort}" if effort else model)
         if provider == "devin":
             return dataclasses.replace(self, devin_model=f"{model}-{effort}" if effort else model)
+        if provider == "devin_plan":
+            return dataclasses.replace(self, devin_plan_model=f"{model}-{effort}" if effort else model)
         return self
 
     def describe_for(self, provider: str) -> str:
@@ -84,7 +86,7 @@ class SpecialistProfile:
             return f"{self.codex_model}/{self.codex_effort}" if self.codex_model else f"effort={self.codex_effort}"
         if provider == "antigravity":
             return self.agy_model
-        if provider in ("opencode", "devin"):
+        if provider in ("opencode", "devin", "devin_plan"):
             model, effort = self.model_and_effort(provider)
             return "/".join(filter(None, (plain_model(model), effort)))
         return self.role

@@ -52,7 +52,7 @@ from .providers import (
     stop_orphan,
     stop_process_tree,
 )
-from .quotas import CHARGED_PAUSE_SECONDS, ProviderQuota, charged_part, collect_all_quotas
+from .quotas import UNTOLD_PAUSE_SECONDS, ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
 from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
@@ -393,6 +393,7 @@ class Overseer:
         self.hand = 0  # the number of this one, when it builds a story for a run in a worktree of its own
         self.others: Callable[[], Set[str]] = set  # the agents that work now next to this one, for the same run
         self._broke: Dict[str, float] = {}  # agents whose program ended without an answer, and when
+        self._slow: Set[str] = set()  # those whose last review took longer than it may
         self._waiting = False  # between two rounds
         self._try_now = False
         self._asked_to_try = False
@@ -1877,8 +1878,7 @@ class Overseer:
 
     def _show_quotas(self, *, color: bool) -> None:
         quotas, now = self.quotas(wait=True), self._now()
-        standing, team = self.standing(quotas, now), load_team(self.repo_root)
-        self._emit("\n".join(agent_rows({name: team.as_used(name, quota) for name, quota in quotas.items()}, standing, now=now, cols=self._cols(), detail=True, color=color)))
+        self._emit("\n".join(agent_rows(quotas, self.standing(quotas, now), now=now, cols=self._cols(), detail=True, color=color)))
 
     def _later(self, doing_it: Callable[[], None], *, color: bool) -> None:
         """For what may take 20 s, such as `agy usage`, while something runs: the thread that reads the keyboard cannot
@@ -2698,7 +2698,7 @@ class Overseer:
                         decision = self._pick_author(effective_role, quotas, authors, tried=tried, now=self._now())
                         prov, reason = decision.provider, decision.reason
                 if left:
-                    self._tell_left(switched_from, left, {name: quota.for_role(effective_role) for name, quota in told.items()}, prov if prov in adapters else "", color=color)
+                    self._tell_left(switched_from, left, told, prov if prov in adapters else "", color=color)
                     left = ""
                 if not prov or prov not in adapters:
                     return TurnOutcome(
@@ -2824,7 +2824,7 @@ class Overseer:
                                     role=effective_role,
                                     prompt_path=prompt_path,
                                     out_path=out_path,
-                                    timeout=self.config.provider_timeout_seconds,
+                                    timeout=min(self.config.provider_timeout_seconds, self.config.review_timeout_seconds if gate_turn == "review" else sys.maxsize),
                                     cancel_event=self._cancel_event,
                                 )
                             except (OSError, ValueError) as exc:
@@ -2894,12 +2894,10 @@ class Overseer:
                     if result.status == "PLAN_ENDED":
                         with contextlib.suppress(OSError):  # then it is tried again after the cooldown, as a login is
                             end_plan(prov, account_of(prov, self.config, pf.provider_env.get(prov, {}), self.home_dir), by_user=False, now=self._now())
-                    cooldown = result.retry_after_seconds or self.config.rate_limit_cooldown_seconds
+                    cooldown = result.retry_after_seconds or (UNTOLD_PAUSE_SECONDS if prov in quotas and quotas[prov].untold else self.config.rate_limit_cooldown_seconds)
                     if login:
                         cooldown = min(cooldown, LOGIN_COOLDOWN_SECONDS)
-                    # The plan is used up for one model, and the free ones of the same agent go on
-                    part = result.status == "RATE_LIMIT" and prov in quotas and bool(quotas[prov].charged)
-                    self.store.set_cooldown(charged_part(prov) if part else prov, self._now() + (max(cooldown, CHARGED_PAUSE_SECONDS) if part else cooldown), login=login)
+                    self.store.set_cooldown(prov, self._now() + cooldown, login=login)
                     last_patch = self._save_recovery_patch(turn_num, f"failover {prov} ({result.status})")
                     tried.add(prov)
                     failovers += 1
@@ -2912,11 +2910,18 @@ class Overseer:
                 response_text = out_path.read_text(encoding="utf-8", errors="ignore").strip() if out_path.is_file() else ""
                 if result.status not in ("CRASH", "TIMEOUT"):
                     self._broke.pop(prov, None)
+                    self._slow.discard(prov)
                 else:
                     last_patch = self._save_recovery_patch(turn_num, f"error {prov} ({result.status})")
                     self._broke[prov] = self._now()
+                    slow = result.status == "TIMEOUT" and gate_turn == "review"
+                    self._slow.update({prov} if slow else ())
                     others = {*tried, *authors, *self._broken()}  # and never one that wrote what it would review
-                    if (gate_turn or autonomous_step is not None) and select_provider(effective_role, load_team(self.repo_root).quotas_for(effective_role, self.quotas(pf)), exclude=others, now=self._now()).provider:
+                    quotas = load_team(self.repo_root).quotas_for(effective_role, self.quotas(pf))
+                    after = select_provider(effective_role, quotas, exclude=others, now=self._now()).provider
+                    if slow and authors and not after:  # it would take as long again
+                        after = self._pick_author(effective_role, quotas, authors, tried={*tried, *self._broken()}, now=self._now()).provider
+                    if (gate_turn or autonomous_step is not None) and after:
                         tried.add(prov)
                         failovers += 1
                         switched_from, switch_reason, left = prov, result.reason, result.reason or "it gave no answer"
@@ -3493,11 +3498,11 @@ class Overseer:
         return f"{name_of(first)} is back {when(back[first], now)}"
 
     def _pick_reviewer(self, role: str, authors: List[str], sent_back_by: str) -> RouteDecision:
-        """Who sent it back knows what it asked for, so it goes first. Those that wrote in it go last. When there is nobody,
-        the CLIs are asked for what they have left now."""
+        """Who sent it back knows what it asked for, so it goes first. Those that wrote in it go last, and after them only one that
+        did not come to an end with a review. When there is nobody, the CLIs are asked for what they have left now."""
         for wait in (False, True):
             quotas = load_team(self.repo_root).quotas_for(role, self.quotas(wait=wait))
-            for others in ({*authors, *self._broken()}, authors):
+            for others in ({*authors, *self._broken()}, {*authors, *self._slow}):
                 same = {name: quota for name, quota in quotas.items() if name == sent_back_by}
                 decision = select_provider(role, same, exclude=others, now=self._now())
                 if not decision.provider:
@@ -3505,7 +3510,9 @@ class Overseer:
                 if decision.provider:
                     break
             if not decision.provider:
-                decision = self._pick_author(role, quotas, authors, now=self._now())
+                decision = self._pick_author(role, quotas, authors, tried=self._slow, now=self._now())
+            if not decision.provider and self._slow:
+                decision = select_provider(role, quotas, exclude=authors, now=self._now())
             if decision.provider:
                 break
         return decision

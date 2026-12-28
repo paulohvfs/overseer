@@ -23,8 +23,17 @@ _WHY: Tuple[Tuple[str, str], ...] = (
 )
 
 
+_NAMES = {"opencode": "OpenCode", "devin_plan": "Devin Plan"}
+_SAME_CLI = {"devin_plan": "devin"}
+
+
 def name_of(provider: str) -> str:
-    return "OpenCode" if provider == "opencode" else provider[:1].upper() + provider[1:]
+    return _NAMES.get(provider) or provider[:1].upper() + provider[1:]
+
+
+def runs_on(provider: str) -> str:
+    """The agent whose CLI this one uses, with its login, settings and services: itself, for nearly all of them."""
+    return _SAME_CLI.get(provider, provider)
 
 
 def plural(number: int, one: str, many: str = "") -> str:

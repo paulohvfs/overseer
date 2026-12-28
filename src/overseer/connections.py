@@ -29,7 +29,7 @@ from .preflight import inspection_binary, inspection_env
 from .providers import start_process, stop_process_tree
 from .quotas import CODEX_HELLO
 from .ui import BOLD, FG_GRAY, FG_GREEN, FG_YELLOW, fit, fold, format_notice, plain_line, style
-from .words import name_of, plural, sentence
+from .words import name_of, plural, runs_on, sentence
 
 PROVIDERS = ("claude", "codex", "antigravity", "opencode", "devin")
 # What says which account it is
@@ -76,6 +76,7 @@ class Cli(NamedTuple):
 
 def cli_of(provider: str, config: OverseerConfig, turn_env: Mapping[str, str]) -> Cli:
     """The CLI with the account that the turns of this project use."""
+    provider = runs_on(provider)
     if provider not in PROVIDERS:
         raise NotConnected(f"unknown agent: {provider}")
     env, variable = inspection_env(provider, config, dict(turn_env)), _ACCOUNT[provider]

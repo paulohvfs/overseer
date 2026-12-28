@@ -205,6 +205,35 @@ class TestHands(HandCase):
         self.assertEqual(len(self.h.review_prompts()), 3)  # what the others committed meanwhile is not taken for a part of its work
         self.assertNotIn("in another worktree", self.h.notices())
 
+    def with_the_run_busy(self, agents: int, until: Callable[[], bool]) -> List[str]:
+        """What is built beside the first story, which the run has itself, while its agent works on that."""
+        others = [f"Hang flag {n}" for n in range(1, 8)]
+        self.plans = [a_plan(PIER, *others)]
+        self.book.choose(agents=1)
+        found: List[str] = []
+
+        def slow(_h: Harness, _prompt: str) -> None:
+            self.book.choose(agents=agents)
+            wait_for(until, 30)
+            time.sleep(0.5)  # for one more, which should not begin
+            found.extend(title for title in self.built() if title != PIER)
+            self.h.ov.handle_live_line("/stop")
+
+        self.when[PIER] = slow
+        self.go(always=True)
+        return found
+
+    def waiting(self) -> int:
+        return sum(s["stage"] == "later" for s in self.book.read()["stories"])
+
+    def test_more_stories_may_wait_for_the_run_when_more_agents_build(self) -> None:
+        self.assertEqual(len(self.with_the_run_busy(2, lambda: self.waiting() >= 2)), 2, self.h.notices())
+        held = "“Hang flag 1” and “Hang flag 2” are built, and can only go on once the agent is done with “Light the pier”. No other story begins before that"
+        self.assertEqual(self.h.notices().count(held), 1, self.h.notices())
+
+    def test_with_three_agents_four_stories_may_wait(self) -> None:
+        self.assertIn(len(self.with_the_run_busy(3, lambda: self.waiting() >= 4)), (4, 5), self.h.notices())  # both may have begun one at the same time
+
     def test_what_one_that_began_meanwhile_commits_is_its_own(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         self.book.choose(agents=1)

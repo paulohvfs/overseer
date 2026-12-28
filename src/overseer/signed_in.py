@@ -18,6 +18,7 @@ from .config import OverseerConfig
 from .live import read_json
 from .preflight import inspection_binary, inspection_env, inside_repo
 from .quotas import ask_cli
+from .words import runs_on
 
 _ADDRESS_RE = re.compile(r"[^\s@<>()\"',;]+@[^\s@<>()\"',;]+[^\s@<>()\"',;.]")
 # With one of these the CLI works for whoever owns the key, and the login that it also has says nothing.
@@ -35,6 +36,7 @@ _ASKED = {"antigravity": (("login", "--status"), ""), "opencode": (("auth", "lis
 
 def signed_in_as(provider: str, config: OverseerConfig, env: Mapping[str, str]) -> str:
     """`env` is the one that the agent gets. Asking agy, opencode or devin takes a second or two, and the others only a file."""
+    provider = runs_on(provider)
     if any(env.get(key, "").strip() for key in _KEYS.get(provider, ())):
         return ""
     if provider == "claude":

@@ -11,7 +11,7 @@
   color-scheme: dark; --edge: #75929c;
   --page: #0f1d25; --panel: #162a33; --raised: #1e3640; --line: #2a4650; --ink: #ecf4f1; --soft: #a5bdbf; --faint: #7d9799;
   --good: #63d38b; --warn: #f7c04a; --bad: #ff8272; --focus: #58c9f5; --asks: color-mix(in srgb, var(--warn) 7%, var(--page));
-  --claude: #ee8b68; --codex: #8ba8ff; --antigravity: #48b970; --opencode: #c3c7cf; --devin: #58b2f4; --other: #ab87ee; --overseer: #35cdd0;
+  --claude: #ee8b68; --codex: #8ba8ff; --antigravity: #48b970; --opencode: #c3c7cf; --devin: #58b2f4; --devin-plan: #d58be8; --other: #ab87ee; --overseer: #35cdd0;
   --round: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", "Segoe UI Variable Display", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
 }
@@ -20,7 +20,7 @@
     color-scheme: light; --edge: #6b858a;
     --page: #e9f1ef; --panel: #fbfdfc; --raised: #eff5f3; --line: #cddddb; --ink: #15323a; --soft: #46666c; --faint: #66858a;
     --good: #187a42; --warn: #925b00; --bad: #b93a29; --focus: #0b7fb5; --asks: color-mix(in srgb, #f7c04a 14%, var(--panel));
-    --claude: #ad4d2b; --codex: #3f52cf; --antigravity: #1c7540; --opencode: #555a64; --devin: #0a64a0; --other: #7a52cc; --overseer: #0b7c83;
+    --claude: #ad4d2b; --codex: #3f52cf; --antigravity: #1c7540; --opencode: #555a64; --devin: #0a64a0; --devin-plan: #8d3aa6; --other: #7a52cc; --overseer: #0b7c83;
   }
 }
 * { box-sizing: border-box; }
@@ -72,7 +72,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .small { font-size: var(--small); }
 .num { font-variant-numeric: tabular-nums; }
 [hidden] { display: none !important; }
-.of-claude { --own: var(--claude); } .of-codex { --own: var(--codex); } .of-antigravity { --own: var(--antigravity); } .of-opencode { --own: var(--opencode); } .of-devin { --own: var(--devin); } .of-other { --own: var(--other); } .of-overseer { --own: var(--overseer); }
+.of-claude { --own: var(--claude); } .of-codex { --own: var(--codex); } .of-antigravity { --own: var(--antigravity); } .of-opencode { --own: var(--opencode); } .of-devin { --own: var(--devin); } .of-devin_plan { --own: var(--devin-plan); } .of-other { --own: var(--other); } .of-overseer { --own: var(--overseer); }
 
 /* The way around: the five pages of a project, and the projects. On a phone the pages are at the bottom, where the thumb is, and the
    name at the top opens the projects. */
@@ -87,9 +87,11 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 
 .face { width: var(--face); height: var(--face); border-radius: var(--corner-box); overflow: hidden; background: color-mix(in srgb, var(--own) 22%, var(--panel)); display: grid; grid-template: 100% / 100%; place-items: center; }
 /* The whole character, in the middle and at one scale for all. The drawings stand at different heights, so each has its own lift, and a hat counts too. */
-.face svg { width: 104%; height: auto; transform: translateY(var(--lift, -9%)); } .face.of-claude { --lift: -17%; } .face.of-antigravity { --lift: -4%; } .face.of-opencode { --lift: -6%; } .face.of-devin { --lift: -6%; } .face.of-other { --lift: -12%; }
+.face svg { width: 104%; height: auto; transform: translateY(var(--lift, -9%)); } .face.of-claude { --lift: -17%; } .face.of-antigravity { --lift: -4%; } .face.of-opencode { --lift: -6%; } .face:is(.of-devin, .of-devin_plan) { --lift: -6%; } .face.of-other { --lift: -12%; }
 .face:has([data-slot="hat"] > *) svg { translate: 0 6%; } .face .m-ring, .face [data-slot="tool"]:has(.g-dots) { display: none; } .face .mascot { width: 84%; } .face .mascot svg { width: 100%; transform: none; }
 .face > .icon { width: 24px; height: 24px; transform: none; color: var(--own); }
+/* The plan of Devin is the same character in another color */
+:is(.mascot, .face, .shot).of-devin_plan :is(img, svg:not(.icon)) { filter: hue-rotate(100deg); }
 .face.off { filter: saturate(.35); opacity: .75; }
 .face.tiny { width: var(--face-small); height: var(--face-small); border-radius: var(--corner-control); }
 .crest { width: 40px; height: 40px; border-radius: var(--corner-box); display: grid; place-items: center; color: hsl(var(--hue) 75% 78%); background: hsl(var(--hue) 38% 27%); }

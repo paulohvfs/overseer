@@ -111,27 +111,35 @@ class TestReviewGate(unittest.TestCase):
             self.assertEqual(h.calls[1:], [("antigravity", "review"), ("codex", "review")])
             self._assert_not_pushed(h, main_before)
 
-    def test_a_plan_that_is_used_up_for_one_model_does_not_stop_the_free_ones(self) -> None:
+    def test_a_plan_that_does_not_tell_when_it_begins_again_rests_for_two_hours(self) -> None:
         with tempfile.TemporaryDirectory() as td:
 
             def limited(role: str, _p: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
                 return ProviderResult("antigravity", role, "RATE_LIMIT", 1, out, pathlib.Path(f"{out}.log"), reason="limit")
 
             h = LoopHarness(pathlib.Path(td), review=limited)
-            reviews = Team().with_choices(jobs={"antigravity": {"build": False}})
             quotas = h.ov.quotas
-
-            def with_a_plan(*args: object, **kwargs: object) -> Dict[str, ProviderQuota]:
-                until = h.ov.store.get_cooldowns(h.ov._now()).get("antigravity plan")
-                return {**quotas(*args, **kwargs), "antigravity": ProviderQuota("antigravity", "available", charged=frozenset({"review"}), charged_until=until)}  # type: ignore[arg-type]
-
-            with mock.patch.object(h.ov, "quotas", with_a_plan), mock.patch("overseer.orchestrator.load_team", return_value=reviews):
+            untold = lambda *args, **more: {**quotas(*args, **more), "antigravity": ProviderQuota("antigravity", "available", untold=True)}  # noqa: E731
+            with mock.patch.object(h.ov, "quotas", untold), mock.patch("overseer.orchestrator.load_team", return_value=Team(spared={"antigravity": frozenset({"build"})})):
                 h.ov.run_autonomous_loop("Build feature", max_steps=1)
-                there = h.ov.quotas()["antigravity"]
-            self.assertEqual(h.calls[1:], [("antigravity", "review"), ("codex", "review")])
-            self.assertEqual(list(h.ov.store.get_cooldowns(h.ov._now())), ["antigravity plan"])
-            self.assertEqual((there.for_role("review").eligible, there.for_role("implement").eligible), (False, True))
-            self.assertRegex(h.out.getvalue(), r"Antigravity is at its limit until \d\d:\d\d\. Codex takes over")
+            self.assertEqual(h.calls[1:3], [("antigravity", "review"), ("codex", "review")])
+            self.assertAlmostEqual(h.ov.store.get_cooldowns(h.ov._now())["antigravity"] - h.ov._now(), 7200, delta=60)
+
+    def test_a_review_that_takes_too_long_goes_to_another_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+
+            def slow(role: str, _p: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
+                return ProviderResult("antigravity", role, "TIMEOUT", 124, out, pathlib.Path(f"{out}.log"), reason="it took too long")
+
+            h = LoopHarness(pathlib.Path(td), review=slow, provider_timeout_seconds=5000, review_timeout_seconds=700)
+            took: Dict[str, object] = {}
+            for name, adapter in h.adapters.items():
+                run = adapter.run
+                adapter.run = lambda role, *args, _run=run, _name=name, **more: (took.setdefault(role, more["timeout"]), _run(role, *args, **more))[1]  # type: ignore[assignment, misc]
+            h.ov.run_autonomous_loop("Build feature", max_steps=1)
+            # Codex wrote it. One that did not come to an end is not asked again while an author can look at it anew
+            self.assertEqual(h.calls, [("codex", "implement"), ("antigravity", "review"), ("codex", "review")], h.out.getvalue())
+            self.assertEqual((took["implement"], took["review"]), (5000, 700))
 
     def test_no_review_still_runs_verify_and_blocks_the_push(self) -> None:
         with tempfile.TemporaryDirectory() as td:

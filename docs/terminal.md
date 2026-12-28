@@ -52,7 +52,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/connections [command]` | Show what the agents reach through MCP. `add <address or command>` connects a service to all of them, and `codex add <address>` only to one. `login <name>`, `allow <name>` and `remove <name>` do the rest |
 | `/reset [codex]` | Show the free resets of the quota, or use the one that expires first |
 | `/roles` / `/role [name\|auto]` | List or pin specialist profiles (`chat`, `implement`, `implement_strong`, `review`, `re_review`, `final_review`, `visual`, `explore`, `investigate`) |
-| `/switch [<provider>\|auto]` | Pin a preferred provider (`claude`, `codex`, `antigravity`, `opencode`, `devin`, or a registered one) or return to automatic balancing. Pinning a provider whose login failed also tries it again at once |
+| `/switch [<provider>\|auto]` | Pin a preferred provider (`claude`, `codex`, `antigravity`, `opencode`, `devin`, `devin_plan`, or a registered one) or return to automatic balancing. Pinning a provider whose login failed also tries it again at once |
 | `/decisions` / `/answer <id> <option> [note]` | View or answer pending human decisions in `.overseer/decisions.json`. An option of several words needs no quotes |
 | `/steer <msg>` / `!<msg>` | Redirect the active worker immediately mid-turn (cancels current run, preserves partial work, pivots right away) |
 | `/pause` / `/resume` / `/stop` | Pause after the current step, cancel the pause, or stop the active turn and the loop now |

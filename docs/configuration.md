@@ -51,13 +51,29 @@ Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencod
 
 ## Devin
 
-Overseer works with the [Devin CLI](https://docs.devin.ai/cli). Install it, log in with `devin auth login`, and start Overseer again: it comes by itself. To leave it out, write `"devin": { "enabled": false }` under `providers`.
+Overseer works with the [Devin CLI](https://docs.devin.ai/cli). Install it, log in with `devin auth login`, and start Overseer again: it comes by itself, as two agents with one login. To leave out both, write `"devin": { "enabled": false }` under `providers`, and to leave out only the second one, `"devin_plan": { "enabled": false }`.
 
-**It only reviews at first,** as OpenCode does. Turn on "Writes" for it on the Agents page to have it build. It takes its time: in December 2026 two small stories took it 19 and 40 minutes.
+| Agent | Works with | At first |
+|---|---|---|
+| **Devin** | The models that are free for your account: SWE-2.1, until you choose another one | Writes |
+| **Devin Plan** | The models that take from your plan: Claude Sonnet 5.6, until you choose another one | Reviews |
 
-**The model.** Each role works with SWE-2.1, with more effort where the work is hard, and you choose others on its page under "Roles and effort". The list says which ones are free for your account, and marks the others from `$` to `$$$` by what they take of your plan. Devin does not tell how much of a quota is left. With a free model, it gets as much of the work as the agent with the most room. With another one too, until Devin says that your plan is used up: then the others do that work for two hours, and it is tried again. What it does with a free model goes on meanwhile. If you bought more usage from Devin, or let it do so by itself, a model that is not free may take from that. `OVERSEER_DEVIN_MODEL`, such as `swe-2-1-high`, wins over every choice.
+**Why two.** Each has room of its own. The free one goes on when the plan is used up, and what it wrote can be reviewed by the other one. You choose on the Agents page what each of them does.
 
-**For reviews, choose a stronger model than the free one.** In December 2026 we gave Devin two pieces of work that other agents had sent back, without saying so. SWE-2.1 approved the first one and did not finish the second in 25 minutes. Claude Sonnet 5.6 and GPT-6.2 Sol sent both back, for good reasons, in 1 to 3 minutes.
+**The models.** You choose one for each role, on the page of the agent under "Roles and effort". Those of the plan are marked from `$` to `$$$` by what they take of it. `OVERSEER_DEVIN_MODEL` and `OVERSEER_DEVIN_PLAN_MODEL`, such as `swe-2-1-high`, win over every choice.
+
+**What is left.** Devin does not tell how much of a plan is left: you see it on its own site. So each of the two gets as much of the work as the agent with the most room. When Devin says that the plan is used up, the others take over for two hours, and then it is tried again. If you bought more usage from Devin, or let it do so by itself, Devin Plan may take from that too.
+
+**Why the free one does not review at first.** In December 2026 we gave Devin two pieces of work that other agents had sent back, each with three known mistakes, without saying so:
+
+| Model | The first | The second | Took |
+|---|---|---|---|
+| SWE-2.1, free | approved | no answer in 25 minutes | 3 and 25 minutes |
+| GLM-5.3 Flash, `$` | approved | approved | 4 and 10 minutes |
+| GPT-6.2 Sol, `$$` | sent back | sent back | 1 and 2 minutes |
+| Claude Sonnet 5.6, `$$` | sent back | sent back | 1 and 3 minutes |
+
+Three stories that SWE-2.1 wrote in the same project were approved by others, one of them after a round of fixes. Two pieces of work are few: turn on "Reviews" for it if yours says otherwise.
 
 **When it does not answer.** Now and then Devin takes a request and says nothing for a long time. When its model did nothing in the first 5 minutes of a turn, Overseer asks it again, up to twice.
 
@@ -74,6 +90,8 @@ Overseer works with the [Devin CLI](https://docs.devin.ai/cli). Install it, log 
 ## The time of a turn
 
 An agent that works on one turn for more than an hour is stopped. `provider_timeout_seconds` (default 3600) gives it another limit.
+
+A review may take 20 minutes, because others wait for it. After that another agent reviews, and one that wrote in it does so in a new session when nobody else can. `review_timeout_seconds` (default 1200) gives it another limit.
 
 ## Checks
 

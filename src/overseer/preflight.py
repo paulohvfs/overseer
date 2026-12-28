@@ -13,9 +13,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from .config import OverseerConfig, ProviderSettings
 from .providers import ADAPTER_REGISTRY
 
-NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode", "devin": "devin"}
+NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode", "devin": "devin", "devin_plan": "devin"}
 # Nobody hears of these while they are not installed, unless overseer.json names them.
-EXTRA = ("opencode", "devin")
+EXTRA = ("opencode", "devin", "devin_plan")
 
 
 @dataclasses.dataclass

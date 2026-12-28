@@ -20,6 +20,7 @@ from .config import OverseerConfig
 from .live import keep_json, read_json, user_state_dir
 from .pace import note
 from .state import finite_number
+from .words import runs_on
 
 ACCOUNTS_NAME = "accounts.json"
 # What a CLI says may be a payment that is late by a day: then it is asked again. What the user says holds.
@@ -121,7 +122,7 @@ def _lost() -> Dict[str, float]:
 
 def login_answered(provider: str, account: str, ok: bool, *, now: Optional[float] = None) -> None:
     """Keeps whether the CLI took its login in the last turn, in any repository. Only the user can log in again."""
-    lost, key = _lost(), f"{provider} {account}"
+    lost, key = _lost(), f"{runs_on(provider)} {account}"
     if ok == (key not in lost):
         return
     after = {k: at for k, at in lost.items() if k != key} if ok else {**lost, key: time.time() if now is None else now}
@@ -132,15 +133,15 @@ def login_answered(provider: str, account: str, ok: bool, *, now: Optional[float
 def lost_logins(config: OverseerConfig, envs: Mapping[str, Mapping[str, str]], *, home_dir: Optional[pathlib.Path] = None) -> Dict[str, float]:
     """The agents of this repository whose login ran out, by name, and since when."""
     lost = _lost()
-    keys = {name: f"{name} {account_of(name, config, env, home_dir)}" for name, env in envs.items()} if lost else {}
+    keys = {name: f"{runs_on(name)} {account_of(name, config, env, home_dir)}" for name, env in envs.items()} if lost else {}
     return {name: lost[key] for name, key in keys.items() if key in lost}
 
 
 def login_command(provider: str, config: OverseerConfig, account: str, *, home_dir: Optional[pathlib.Path] = None) -> str:
     """What the user types to log in again to this account, or "" for a CLI that Overseer does not know."""
-    if provider not in _LOGINS:
+    if runs_on(provider) not in _LOGINS:
         return ""
-    binary, words, variable, folder = _LOGINS[provider]
+    binary, words, variable, folder = _LOGINS[runs_on(provider)]
     home = os.path.realpath(home_dir or pathlib.Path.home())
     named = config.providers[provider].binary if provider in config.providers else ""
     command = f"{shlex.quote(named or binary)} {words}"

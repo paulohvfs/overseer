@@ -86,6 +86,7 @@ class TestEverySettingIsAccepted(_ConfigCase):
             "five_hour_limit_pct": 70.0,
             "weekly_limit_pct": 60.0,
             "provider_timeout_seconds": 11,
+            "review_timeout_seconds": 10,
             "verify_timeout_seconds": 12,
             "rate_limit_cooldown_seconds": 13.0,
             "max_consecutive_failures": 4,

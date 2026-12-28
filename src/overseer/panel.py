@@ -54,7 +54,7 @@ from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of,
 from .team import JOBS, Team, load_team, save_team
 from .ui import plain_line
 from .updates import UPDATED_FROM, Updates, restart
-from .words import name_of
+from .words import name_of, runs_on
 
 DEFAULT_PANEL_PORT = 4820
 WEB_DIR = pathlib.Path(__file__).resolve().parent / "panel_web"
@@ -631,7 +631,6 @@ class Project:
         held = held_until(chosen.quotas_for("implement", quotas))
         agents = []
         for name, quota in quotas.items():
-            quota = chosen.as_used(name, quota)
             account = account_of(name, config, usage["env"].get(name, {}))
             last = next((t for t in turns if t["provider"] == name), None)
             does = busy.get(name) or {}
@@ -667,7 +666,7 @@ class Project:
             return None
         config, found, trial = self.config(), find_command(self.root), self._trial
         return {
-            "agents": [self._who(name, config, usage, emails) for name in NATIVE_BINARIES] if usage else [], "seen": said["agents"],
+            "agents": [self._who(name, config, usage, emails) for name in NATIVE_BINARIES if runs_on(name) == name] if usage else [], "seen": said["agents"],
             "command": config.verify_command.strip(), "untested": said["untested"], "found": {"command": found.command, "file": found.file}, "trial": trial.to_dict() if trial else None,
         }
 

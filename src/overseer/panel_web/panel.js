@@ -1,7 +1,7 @@
 // The panel. What agents write is only ever put in the page as text, never as markup.
 
 const POLL_MS = 1500;
-const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', devin: 'Devin' };
+const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', devin: 'Devin', devin_plan: 'Devin Plan' };
 const ROLES = {
   chat: 'Assistant', implement: 'Builder', implement_strong: 'Senior builder', review: 'Reviewer', re_review: 'Fix reviewer',
   final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner',
@@ -147,6 +147,8 @@ function icon(name) {
 }
 const nameOf = (agent) => AGENTS[agent] || (agent ? agent[0].toUpperCase() + agent.slice(1) : '');
 const ownOf = (agent) => `of-${agent in AGENTS ? agent : 'other'}`;
+const cliOf = (agent) => (agent === 'devin_plan' ? 'devin' : agent); // both have the same login, services and character, which is in another color
+const bodyOf = (agent) => (agent in AGENTS ? cliOf(agent) : 'other');
 const now = () => Date.now() / 1000;
 const listed = (names) => new Intl.ListFormat('en-GB').format(names);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -224,7 +226,7 @@ function gear(id) {
   return part || '';
 }
 function drawing(agent, role, state, buried) {
-  const svg = art[agent in AGENTS ? agent : 'other'].cloneNode(true);
+  const svg = art[bodyOf(agent)].cloneNode(true);
   const asleep = state === 'resting';
   const hat = state === 'gone' ? 'halo' : asleep ? 'sleep' : role;
   if (hat) svg.querySelector(`[data-slot="${hat === 'chat' ? 'ears' : 'hat'}"]`)?.append(gear(`hat-${hat}`));
@@ -252,10 +254,10 @@ function shot(name) {
   return img;
 }
 function posed(agent, role, state, moves, large) {
-  const who = agent in AGENTS ? agent : 'other';
+  const who = bodyOf(agent);
   const light = LIGHTS[state] || LIGHTS[state === 'locked' && 'away'] || 'on';
   const mark = MARKS[state] || (!large && role && state !== 'ready' && state !== 'gone' && (JOBS[role] || 'i-agent'));
-  return h('span', { class: `shot ${state || 'plain'} of-${who}` }, shot(`${who}-${light}`), moves ? [shot(`${who}-on-1`), who === 'codex' ? '' : shot(`${who}-on-2`)] : '', mark ? h('i', { class: 'mark' }, icon(mark)) : '');
+  return h('span', { class: `shot ${state || 'plain'} of-${who} ${ownOf(agent)}` }, shot(`${who}-${light}`), moves ? [shot(`${who}-on-1`), who === 'codex' ? '' : shot(`${who}-on-2`)] : '', mark ? h('i', { class: 'mark' }, icon(mark)) : '');
 }
 function mascot(agent, { role = '', state = 'ready', still = false, as = look } = {}) {
   if (as === 'pro') return h('span', { class: `mascot${still ? ' still' : ''}` }, posed(agent, role, state, state === 'working' && !still, true));
@@ -726,7 +728,7 @@ const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h
 function drawCrew(o) {
   paint(parts.crew, [o.id, o.agents.map((a) => [a.name, a.state, a.role, a.login, a.quota, a.next]), o.limits, look], () => [h('h2', {}, h('a', { href: link(o.id, TEAM), 'data-k': 'crew' }, 'Agents')), h('ul', {}, o.agents.map((a) => {
     const all = a.state === 'gone' || a.state === 'away' ? [] : windowsOf(a.quota, o.limits), at = a.quota.back_at;
-    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : a.quota.charged?.length ? 'Does not tell its limit' : 'Not known yet';
+    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : a.quota.untold ? 'Does not tell its limit' : 'Not known yet';
     return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), says ? h('span', { class: 'num small' }, says) : '', all.length ? h('span', { class: 'wins' }, all.map(([key, name, w]) => h('span', { class: 'win' }, h('span', {}, name), h('span', { class: 'num' }, w ? `${w.used.toFixed(0)}%` : 'Not known'), barOf(w ? w.used : 0, w && w.used >= o.limits[key] ? 'full' : '')))) : ''));
   }))]);
 }
@@ -1739,12 +1741,10 @@ function drawTeam(o) {
   paintList(parts.list, o.agents.map((a) => [a.name, `card agent ${ownOf(a.name)} is-${a.state}`, [o.id, a, t.jobs[a.name], t.review, o.limits, o.live.phase, turnBy(o, a.name)?.story, look, Math.floor(now() / 60)], () => agentCard(o, a)]));
   paint(parts.foot, [o.id, t.fixed, old, t.chosen], () => (t.fixed || old || t.chosen ? h('p', { class: 'soft small' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'What you change here applies after you start Overseer again. ' : '', t.chosen ? h('button', { class: 'text-button', 'data-k': 'team-reset', onclick: () => chooseTeam(o, { reset: true }, 'The agents are as in overseer.json') }, 'Reset to overseer.json') : '') : ''));
 }
-// Of an agent that has free models and others, and does not tell what its plan has left for those
-const planSays = (quota) => (quota.charged_until ? `Its plan is used up. It is tried again at ${clock(quota.charged_until)}, and its free models go on.` : quota.status === 'cooldown' ? 'Its plan is used up for the model that you chose.' : 'It does not tell what its plan has left. Once that is used up, the others take over.');
 // How much of each window is used, where even use would be by now, and when it ends. Only what is out of the usual gets words.
 function limitRows(quota, limits) {
   const all = WINDOWS.filter(([key]) => quota[key]);
-  if (!all.length) return h('p', { class: 'soft small' }, quota.free ? 'Its model is free, so it has no limit of 5 hours or week' : quota.charged?.length ? planSays(quota) : quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
+  if (!all.length) return h('p', { class: 'soft small' }, quota.free ? 'Its model is free, so it has no limit of 5 hours or week' : quota.untold ? (quota.status === 'cooldown' ? 'Its plan is used up' : 'It does not tell what its plan has left. Once that is used up, the others take over') : quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
   return all.map(([key, name], i) => {
     const w = quota[key], limit = limits[key], full = w.used >= limit, even = evenness(w, limit);
     const ends = !full && w.pace?.limit_at, step = ends && ends - now() < 12 * 3600 ? 300 : 3600;
@@ -1831,7 +1831,7 @@ const KNOWN_SERVICES = [['Figma', 'https://mcp.figma.com/mcp'], ['Linear', 'http
 const LOGS_IN = ['claude', 'codex'];
 const onThisComputer = ['127.0.0.1', 'localhost'].includes(location.hostname);
 const links = { of: '', told: {}, logins: {}, at: 0 };
-const askedOf = (o) => o.agents.filter((a) => !a.plan).map((a) => a.name);
+const askedOf = (o) => [...new Set(o.agents.filter((a) => !a.plan).map((a) => cliOf(a.name)))];
 async function askService(o, name) {
   const came = await call(`/api/connections?project=${o.id}&agent=${name}`).catch((error) => ({ services: [], trouble: error.message === 'gone' ? 'The panel is closed.' : error.message }));
   if (links.of === o.id) { links.told[name] = came; draw(); }
@@ -1951,7 +1951,7 @@ function bury(o, a) {
 function revive(o, a) {
   return h('button', { class: 'btn coin', title: `Bring ${nameOf(a.name)} back`, 'data-k': `${a.name}-revive`, onclick: () => act(() => call('/api/plan', { project: o.id, agent: a.name, paid: true }), GONE[look].back(nameOf(a.name))) }, look === 'pro' ? icon('i-again') : h('i'), GONE[look].button);
 }
-const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.', opencode: 'It reached the end of the file.', devin: 'It closed its last ticket.' };
+const EPITAPHS = { claude: 'It was absolutely right.', codex: 'It croaked.', antigravity: 'Gravity won.', opencode: 'It reached the end of the file.', devin: 'It closed its last ticket.', devin_plan: 'It closed its last ticket.' };
 const GONE = {
   pro: { sign: 'Retired', rail: 'Retired', all: 'Every agent is retired. Bring one back to go on.', button: 'Bring back', bye: (name) => `${name} is retired`, back: (name) => `${name} is back`, words: (name) => `${nameOf(name)} is retired.` },
   playful: { sign: 'R.I.P.', rail: 'Rest in peace', all: 'Everyone is dead. Insert a coin to bring one back.', button: 'Insert coin', bye: (name) => `Rest in peace, ${name}`, back: (name) => `${name} is back from the dead`, words: (name) => `Here lies ${nameOf(name)}. ${EPITAPHS[name] || 'It ran out of lives.'}` },

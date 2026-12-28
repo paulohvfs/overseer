@@ -1,4 +1,4 @@
-"""Devin: its turns, which models of it are free, what it brings along, and its services."""
+"""Devin: its turns, which models of it are free and which take from its plan, what it brings along, and its services."""
 
 from __future__ import annotations
 
@@ -8,17 +8,18 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Type
 from unittest import mock
 
 from overseer import connections
 from overseer.about import instructions_of, models_of, skills_of
+from overseer.accounts import login_answered, login_command, lost_logins
 from overseer.activity import TurnLog
-from overseer.config import OverseerConfig
+from overseer.config import OverseerConfig, load_config
 from overseer.connections import Wanted, connect, disconnect, services
 from overseer.live import save_tuning
 from overseer.preflight import run_preflight
-from overseer.providers import DevinAdapter, ProviderResult
+from overseer.providers import DevinAdapter, DevinPlanAdapter, ProviderResult
 from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas
 from overseer.router import select_provider
 from overseer.specialists import get_specialist, plain_model
@@ -81,15 +82,15 @@ class Here(unittest.TestCase):
     def answers(self) -> List[str]:
         return [call["answer"]["outcome"].get("optionId", call["answer"]["outcome"]["outcome"]) for call in self.calls() if "answer" in call]
 
-    def turn(self, role: str = "review", timeout: int = 30, **tuning: str) -> ProviderResult:
-        adapter = DevinAdapter(self.repo, self.env)
+    def turn(self, role: str = "review", timeout: int = 30, *, kind: Type[DevinAdapter] = DevinAdapter, **tuning: str) -> ProviderResult:
+        adapter = kind(self.repo, self.env)
         adapter.binary, adapter.tuning = str(self.binary), {role: tuning} if tuning else {}
         prompt, self.out = self.root / "prompt.md", self.root / "out" / "turn-out.md"
         prompt.write_text("Check this", encoding="utf-8")
         return adapter.run(role, prompt, self.out, timeout=timeout)
 
-    def quota(self, cache_dir: Optional[pathlib.Path] = None, **more: Any) -> ProviderQuota:
-        return collect_all_quotas(self.config, cache_dir=cache_dir, **more, home_dir=self.home, provider_envs={"devin": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))["devin"]
+    def quota(self, cache_dir: Optional[pathlib.Path] = None, of: str = "devin", **more: Any) -> ProviderQuota:
+        return collect_all_quotas(self.config, cache_dir=cache_dir, **more, home_dir=self.home, provider_envs={of: self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))[of]
 
 
 class TestATurn(Here):
@@ -108,6 +109,12 @@ class TestATurn(Here):
         self.turn("implement", model="glm-5-3", effort="max")
         self.assertEqual(self.calls()[0]["words"][2:], ["--model", "glm-5-3-max"])
         self.assertEqual(self.answers(), ["yes"])
+
+    def test_a_review_with_its_plan(self) -> None:
+        self.tell("updates", [says("OVERSEER_REVIEW: APPROVED")])
+        result = self.turn(kind=DevinPlanAdapter)
+        self.assertEqual((result.status, result.provider), ("DONE", "devin_plan"), result.reason)
+        self.assertEqual(self.calls()[0]["words"][2:], ["--model", "claude-sonnet-5-6-high", "--agent-type", "review"])
 
     def test_who_only_reads_may_run_commands_and_not_edit(self) -> None:
         self.tell("updates", [question("execute"), question("edit"), question("delete"), says("Done")])
@@ -169,7 +176,7 @@ class TestItsQuota(Here):
     def test_a_free_model_has_no_limit(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
         quota = self.quota()
-        self.assertEqual((quota.status, quota.free, quota.five_hour, quota.weekly), ("available", True, None, None))
+        self.assertEqual((quota.status, quota.free, quota.untold, quota.five_hour, quota.weekly), ("available", True, False, None, None))
 
     def test_only_the_free_ones_are_written_down(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
@@ -179,47 +186,60 @@ class TestItsQuota(Here):
         self.assertNotIn("claude-opus", kept)
         self.tell("models", "nothing")  # the next question is for later: what is there says it
         self.assertTrue(self.quota(self.root / "kept").free)
+        self.assertTrue(self.quota(self.root / "kept", of="devin_plan").untold)  # and it says it for both
 
-    def test_each_role_has_the_quota_of_its_model(self) -> None:
+    def test_what_takes_from_the_plan_does_not_tell_what_is_left(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
-        save_tuning(self.repo, "devin", "review", {"model": "claude-opus-5-6"})
-        quota = self.quota()
-        self.assertEqual((quota.status, quota.free, quota.charged), ("available", False, {"review"}))
-        self.assertEqual([(q.status, q.free, bool(q.charged)) for q in map(quota.for_role, ("implement", "review"))], [("available", True, False), ("available", False, True)])
+        quota = self.quota(of="devin_plan")
+        self.assertEqual((quota.status, quota.free, quota.untold), ("available", False, True))
+        save_tuning(self.repo, "devin", "implement", {"model": "claude-opus-5-6"})  # no longer in its list, and chosen before
+        self.assertTrue(self.quota().untold)
 
     def test_a_plan_that_is_used_up_leaves_the_free_models(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
-        save_tuning(self.repo, "devin", "review", {"model": "claude-opus-5-6"})
-        quota = self.quota(cooldowns={"devin plan": NOW + 3600})
-        self.assertTrue(quota.for_role("implement").free)
-        rests = quota.for_role("review")
+        used_up = {"devin_plan": NOW + 3600}
+        rests = self.quota(of="devin_plan", cooldowns=used_up)
         self.assertEqual((rests.status, rests.eligible, rests.back_at(NOW)), ("cooldown", False, NOW + 3600))
-        writes = load_team(self.repo).with_choices(jobs={"devin": {"build": True}})
-        self.assertTrue(writes.as_used("devin", quota).eligible)
-        self.assertFalse(load_team(self.repo).as_used("devin", quota).eligible)  # it only reviews
-        self.assertIsNone(self.quota(cooldowns={"devin plan": NOW - 1}).charged_until)
+        self.assertTrue(self.quota(cooldowns=used_up).eligible)
 
     def test_a_plan_that_does_not_tell_what_is_left_is_used(self) -> None:
         week = WindowQuota(used_pct=20, resets_at=NOW + 86400)
-        quotas = {"codex": ProviderQuota("codex", "available", week, week), "devin": ProviderQuota("devin", "available", charged=frozenset({"review"}))}
+        self.tell("models", models(swe_2_1="Free"))
+        quotas = {"codex": ProviderQuota("codex", "available", week, week), "devin_plan": self.quota(of="devin_plan")}
         got = []
         for n in range(6):
             route = select_provider("review", quotas, implementer_provider="claude", now=NOW)
             got.append(route.provider)
             quotas[route.provider].lately.setdefault("review", []).append(NOW - 60 + n)
-        self.assertEqual((got.count("codex"), got.count("devin")), (3, 3))
-        self.assertEqual(why(select_provider("review", {"devin": quotas["devin"]}, now=NOW).reason), "its plan has room, as far as it tells")
+        self.assertEqual((got.count("codex"), got.count("devin_plan")), (3, 3))
+        self.assertEqual(why(select_provider("review", {"devin_plan": quotas["devin_plan"]}, now=NOW).reason), "its plan has room, as far as it tells")
+
+    def there(self, **providers: Dict[str, Any]) -> Dict[str, bool]:
+        (self.repo / "overseer.json").write_text(json.dumps({"providers": providers}), encoding="utf-8")
+        report = run_preflight(load_config(self.repo), base_env=self.env, home_dir=self.home)
+        return {name: report.provider_ok(name) for name in report.provider_env if name.startswith("devin")}
 
     def test_it_is_not_there_for_who_does_not_have_it(self) -> None:
-        self.assertIn("devin", run_preflight(self.config, base_env=self.env, home_dir=self.home).provider_env)
+        self.assertEqual(self.there(), {"devin": True, "devin_plan": True})
         self.binary.unlink()
-        self.assertNotIn("devin", run_preflight(self.config, base_env=self.env, home_dir=self.home).provider_env)
+        self.assertEqual(self.there(), {})
+
+    def test_its_plan_can_be_left_out_and_the_rest_not_without_it(self) -> None:
+        self.assertEqual(self.there(devin_plan={"enabled": False}), {"devin": True})
+        self.assertEqual(self.there(devin={"enabled": False}), {})
+        self.assertEqual(self.there(devin={"extra_env": {"HOME": str(self.root)}}), {"devin": True, "devin_plan": True})
+        self.assertEqual(load_config(self.repo).providers["devin_plan"].extra_env, {"HOME": str(self.root)})
+
+    def test_what_the_free_one_wrote_goes_to_the_plan(self) -> None:
+        quotas = {"devin": ProviderQuota("devin", "available", free=True), "devin_plan": ProviderQuota("devin_plan", "available", untold=True)}
+        for role, got in (("implement", "devin"), ("review", "devin_plan")):
+            self.assertEqual(select_provider(role, load_team(self.repo).quotas_for(role, quotas), exclude=() if role == "implement" else ("devin",), now=NOW).provider, got)
 
     def test_a_free_one_shares_the_reviews_and_does_not_get_all_of_them(self) -> None:
         week = WindowQuota(used_pct=20, resets_at=NOW + 86400)
         quotas = {
             "codex": ProviderQuota("codex", "available", week, week),
-            "devin": ProviderQuota("devin", "available", free=True),
+            "devin": ProviderQuota("devin", "available", reason="its model is free", free=True),
         }
         got = []
         for n in range(6):
@@ -235,14 +255,23 @@ class TestItsQuota(Here):
         quotas = {"codex": ProviderQuota("codex", "limit_reached", full, full), "devin": ProviderQuota("devin", "available", free=True)}
         self.assertEqual(select_provider("review", quotas, implementer_provider="claude", now=NOW).provider, "devin")
 
-    def test_it_does_not_build_until_the_user_says_so(self) -> None:
-        self.assertEqual([load_team(self.repo).takes("devin", job) for job in ("build", "review")], [False, True])
+    def test_the_free_one_builds_and_the_plan_reviews_until_the_user_says_otherwise(self) -> None:
+        self.assertEqual([load_team(self.repo).takes(name, job) for name in ("devin", "devin_plan") for job in ("build", "review")], [True, False, False, True])
+
+    def test_both_have_one_login(self) -> None:
+        envs = {"devin": self.env, "devin_plan": self.env, "antigravity": self.env}
+        login_answered("devin_plan", str(self.home), False, now=NOW)
+        self.assertEqual(lost_logins(self.config, envs), {"devin": NOW, "devin_plan": NOW})
+        login_answered("devin", str(self.home), True)
+        self.assertEqual(lost_logins(self.config, envs), {})
+        self.assertIn("devin auth login", login_command("devin_plan", self.config, str(self.home), home_dir=self.home))
 
 
 class TestWhatItHas(Here):
     def test_its_models(self) -> None:
         self.tell("models", models(swe_2_1="Free", claude_opus_5_6="High cost"))
-        self.assertEqual([(m["id"], m["label"]) for m in models_of("devin", self.config, self.env)], [("swe-2-1", "SWE-2.1, free"), ("claude-opus-5-6", "Claude Opus 5.6, $$$")])
+        self.assertEqual([(m["id"], m["label"]) for m in models_of("devin", self.config, self.env)], [("swe-2-1", "SWE-2.1")])
+        self.assertEqual([(m["id"], m["label"]) for m in models_of("devin_plan", self.config, self.env)], [("claude-opus-5-6", "Claude Opus 5.6, $$$")])
         self.assertEqual(plain_model("swe-2-1"), "SWE-2.1")
 
     def test_what_it_makes_out_of_other_models_is_not_in_the_list(self) -> None:
@@ -251,8 +280,8 @@ class TestWhatItHas(Here):
 
         told = [family("claude-opus-4.8", "Claude Opus 4.8", "claude-opus-4-8-low", "claude-opus-4-8-fast-low"), family("fusion", "Fusion", "fusion-claude-opus-4-8-sidekick-swe-2-high")]
         self.tell("models", json.dumps({"families": told}))
-        self.assertEqual([(m["id"], m["label"], m["efforts"]) for m in models_of("devin", self.config, self.env)], [("claude-opus-4-8", "Claude Opus 4.8, $$$", ["low"])])
-        self.assertEqual(get_specialist("review").describe_for("devin"), "SWE-2.1/high")
+        self.assertEqual([(m["id"], m["label"], m["efforts"]) for m in models_of("devin_plan", self.config, self.env)], [("claude-opus-4-8", "Claude Opus 4.8, $$$", ["low"])])
+        self.assertEqual([get_specialist("review").describe_for(name) for name in ("devin", "devin_plan")], ["SWE-2.1/high", "Claude Sonnet 5.6/high"])
 
     def test_it_reads_what_the_user_wrote_for_claude_code_until_its_settings_say_no(self) -> None:
         own = self.home / ".config" / "devin"
@@ -268,12 +297,16 @@ class TestWhatItHas(Here):
             skill = place / "skills" / place.name.strip(".")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("---\nname: x\ndescription: y\n---\n", encoding="utf-8")
-        self.assertEqual([t.group for t in skills_of("devin", self.config, self.env)], ["This project", "This project", "Yours", "Shared by your agents"])
+        for name in ("devin", "devin_plan"):
+            self.assertEqual([t.group for t in skills_of(name, self.config, self.env)], ["This project", "This project", "Yours", "Shared by your agents"])
 
 
 class TestItsServices(Here):
     def cli(self) -> connections.Cli:
         return connections.Cli("devin", str(self.binary), self.env, str(self.repo))
+
+    def test_both_have_the_same_ones(self) -> None:
+        self.assertEqual(connections.cli_of("devin_plan", self.config, self.env), connections.cli_of("devin", self.config, self.env))
 
     def test_what_there_is(self) -> None:
         self.tell("services", [

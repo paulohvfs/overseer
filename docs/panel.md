@@ -121,7 +121,7 @@ With review off, a commit goes on when the verify command passes, and at once wh
 
 **Model and effort,** per agent and role. A change applies from the next turn of that agent.
 
-`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT`, `OVERSEER_AGY_MODEL`, `OVERSEER_OPENCODE_MODEL` and `OVERSEER_DEVIN_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Agents page, for that run.
+`OVERSEER_CLAUDE_MODEL`, `OVERSEER_CLAUDE_EFFORT`, `OVERSEER_CODEX_EFFORT`, `OVERSEER_AGY_MODEL`, `OVERSEER_OPENCODE_MODEL`, `OVERSEER_DEVIN_MODEL` and `OVERSEER_DEVIN_PLAN_MODEL`, when set where Overseer runs, win over what you choose here. `--no-review` wins over the Agents page, for that run.
 
 ## Connect a service
 

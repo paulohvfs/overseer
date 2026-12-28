@@ -27,6 +27,7 @@ from overseer.messages import Messages
 from overseer.quotas import ProviderQuota
 from overseer.stories import Plan, StoryBook
 from overseer.team import TEAM_NAME, Team, load_team
+from overseer.words import runs_on
 from overseer.about import instructions_of, models_of, skills_of
 
 from .helpers import Harness, ScriptedClis, git, implement_then_approve, next_author_date, reply_implemented, result, run_repl, system_path, wait_for
@@ -239,7 +240,8 @@ class TestItsFiles(unittest.TestCase):
         script, shots = (panel.WEB_DIR / "panel.js").read_text(encoding="utf-8"), {p.stem for p in (panel.WEB_DIR / "art/pro").glob("*")}
         lights = set(re.findall(r": '(\w+)'", script.split("const LIGHTS = {")[1].split("}")[0])) | {"on", "on-1", "on-2"}
         agents = re.findall(r"(\w+): '", script.split("const AGENTS = {")[1].split("}")[0]) + ["other"]
-        self.assertEqual(shots, {f"{agent}-{light}" for agent in agents for light in lights} - {"codex-on-2"})  # its cursor is there or not
+        drawn = {runs_on(agent) for agent in agents}  # two agents of one CLI have one character, in two colors
+        self.assertEqual(shots, {f"{agent}-{light}" for agent in drawn for light in lights} - {"codex-on-2"})  # its cursor is there or not
         source = (pathlib.Path(__file__).parents[1] / "design" / "characters.html").read_text(encoding="utf-8")
         for light in lights:
             self.assertRegex(source.split("const STATES = {")[1].split("}")[0], rf"'?{light}'?: \[")

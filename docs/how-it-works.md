@@ -12,7 +12,7 @@ When one more build would take an agent past a limit, it only gets reviews, unti
 
 OpenCode has a limit for the month too, which counts like the one for the week.
 
-Devin does not tell its usage, only which of its models are free. It counts as having as much room as the best of the others, so it gets a part of the work and not all of it. For a role with a model that is not free, that holds until Devin says that your plan is used up.
+Devin does not tell its usage, only which of its models are free. So it is [two agents](configuration.md#devin), one for the free models and one for those of the plan. Each counts as having as much room as the best of the others, so it gets a part of the work and not all of it. The one for the plan rests when Devin says that it is used up.
 
 A turn uses the last reading of Antigravity and of OpenCode, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
 

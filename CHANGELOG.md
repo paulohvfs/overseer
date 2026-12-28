@@ -6,11 +6,13 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Added
 
-- Devin works in the team too. With its CLI installed and logged in it comes by itself, and reviews. Turn on "Writes" for it to build. Its page says which of its models are free for your account, and while it works with those it has no limit of 5 hours or week. You can choose a model for each role: one that is free to build, for example, and a stronger one from your plan to review. When the plan is used up, the free one goes on. [Devin](docs/configuration.md#devin)
+- Devin works in the team too, as two agents with one login. **Devin** has the models that are free for your account, so it has no limit of 5 hours or week, and it writes. **Devin Plan** has those that take from your plan, and it reviews, also what Devin wrote. When the plan is used up only that one rests. With the CLI of Devin installed and logged in both come by themselves. [Devin](docs/configuration.md#devin)
 
 ### Changed
 
 - An agent may work on one turn for an hour before it is stopped. It was half an hour, which is short for a slow model. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
+- A review that takes longer than 20 minutes goes to another agent, because other stories wait for it. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
+- With 3 agents at the same time, up to four built stories may wait while the run is busy with one of its own, and not two. So the others go on longer. When no other story can begin because of that, Overseer says which ones wait, and for what.
 - When a story is built and nobody can review it now, such as when only the one that wrote it has quota left and you chose that it does not review, a nonstop run waits for the reviewer and then goes on by itself. The panel says who is back first, and when. It had the author look at its work once more, and then the story went to "On hold" although there was nothing for you to do. Your choices on the Agents page still end the wait at once.
 - A story whose review is all that it misses goes straight to the review when the run begins again, also after an update. An agent had to look at it first, only to say that it is done.
 - While agents wait for you and you say nothing, a nonstop run that goes step by step tries again after 30 minutes, then after 1 hour, and then every 2 hours. It was every 30 minutes. Your answer or a message still ends the rest at once.

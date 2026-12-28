@@ -1,4 +1,4 @@
-"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, OpenCode, which has a month too, and Devin, which only tells what is free."""
+"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, OpenCode, which has a month too, and Devin, which only tells which models are free."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 
 from .accounts import keep_told, keep_usage, measured_as, told_usage
 from .config import OverseerConfig
@@ -25,9 +25,9 @@ from .costs import Cost
 from .live import load_tuning, user_state_dir
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
 from .providers import signals_held, start_process, stop_process_tree
-from .specialists import SPECIALISTS, get_specialist
+from .specialists import SPECIALISTS
 from .state import finite_number, make_state_dir
-from .words import name_of
+from .words import name_of, runs_on
 
 DEFAULT_FIVE_HOUR_LIMIT_PCT = 80.0
 DEFAULT_WEEKLY_LIMIT_PCT = 90.0
@@ -43,8 +43,7 @@ FIVE_HOUR_MINUTES = 300
 WEEKLY_MINUTES = 10080
 DAY_MINUTES = 1440
 MONTHLY_MINUTES = 30 * DAY_MINUTES
-IS_FREE, NOT_TOLD = "its model is free", "it does not tell what its plan has left"
-CHARGED_PAUSE_SECONDS = 7200.0  # until a plan that is used up is tried again. When it begins again is not told.
+UNTOLD_PAUSE_SECONDS = 7200.0  # until a plan that is used up is tried again, when nobody told when it begins again
 WEEKS_OF_A_MONTH = 2.0  # OpenCode Go lets a week take half of what the month has
 
 
@@ -74,29 +73,16 @@ class ProviderQuota:
     lately: Dict[str, List[float]] = dataclasses.field(default_factory=dict)  # by job, when its last turns ended
     account: str = ""  # where its CLI keeps the login
     free: bool = False  # what it works with here takes nothing of a quota
-    # Of an agent that tells which of its models are free, and not how much its plan has left for the others: the roles that
-    # work with one of those, and until when they rest because the plan said that it is used up.
-    charged: FrozenSet[str] = frozenset()
-    charged_until: Optional[float] = None
+    untold: bool = False  # it takes from a plan that does not tell what it has left
 
     @property
     def measured_as(self) -> str:
         return measured_as(self.provider, self.account)
 
-    def for_role(self, role: str) -> "ProviderQuota":
-        """What holds for the model of this role, where some are free and some are not."""
-        if self.status != "available" or not self.charged:
-            return self
-        if get_specialist(role).role not in self.charged:
-            return dataclasses.replace(self, free=True, charged=frozenset(), reason=IS_FREE)
-        if self.charged_until:
-            return dataclasses.replace(self, status="cooldown", cooldown_until=self.charged_until, reason="its plan is used up for this model")
-        return dataclasses.replace(self, reason=NOT_TOLD)
-
     @property
     def unmeasured(self) -> bool:
         """It has room as long as it does not say otherwise."""
-        return self.free or bool(self.charged)
+        return self.free or self.untold
 
     def windows(self) -> Dict[str, Tuple[float, float]]:
         """By name, those that are known: the percentage used, and when it begins again."""
@@ -173,8 +159,7 @@ class ProviderQuota:
             "balance_score": round(self.balance_score(now), 3) if self.weekly else None,
             "five_hour": dataclasses.asdict(self.five_hour) if self.five_hour else None,
             "free": self.free,
-            "charged": sorted(self.charged),
-            "charged_until": self.charged_until,
+            "untold": self.untold,
             "weekly": dataclasses.asdict(self.weekly) if self.weekly else None,
             **({"monthly": dataclasses.asdict(self.monthly)} if self.monthly else {}),
             "cooldown_until": self.cooldown_until,
@@ -217,11 +202,6 @@ def _parse_iso_epoch(raw: str, fallback: float) -> float:
         return fallback
 
 
-def charged_part(provider: str) -> str:
-    """The name that a cooldown has when it holds only for the models that are not free."""
-    return f"{provider} plan"
-
-
 def _classify(
     provider: str,
     five_hour: Optional[WindowQuota],
@@ -238,8 +218,7 @@ def _classify(
     read_at: Optional[float] = None,
     monthly: Optional[WindowQuota] = None,
     free: bool = False,
-    charged: FrozenSet[str] = frozenset(),
-    charged_until: Optional[float] = None,
+    untold: bool = False,
 ) -> ProviderQuota:
     common: Dict[str, Any] = dict(
         read_at=read_at,
@@ -251,17 +230,16 @@ def _classify(
         five_hour_limit_pct=five_hour_limit_pct,
         weekly_limit_pct=weekly_limit_pct,
         free=free,
-        charged=charged,
-        charged_until=charged_until if charged_until and charged_until > now else None,
+        untold=untold,
     )
     if not preflight_ok:
         return ProviderQuota(provider=provider, status="unavailable", reason=preflight_reason or "preflight failed", **common)
     if cooldown_until and cooldown_until > now:
         return ProviderQuota(provider=provider, status="cooldown", reason="in rate-limit cooldown", **common)
     if free:
-        return ProviderQuota(provider=provider, status="available", reason=IS_FREE, **common)
-    if charged:
-        return ProviderQuota(provider=provider, status="available", reason=NOT_TOLD, **common)
+        return ProviderQuota(provider=provider, status="available", reason="its model is free", **common)
+    if untold:
+        return ProviderQuota(provider=provider, status="available", reason="it does not tell what its plan has left", **common)
     if five_hour is None and weekly is None:
         return ProviderQuota(provider=provider, status="no_data", reason=no_data_reason, **common)
     reported = []
@@ -760,15 +738,14 @@ def read_asked_quota(
     runner: Optional[UsageRunner] = None,
     binary: str = "",
     unreadable: str = "",
-    models: Mapping[str, str] = {},
-    charged_until: Optional[float] = None,
+    models: Collection[str] = (),
     wait: bool = True,
 ) -> ProviderQuota:
     """Of a CLI that is in `_ASKED`. `unreadable` is why the usage may not be asked for, when it may not. `models` are those that it
-    works with, by role, for one that tells which are free. Without `wait`, a reading of up to
+    works with, for one that tells which are free. Without `wait`, a reading of up to
     AGY_LAST_READING_SECONDS serves, and one older than AGY_CACHE_TTL_SECONDS is renewed in the background."""
     ts = time.time() if now is None else now
-    asked = _ASKED[provider]
+    asked = _ASKED[runs_on(provider)]
 
     def classify(
         five_hour: Optional[WindowQuota] = None, weekly: Optional[WindowQuota] = None, monthly: Optional[WindowQuota] = None, **details: Any
@@ -806,20 +783,20 @@ def read_asked_quota(
         return classify(no_data_reason=failed)
     try:
         windows = asked.parse(str(entry.get("raw", "")), ts)
-        charged = frozenset(role for role, model in models.items() if model not in free_models(str(entry.get("raw", ""))))
+        free = bool(models) and set(models) <= free_models(str(entry.get("raw", "")))
     except NoPlan as exc:
         return classify(preflight_ok=False, preflight_reason=str(exc))
     except Exception as exc:  # the cache is a file, which anything may have written
         return classify(no_data_reason=f"failed to parse {asked.called} usage: {exc}")
-    return classify(*windows, stale=bool(failed), read_at=entry["raw_at"], free=bool(models) and not charged, charged=charged, charged_until=charged_until)
+    return classify(*windows, stale=bool(failed), read_at=entry["raw_at"], free=free, untold=bool(models) and not free)
 
 
-def _devin_models(config: OverseerConfig, env: Dict[str, str]) -> Dict[str, str]:
-    """What each role works with here."""
-    if chosen := env.get("OVERSEER_DEVIN_MODEL"):
-        return dict.fromkeys(SPECIALISTS, chosen)
-    tuning = load_tuning(config.repo_root).get("devin", {})
-    return {role: profile.tuned_for("devin", tuning.get(role, {})).devin_model for role, profile in SPECIALISTS.items()}
+def _devin_models(name: str, config: OverseerConfig, env: Dict[str, str]) -> FrozenSet[str]:
+    """All that it may work with here, whatever its next turn is."""
+    if chosen := env.get(f"OVERSEER_{name.upper()}_MODEL"):
+        return frozenset((chosen,))
+    tuning = load_tuning(config.repo_root).get(name, {})
+    return frozenset(getattr(profile.tuned_for(name, tuning.get(role, {})), f"{name}_model") for role, profile in SPECIALISTS.items())
 
 
 def collect_all_quotas(
@@ -847,7 +824,7 @@ def collect_all_quotas(
     x_ok, x_reason = pf.get("codex", (True, ""))
 
     def asked(name: str, runner: Optional[UsageRunner]) -> ProviderQuota:
-        called, (ok, reason) = _ASKED[name].called, pf.get(name, (True, ""))
+        called, (ok, reason) = _ASKED[runs_on(name)].called, pf.get(name, (True, ""))
         env = inspection_env(name, config, envs.get(name) or build_provider_env(name, config))
         binary, home, unreadable = inspection_binary(name, config, env), env.get("HOME", ""), ""
         if home and inside_repo(os.path.join(home, "file"), config.repo_root):
@@ -869,8 +846,7 @@ def collect_all_quotas(
             runner=runner,
             binary=binary,
             unreadable=unreadable,
-            models=_devin_models(config, env) if name == "devin" else {},
-            charged_until=cd.get(charged_part(name)),
+            models=_devin_models(name, config, env) if called == "devin" else (),
             wait=wait,
         )
 
@@ -903,8 +879,9 @@ def collect_all_quotas(
     quotas["antigravity"] = asked("antigravity", agy_runner)
     if "opencode" in envs or "opencode" in pf:  # the preflight leaves it out where it is not installed
         quotas["opencode"] = asked("opencode", opencode_runner)
-    if "devin" in envs or "devin" in pf:
-        quotas["devin"] = asked("devin", devin_runner)
+    for name in ("devin", "devin_plan"):  # one answer serves both
+        if name in envs or name in pf:
+            quotas[name] = asked(name, devin_runner)
     # Registered custom providers reach this point through the preflight report. Overseer has no
     # way to read their usage, so they are routable without telemetry.
     for name in (*envs, *pf):

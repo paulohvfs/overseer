@@ -1093,8 +1093,8 @@ SILENT_SECONDS, ASKS = 300.0, 3  # how long a model that did nothing yet is wait
 
 
 class DevinAdapter(ProviderAdapter):
-    """Through its server for editors: with `devin -p` nothing can be seen before the end. It has an agent of its own for
-    reviews, which reads and runs commands and cannot edit."""
+    """The free models of Devin. Through its server for editors: with `devin -p` nothing can be seen before the end. It has an
+    agent of its own for reviews, which reads and runs commands and cannot edit."""
 
     name = "devin"
     binary = "devin"
@@ -1135,9 +1135,16 @@ class DevinAdapter(ProviderAdapter):
             "acp",
             "--process-model=in-process",  # in its background program the work would go on after the turn
             "--model",
-            self.env.get("OVERSEER_DEVIN_MODEL", profile.devin_model),
+            self.env.get(f"OVERSEER_{self.name.upper()}_MODEL", getattr(profile, f"{self.name}_model")),
             *(["--agent-type", "review"] if profile.requires_cross_review else []),
         ]
+
+
+class DevinPlanAdapter(DevinAdapter):
+    """The models that take from the plan. As an agent of its own it rests by itself once the plan is used up, and may review what
+    the free ones wrote."""
+
+    name = "devin_plan"
 
 
 ADAPTER_REGISTRY: Dict[str, Type[ProviderAdapter]] = {
@@ -1146,6 +1153,7 @@ ADAPTER_REGISTRY: Dict[str, Type[ProviderAdapter]] = {
     "antigravity": AntigravityAdapter,
     "opencode": OpenCodeAdapter,
     "devin": DevinAdapter,
+    "devin_plan": DevinPlanAdapter,
 }
 
 

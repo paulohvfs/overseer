@@ -87,7 +87,7 @@ MAX_ASIDE = 3  # stories in a row that could not be finished: then something is 
 MAX_CI_FIXES = 3
 MAX_IN_CI, IN_CI_AFTER_A_FIX = 4, 2  # pull requests at the same time: when one fails, CI has looked at those on top of it for nothing
 HANDS_LOOK_SECONDS = 1.0
-MAX_BUILT = 2  # stories that are built and cannot go to CI yet, before no other one is begun
+MAX_BUILT = 2  # stories that are built and cannot go to CI yet, before no other one is begun: for each agent that builds beside the run
 SAME_AGAIN_SECONDS = 10.0  # before a round of the run that changed nothing is made again
 SEND_AGAIN_SECONDS = 60.0
 COPIES_DIR = "copies"
@@ -233,6 +233,7 @@ class StoryLoop:
         self._hands = Hands(overseer.repo_root, overseer._git_bytes)
         self._own = 0  # the story that the run builds itself
         self._told_alone = ""  # why one agent builds after the other all the same
+        self._told_held = 0  # the story of the run that others wait for, once the user knows
         self._aside = 0  # stories in a row that could not be finished. A question of an agent is none
 
     def _tell(self, text: str, kind: str = "info", *, more: str = "", about: str = "") -> None:
@@ -707,12 +708,25 @@ class StoryLoop:
         if wanted < 2 or len(busy) >= wanted or self._aside >= MAX_ASIDE:
             return None
         story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
-        return (self._hands.free(), story) if story and not self._too_many_wait(story) else None
+        if story and self._too_many_wait(story):
+            self._tell_what_holds()
+            return None
+        return (self._hands.free(), story) if story else None
 
     def _too_many_wait(self, story: Story) -> bool:
         """Whether this one is not begun because of what is built already. One that was begun goes on: a built one may wait for it."""
         begun = story["status"] == "doing" or story["branch"] or story["built"]
-        return not begun and sum(s["status"] == "doing" and s["stage"] == "later" for s in self.book.read()["stories"]) >= MAX_BUILT
+        return not begun and len(self._waiting_ones()) >= MAX_BUILT * max(1, self.book.read()["agents"] - 1)
+
+    def _waiting_ones(self) -> List[Story]:
+        return [s for s in self.book.read()["stories"] if s["status"] == "doing" and s["stage"] == "later"]
+
+    def _tell_what_holds(self) -> None:
+        """Once for each story that the run has itself: the others see nobody work, and nothing says why."""
+        if self._own and self._own != self._told_held:
+            self._told_held = self._own
+            waiting = [f"“{s['title']}”" for s in self._waiting_ones()]
+            self._tell(f"{listed(waiting)} {'is' if len(waiting) == 1 else 'are'} built, and can only go on once the agent is done with “{self._read(self._own)['title']}”. No other story begins before that", "warn", about="story")
 
     @contextlib.contextmanager
     def _hands_go_on(self, number: int) -> Iterator[None]:

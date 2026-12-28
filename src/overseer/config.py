@@ -117,6 +117,7 @@ class OverseerConfig:
     five_hour_limit_pct: float = 80.0
     weekly_limit_pct: float = 90.0
     provider_timeout_seconds: int = 3600
+    review_timeout_seconds: int = 1200
     verify_timeout_seconds: int = 1800
     rate_limit_cooldown_seconds: float = 1800.0
     max_consecutive_failures: int = 2
@@ -133,6 +134,8 @@ class OverseerConfig:
         self.providers.setdefault("claude", ProviderSettings(enabled=True, binary="claude"))
         self.providers.setdefault("codex", ProviderSettings(enabled=True, binary="codex"))
         self.providers.setdefault("antigravity", ProviderSettings(enabled=True, binary="agy"))
+        if "devin" in self.providers:  # both are the same CLI
+            self.providers.setdefault("devin_plan", self.providers["devin"])
 
     def claude_config_dir(self, home_dir: Optional[pathlib.Path] = None, env: Optional[Dict[str, str]] = None) -> pathlib.Path:
         configured = self.providers.get("claude", ProviderSettings()).config_dir
@@ -295,6 +298,7 @@ def load_config(repo_root: pathlib.Path) -> OverseerConfig:
         five_hour_limit_pct=_as_number(data, "five_hour_limit_pct", 80.0, minimum=0),
         weekly_limit_pct=_as_number(data, "weekly_limit_pct", 90.0, minimum=0),
         provider_timeout_seconds=int(_as_number(data, "provider_timeout_seconds", 3600, minimum=1)),
+        review_timeout_seconds=int(_as_number(data, "review_timeout_seconds", 1200, minimum=1)),
         verify_timeout_seconds=int(_as_number(data, "verify_timeout_seconds", 1800, minimum=1)),
         rate_limit_cooldown_seconds=_as_number(data, "rate_limit_cooldown_seconds", 1800.0, minimum=0),
         max_consecutive_failures=int(_as_number(data, "max_consecutive_failures", 2, minimum=1)),

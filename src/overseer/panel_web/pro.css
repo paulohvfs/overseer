@@ -2,7 +2,7 @@
 :root {
   --page: #0c0e11; --panel: #13161a; --raised: #1b1f25; --line: #272c33; --edge: #747e8b; --ink: #e8eaed; --soft: #9ba3ae; --faint: #6f7782;
   --good: #4cb782; --warn: #dca63c; --bad: #ec7267; --focus: #6aa8ff; --track: #7d8794;
-  --claude: #d9784f; --codex: #8290f7; --antigravity: #45ad78; --opencode: #b9bdc6; --devin: #55a6e0; --other: #a47ce8; --overseer: #3fb6b2;
+  --claude: #d9784f; --codex: #8290f7; --antigravity: #45ad78; --opencode: #b9bdc6; --devin: #55a6e0; --devin-plan: #c583d6; --other: #a47ce8; --overseer: #3fb6b2;
   --corner-tag: 4px; --corner-control: 6px; --corner-box: 8px; --corner-card: 8px; --corner-window: 12px; --face: 36px; --face-small: 28px;
   --round: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
 }
@@ -10,7 +10,7 @@
   :root {
     --page: #f5f6f8; --panel: #fff; --raised: #eff1f4; --line: #dce0e6; --edge: #7b8490; --ink: #171a1f; --soft: #59626e; --faint: #87909c;
     --good: #1b7a49; --warn: #8a5a00; --bad: #b93a2c; --focus: #1f63d6; --track: #8b95a2;
-    --claude: #ad4d2b; --codex: #4553cf; --antigravity: #1d7643; --opencode: #555a64; --devin: #0a64a0; --other: #7a4fc9; --overseer: #0b7c83;
+    --claude: #ad4d2b; --codex: #4553cf; --antigravity: #1d7643; --opencode: #555a64; --devin: #0a64a0; --devin-plan: #8d3aa6; --other: #7a4fc9; --overseer: #0b7c83;
   }
 }
 .num, .when { font-variant-numeric: tabular-nums; }

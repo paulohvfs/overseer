@@ -120,7 +120,7 @@ class TestCommandTable(LiveCase):
             self.repl(h, "/help", "/switch nobody")
             h.ov.handle_live_line("/help")
             h.ov.handle_live_line("/switch nobody")
-        self.assertEqual(h.out.getvalue().count("/switch [claude|codex|antigravity|opencode|devin|my-agent|auto]"), 4)
+        self.assertEqual(h.out.getvalue().count("/switch [claude|codex|antigravity|opencode|devin|devin_plan|my-agent|auto]"), 4)
         self.assertEqual(h.ov.session.load()["pinned_provider"], "")
 
 
