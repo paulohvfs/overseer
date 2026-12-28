@@ -209,19 +209,21 @@ class TestHands(HandCase):
         self.assertEqual((met, len(places), str(self.h.repo) in places), ([True], 1, False))
 
     def test_when_the_agent_finds_nothing_to_fix_the_checks_run_in_the_project(self) -> None:
-        places, builds = [], self.builds
+        places, merged, builds = [], [], self.builds
 
         def finds_nothing(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
             if role.startswith("implement") and "the checks do not pass" in prompt:
                 places.append(str(h.repo))
+                merged.append(wait_for(lambda: self.status()[BELL] == "done", 30))  # else its checks would fail with the file of the pier
                 return reply(provider, role, out, "Nothing is wrong with it.\nOVERSEER_NEXT: DONE\n")
             return builds(h, provider, role, prompt, out)
 
         self.builds, self.plans = finds_nothing, [a_plan(PIER, BELL)]
+        self.when[BELL] = lambda _h, _p: self.assertTrue(wait_for(lambda: bool(places), 30))
         self.checks(f"[ ! -e light-the-pier.txt ] || [ \"$(pwd -P)\" = '{self.h.repo.resolve()}' ]")
         self.go(always=True)
         self.all_done(PIER, BELL)
-        self.assertEqual((len(places), str(self.h.repo) in places), (1, False))
+        self.assertEqual((len(places), str(self.h.repo) in places, merged), (1, False, [True]))
         self.assertIn("The agent found nothing to fix, so the checks run once more, here", self.h.notices())
 
     def test_checks_that_go_on_failing_leave_the_story_to_the_user(self) -> None:
