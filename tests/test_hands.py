@@ -652,6 +652,7 @@ class TestHands(HandCase):
         self.plans = [a_plan(PIER, BELL, LAMP)]
         over = self.h.root / "the-checks-are-over"
         self.checks(f"until [ -e {over} ]; do sleep 0.05; done")
+        self.when[BELL] = lambda *_: self.assertTrue(wait_for(lambda: bool(self.book.read()["stories"][0]["built"]), 30))  # so the pier is the first one
         self.when[LAMP] = lambda *_: self.assertTrue(wait_for(lambda: bool(self.book.read()["stories"][1]["upon"]), 30))  # so it is the last one
         first = threading.Thread(target=self.go, kwargs={"always": True}, daemon=True)
         first.start()
