@@ -46,6 +46,13 @@ def changed() -> List[str]:
     return re.findall(r"(?m)^tests/(test_\w+)\.py$", said)
 
 
+def in_short(said: str) -> str:
+    """What the test failed with is at the beginning, and what it printed last is at the end."""
+    lines = said[max(0, said.find("=" * 70)) :].strip().splitlines()
+    left = len(lines) - MAX_LINES
+    return "\n".join(lines if left <= 0 else [*lines[: MAX_LINES // 2], f"[{left} lines are left out]", *lines[-MAX_LINES // 2 :]])
+
+
 def one_after_the_other() -> None:
     """What each of the processes does: it reads the name of a test, runs it, and says how it went."""
     sys.path[0] = os.getcwd()  # and not the folder of this file
@@ -106,7 +113,7 @@ class Run:
                 self.skipped += went["skipped"]
                 if not went["ok"]:
                     self.failed.append(name)
-                    print(f"\n{name.removeprefix('tests.')}\n" + "\n".join(went["said"].strip().splitlines()[-MAX_LINES:]), flush=True)
+                    print(f"\n{name.removeprefix('tests.')}\n{in_short(went['said'])}", flush=True)
             if not answer:
                 self._end(process)
                 process = self._start()

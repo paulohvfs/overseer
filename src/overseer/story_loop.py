@@ -1417,7 +1417,7 @@ class StoryLoop:
             again = asked_before(now, item)
             if not again and _question_digest(item) not in opened:
                 return True  # it asked this just now
-            return (again or named_in(turns.why, item)) and not is_heard(book, pair)
+            return not is_heard(book, pair) if again else named_in(turns.why, item)  # another story may have been made of it
 
         came = [pair for pair in self.o.decisions.open_and_answered()[1] if is_new(pair)]
         if came:

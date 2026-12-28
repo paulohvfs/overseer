@@ -60,6 +60,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - Turns of the same account that run at the same time share what was used in that time. Each one counted all of it, so with two stories at once a build looked almost twice as expensive as it is.
 - When every agent is at its limit, the run goes on seconds after the first limit starts again. It could take up to 10 minutes to see it.
 - With more agents at the same time, a story that asks you something shows its choices, and waits for your answer. Where the decisions of the project are kept in git, the panel showed the question without them, and after a few minutes an agent went on with the story without your answer.
+- With more agents at the same time, a question that you answer while an agent still works is not asked again. That agent did not see your answer, and its story waited for one more. A question that a story asks also comes with its choices from the beginning: for a moment the panel showed it without them, which could be a second alert.
 - When you choose more agents at the same time, the next one begins at once. It waited until the story that was being built was done.
 - While the run has a story itself, such as one that goes back to an agent because of a conflict, an agent that ends its own story gets the next one. It had nothing to do until then.
 - A comment or a new text has a story that could not be finished tried again. The docs said so, but it stayed on hold.

@@ -9,7 +9,7 @@ import pathlib
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from .comments import Comments
 from .config import as_told
@@ -19,7 +19,7 @@ from .live import works_for
 from .pull_watch import Verdict
 from .state import STATE_DIR_NAME, atomic_write_json
 from .stories import Story
-from .story_loop import StoryLoop
+from .story_loop import StoryLoop, StoryTurns
 from .ui import plain_line
 
 if TYPE_CHECKING:
@@ -77,8 +77,15 @@ class HandLoop(StoryLoop):
     def _open_at_home(self) -> List[Dict[str, Any]]:
         """HEAD stays on the commit of the story, so what is open here says nothing of the project: a question that only the
         story has would lose its choices, and the story would go on without an answer."""
-        given_back = _is_ignored(self.o, self.o.decisions.items_path)  # at the end, see `work`
-        return self._open() if given_back else self._project.open_and_answered()[0]
+        if _is_ignored(self.o, self.o.decisions.items_path):
+            self.o.decisions.give_to(self._project)  # now, and not only when this program ends: the panel shows the choices from there
+        return self._project.open_and_answered()[0]
+
+    def _answered_meanwhile(self, story: Story, turns: StoryTurns, opened: Set[str]) -> bool:
+        """What the project asked already is answered there, also while the agent here works."""
+        decisions = self.o.decisions
+        decisions.take_from(self._project, items=False, answers=_is_ignored(self.o, decisions.answers_path))
+        return super()._answered_meanwhile(story, turns, opened)
 
     # --- Its branch
 

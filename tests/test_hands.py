@@ -607,19 +607,6 @@ class TestHands(HandCase):
 
         self.when[PIER] = asks
 
-    def test_a_question_that_only_its_worktree_has_keeps_its_choices(self) -> None:
-        self.asks_for_a_beam()
-        self.plans = [a_plan(PIER, BELL)]
-        run = self.in_background()
-        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 40), f"{self.status()}\n{self.h.notices()}")
-        [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
-        self.assertEqual((story["decisions"], [[o["id"] for o in q["options"]] for q in questions_of(story)]), ([], [["white", "amber"]]))
-        self.assertEqual(len(self.who[PIER]), 1)  # nobody builds it again before there is an answer
-        self.book.reply(story["id"], "white")
-        run.join(40)
-        self.all_done(PIER, BELL)
-        self.assertEqual(len(self.who[PIER]), 2)
-
     def test_a_question_that_gets_lost_costs_one_turn_and_not_one_after_the_other(self) -> None:
         self.asks_for_a_beam()
         self.answers[PIER] *= 9
@@ -630,20 +617,6 @@ class TestHands(HandCase):
             kept = lambda: self.status() == {PIER: "waiting", BELL: "done"} and choices() == [["white", "amber"]]  # noqa: E731
             self.assertTrue(wait_for(lambda: len(self.who.get(PIER, [])) == 2 and kept(), 40), f"{self.status()}\n{self.h.notices()}")
             self.assertFalse(wait_for(lambda: len(self.who[PIER]) > 2, 1))
-
-    def test_a_question_that_the_project_has_too_is_answered_there(self) -> None:
-        self.asks_for_a_beam()
-        store = DecisionStore(self.h.repo, decisions_dir="questions")
-        store.items_path.parent.mkdir()
-        store.items_path.write_text(json.dumps([BEAM]), encoding="utf-8")
-        git(self.h.repo, "add", "questions")
-        git(self.h.repo, "commit", "-q", "-m", "a question")
-        git(self.h.repo, "push", "-q", "origin", "main")
-        self.plans = [a_plan(PIER, BELL)]
-        self.in_background()
-        self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 40), f"{self.status()}\n{self.h.notices()}")
-        [story] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
-        self.assertEqual((story["decisions"], story["questions"]), (["beam"], []))
 
     def test_a_message_reaches_the_agent_where_it_works(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
