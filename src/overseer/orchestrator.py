@@ -55,7 +55,7 @@ from .providers import (
 )
 from .quotas import UNTOLD_PAUSE_SECONDS, ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider, slower
-from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
+from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, how_to_ask_in_a_fix, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
 from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start, worktrees_at
 from .team import Team, job_of, load_team
@@ -388,6 +388,7 @@ class Overseer:
         self._trouble = ""  # the last thing that went wrong, as the user was told
         self.refused: Optional[str] = None  # what a hook of the repository said when it did not let the last commit through
         self.fix_waits = False  # what the checks or the review found waits for an agent that can fix it
+        self.fix_asks = ""  # what the agent that fixes the story needs the user for
         self._push_said = ""  # by the server, on the last push
         self._story_loop: Optional[StoryLoop] = None
         self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
@@ -2845,7 +2846,7 @@ class Overseer:
                         read_only=not profile.write_access,
                         auto_commit=self.config.auto_commit,
                         auto_push=self.config.auto_push,
-                        decisions_file=os.path.relpath(self.decisions.items_path, self.repo_root.resolve()),
+                        decisions_file=self._decisions_file(),
                         nonstop=bool(self._always) and self._story is None,
                         waits_for=self._waits_for if autonomous_step == 1 else "",
                         story_rules=[*self._story.rules(), *commented] if self._story and in_step else (),
@@ -3392,6 +3393,9 @@ class Overseer:
         self._emit(format_notice("\n".join([f"The checks failed: {failure}", *said]) if failure else "The checks passed", kind="error" if failure else "ok", more="" if failure or took < 1 else span(took), color=color))
         return "FAILED" if failure else "PASSED", tail[-2000:]
 
+    def _decisions_file(self) -> str:
+        return os.path.relpath(self.decisions.items_path, self.repo_root.resolve())
+
     @property
     def _story_number(self) -> int:
         return self._story.number if self._story else 0
@@ -3406,7 +3410,7 @@ class Overseer:
         that of the commit when the agent gives none."""
         while True:
             # The memory of the conversation has only the beginning of a long story, without when it is done and what the user said.
-            whole = f"### The story that this work is for\n\n{self._story.goal(fix=True)}\n\n### What to fix in it now\n\n{request}" if self._story else request
+            whole = f"### The story that this work is for\n\n{self._story.goal(fix=True)}\n\n### What to fix in it now\n\n{request}\n\n{how_to_ask_in_a_fix(self._decisions_file())}" if self._story else request
             outcome = self.ask(whole, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
             if not (outcome.nobody and self._goes_on()) or self._somebody_can_build() or not self._wait_for_quota():
                 break
@@ -3415,6 +3419,10 @@ class Overseer:
         if outcome.nobody:
             if not (self._stop_requested or self._pause_requested):
                 self._tell_pause(outcome.pause_reason, nobody=True, color=color)
+            return None
+        if self._story and outcome.control_signal == "PAUSE_FOR_USER" and not self._stop_is_requested():
+            self.fix_asks = outcome.pause_reason  # as when a step asks: what it changed stays with the story until the answer is there
+            self._tell_pause(outcome.pause_reason, nobody=False, color=color)
             return None
         if not outcome.ok or outcome.status != "DONE" or self._stop_is_requested():
             self._emit(format_notice(f"The fix was not finished ({outcome.pause_reason or 'stopped' + self._asked}), so the run stops here", kind="warn", color=color))
@@ -3515,7 +3523,7 @@ class Overseer:
         fruitless = 0
         for number in itertools.count(1):
             before, answers = self.head_sha(), len(self.decisions.open_and_answered()[1])
-            self.loop_failed = self.fix_waits = False
+            self.loop_failed, self.fix_waits, self.fix_asks = False, False, ""
             outcomes = self._run_locked_loop(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
             self._user_paths = None
             if self._story and self._story.ends(outcomes):
@@ -3530,7 +3538,7 @@ class Overseer:
                 break
             # An answer that came during the round is something to go on with, as a commit is.
             fruitless = 0 if advanced or len(self.decisions.open_and_answered()[1]) != answers else fruitless + 1
-            self._waits_for = plain_line(last.pause_reason)[:300] if last and last.control_signal == "PAUSE_FOR_USER" else ""
+            self._waits_for = plain_line(self.fix_asks or (last.pause_reason if last and last.control_signal == "PAUSE_FOR_USER" else ""))[:300]
             on_time = True
             if not self._somebody_can_build():
                 fruitless = 0

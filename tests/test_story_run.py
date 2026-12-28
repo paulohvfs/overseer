@@ -464,6 +464,35 @@ class TestStoryRun(StoryCase):
         store.answer("beam", "white", "")
         self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
 
+    def test_who_fixes_a_story_may_ask_too(self) -> None:
+        self.book.choose(deliver="pr", merge="overseer")
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        store, turn, sent_back, fixes = DecisionStore(self.h.repo), self.turn, [], []
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role in REVIEW_ROLES and not sent_back:
+                sent_back.append(prompt)
+                return reply_rejected(provider, role, out)
+            if "did not approve your commit" in prompt:
+                fixes.append(prompt)
+                (h.repo / "half.txt").write_text("the lamp\n", encoding="utf-8")
+                store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                store.items_path.write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}]}]), encoding="utf-8")
+                return reply(provider, role, out, "The story says white and the review amber.\nOVERSEER_NEXT: PAUSE_FOR_USER: White or amber?")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(asks)
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"} and self.phase() == "waiting"), self.h.notices())
+        self.assertIn("OVERSEER_NEXT: PAUSE_FOR_USER: <reason>", fixes[0])
+        self.assertIn("decisions.json", fixes[0].split("### When it needs a choice of the user")[1])
+        self.assertEqual(self.book.read()["stories"][0]["why"], "White or amber?")
+        self.assertNotIn("half.txt", self.h.origin_files())
+        store.answer("beam", "white", "")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        self.assertIn("half.txt", self.h.origin_files())  # what it had fixed before it asked is not lost
+        self.assertNotIn("The fix was not finished", self.h.notices())
+
     def test_a_story_with_nothing_new_is_not_built_again(self) -> None:
         self.plans = [a_plan("Light the pier")]
         self.answers["Light the pier"] = ["only:OVERSEER_NEXT: PAUSE_FOR_USER: Choose in `beam` first"] * 9

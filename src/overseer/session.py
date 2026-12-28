@@ -213,6 +213,12 @@ _HOW_TO_ASK = (
     "- A choice that only the user can make goes into `{file}`, a JSON list, in the form of the entries there or as `{{\"id\", \"title\", \"context\", \"options\": [{{\"id\", \"text\"}}], \"recommended\"}}`; then go on with what does not depend on it. "
     "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. Look at them as a whole before you ask: what anybody can see is wrong there is fixed first."
 )
+_IN_A_FIX = (
+    "### When it needs a choice of the user\n\n"
+    "{how}\n"
+    "- When what is to fix cannot be finished without that choice, such as when two orders contradict each other, end with the line `OVERSEER_NEXT: PAUSE_FOR_USER: <reason>`. "
+    "Overseer keeps what you changed, asks the user, and goes on with the answer. In every other case end without such a line."
+)
 _NONSTOP = (
     "- This run is nonstop and the user may be away: an open decision does not end it. Leave it open, do not decide it yourself, and take other work of the goal or the plan that builds neither on the answer nor on what waits for it. "
     "An order that is only a preference gives way: while what comes first waits for the user, go on with what comes later. What the user ruled out stays out.",
@@ -220,6 +226,11 @@ _NONSTOP = (
     "`PAUSE_FOR_USER` is for when you looked through all that is left and everything needs the user: say what you looked at, and why each part has to wait.",
 )
 _WAITS_ALREADY = "- The step before this one stopped for the user: \"{reason}\". That waits already, so do not check or report it again: find other work."
+
+
+def how_to_ask_in_a_fix(decisions_file: str) -> str:
+    """For a turn that fixes a story: it has no control line, except for this."""
+    return _IN_A_FIX.format(how=_HOW_TO_ASK.format(file=decisions_file))
 
 
 def read_state_excerpt(repo_root: pathlib.Path, state_file: str) -> str:

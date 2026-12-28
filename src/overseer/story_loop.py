@@ -203,8 +203,8 @@ class StoryTurns:
         self.result, self.why = "", ""
         if o._stop_requested or last is None or last.nobody or o.fix_waits or (o._pause_requested and not self._is_through(last)):
             return o._stop_requested or o._pause_requested
-        if last.control_signal == "PAUSE_FOR_USER":
-            self.result, self.why = "asks", plain_line(last.pause_reason)
+        if o.fix_asks or last.control_signal == "PAUSE_FOR_USER":
+            self.result, self.why = "asks", plain_line(o.fix_asks or last.pause_reason)
             return self.may_leave()
         if last.ok and last.status != "PAUSED" and not o.loop_failed:
             self._failures = 0

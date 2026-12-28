@@ -207,7 +207,7 @@ overseer stories agents 2
 
 ## When one needs you
 
-A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once.
+A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once. An agent that fixes what a review or the checks found may ask you too, such as when the review wants something else than the story says.
 
 A file that is not committed and that the branch of the story has too, with something else in it, also sets the story aside, because git would have to overwrite yours. The reason names the file. When both are the same, the run goes on by itself.
 
