@@ -125,6 +125,7 @@ class _Events:
         self._said = ""  # not in the log yet: when nothing follows, it is the answer
         self._mouth: Optional[_Mouth] = None
         self._told: Dict[str, str] = {}  # by the name that the CLI has for a message: its id. Until the agent reads it.
+        self._over = False  # the agent ended its turn
         self.error = ""  # why the turn failed, when the CLI says it in an event
 
     # --- What goes to the agent
@@ -168,6 +169,11 @@ class _Events:
     def is_silent(self) -> bool:
         """Whether its model has not said or done anything yet, for a CLI that tells."""
         return False
+
+    def is_over(self) -> bool:
+        """Whether the agent ended its turn, and did not fail. Its CLI may stay: some wait for what the agent left running,
+        and the turn goes on when that ends."""
+        return self._over and not self.error
 
     def read(self, *, last: bool = False) -> None:
         """Takes in what was printed since the last time."""
@@ -261,6 +267,7 @@ class EventStream(_Events):
             if isinstance(windows, dict):
                 self._hooks.usage(windows)
             return []
+        self._over = self._over and kind not in ("assistant", "user")
         message, at = event.get("message"), event.get("timestamp")
         blocks = message.get("content") if kind in ("assistant", "user") and isinstance(message, dict) else None
         if kind == "user" and event.get("isReplay"):
@@ -308,7 +315,7 @@ class EventStream(_Events):
         message that came too late for this one."""
         text, errors, covers = event.get("result"), event.get("errors"), event.get("user_message_uuids")
         notes = [note for name in (covers if isinstance(covers, list) else ()) for note in self._heard(str(name))]
-        self._answers = self._answers or []
+        self._answers, self._over = self._answers or [], True
         if isinstance(text, str) and text.strip():
             self._answers.append(text)
             if self._said in " ".join(text.split()):
@@ -359,6 +366,8 @@ class OpenCodeEvents(_Events):
             self._session = session
             notes.append(f"session id: {session}")
         part = event.get("part") if isinstance(event.get("part"), dict) else {}
+        # A step that called no tool is the last one.
+        self._over = event["type"] == "step_finish" and part.get("reason") == "stop"
         if event["type"] == "error":
             notes += self._failed(event.get("error"))
         elif event["type"] == "tool_use":
@@ -404,7 +413,6 @@ class CodexEvents(_Events):
         super().__init__(printed, log_path, hooks)
         self._thread, self._effort, self._prompt = dict(thread or {}), effort, ""
         self._turn = ""
-        self._over = False
         self._last = ""  # what it said last, which is the answer
         self._asked = self.TURN
         self._names: Dict[int, str] = {}  # by the number of a request: the message that it gave

@@ -32,6 +32,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- An answer counts as soon as it is complete. When an agent had left a command running, its program could stay open after the answer, and Overseer waited for it until the time of the turn was over. Then it threw the answer away and gave the turn to another agent. Now it waits one minute, ends the program and what it left running, and goes on with the answer. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
 - A pause ends the run once the agents are through, also when a story passed its checks meanwhile. With more agents at the same time, the run could stay at "Pausing" without end, keep a core of the computer busy, and not hear Stop either. An update waits for a pause, so it was stuck too. That story is merged first when the run begins again.
 - The forecast of when an agent reaches its limit does not start over because of an older reading of its quota. Each copy of a project keeps its own for some minutes, and one that was behind looked as if quota had been given back.
 - A story that is done stays in the line when GitHub or the network does not answer, and is merged once it does. One failed answer could leave it to you to merge, and 5 minutes without one set it aside. The run tells you when that takes long.

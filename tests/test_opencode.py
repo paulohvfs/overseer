@@ -8,8 +8,9 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from unittest import mock
 
 from overseer import connections, opencode
@@ -67,6 +68,13 @@ WORK = [
 ]
 
 
+ENDS = event("step_finish", reason="stop")
+
+
+def said(message: str, text: str) -> Dict[str, Any]:
+    return event("text", messageID=message, text=text)
+
+
 class Here(unittest.TestCase):
     """A repository and a home, with a stand-in for OpenCode in the PATH."""
 
@@ -92,12 +100,12 @@ class Here(unittest.TestCase):
     def quota(self, **options: Any) -> ProviderQuota:
         return collect_all_quotas(self.config, home_dir=self.home, provider_envs={"opencode": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)), **options)["opencode"]
 
-    def turn(self, role: str = "review", **tuning: str) -> ProviderResult:
+    def turn(self, role: str = "review", limit: int = 30, **tuning: str) -> ProviderResult:
         adapter = OpenCodeAdapter(self.repo, self.env)
         adapter.binary, adapter.tuning = str(self.binary), {role: tuning} if tuning else {}
         prompt, self.out = self.root / "prompt.md", self.root / "out" / "turn-out.md"
         prompt.write_text("--check this", encoding="utf-8")
-        return adapter.run(role, prompt, self.out, timeout=30)
+        return adapter.run(role, prompt, self.out, timeout=limit)
 
 
 class TestATurn(Here):
@@ -111,6 +119,36 @@ class TestATurn(Here):
         self.assertEqual(call["cwd"], str(self.repo))
         self.assertEqual(call["words"][:9], ["run", "--standalone", "--auto", "--format", "json", "--model", "opencode-go/glm-5.3#high", "--agent", "plan"])
         self.assertEqual(call["words"][-2:], ["--", "--check this"])
+
+    def stays(self, seconds: float, *last: Dict[str, Any], wait: float = 0.3, limit: int = 30, after: Sequence[Dict[str, Any]] = ()) -> ProviderResult:
+        """A turn that ends with these events, while a command of the agent keeps OpenCode there."""
+        self.tell("events", [*WORK[:6], *last])
+        self.tell("stays", seconds)
+        self.tell("after", after)
+        with mock.patch("overseer.providers.STAYS_SECONDS", wait):
+            began = time.monotonic()
+            result = self.turn(limit=limit)
+        self.took = time.monotonic() - began
+        return result
+
+    def test_an_answer_counts_when_opencode_stays_after_it(self) -> None:
+        for wait, limit in ((0.3, 30), (60, 1)):  # also when its time is over while it is waited for
+            with self.subTest(wait=wait, limit=limit):
+                result = self.stays(20, said("m2", "All is well.\n\nOVERSEER_REVIEW: APPROVED"), ENDS, wait=wait, limit=limit)
+                self.assertEqual((result.status, result.exit_code), ("DONE", 0), result.reason)
+                self.assertEqual(self.out.read_text(encoding="utf-8"), "All is well.\n\nOVERSEER_REVIEW: APPROVED")
+                self.assertLess(self.took, 10)
+                self.assertIn("it was still there after the answer", pathlib.Path(f"{self.out}.log").read_text(encoding="utf-8"))
+
+    def test_the_time_of_a_turn_still_ends_one_without_a_last_word(self) -> None:
+        for last in ([said("m2", "I wait for the tests that I started."), ENDS], [said("m2", "OVERSEER_REVIEW: APPROVED")]):
+            with self.subTest(last=last):
+                self.assertEqual(self.stays(20, *last, limit=1).status, "TIMEOUT")
+
+    def test_what_it_says_once_its_command_is_over_counts(self) -> None:
+        after = [event("step_start", messageID="m3"), said("m3", "The tests fail.\n\nOVERSEER_REVIEW: REJECTED"), ENDS]
+        self.stays(1, said("m2", "OVERSEER_REVIEW: APPROVED"), ENDS, wait=15, after=after)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "The tests fail.\n\nOVERSEER_REVIEW: REJECTED")
 
     def test_what_the_user_wrote_for_claude_code_is_kept_from_it(self) -> None:
         self.turn()

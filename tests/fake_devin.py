@@ -1,11 +1,12 @@
 """A stand-in for Devin 3000: its server for editors, and what its commands print. The tests run it as `devin`, with a folder
-in FAKE_DEVIN where `updates` has what it does in a turn, `ends` how the turn ends, `session` how the start of one does, and `silent` how often its
-model does not answer."""
+in FAKE_DEVIN where `updates` has what it does in a turn, `ends` how the turn ends, `session` how the start of one does, `silent` how often its
+model does not answer, and `stays` for how long it is there after the turn."""
 
 import json
 import os
 import pathlib
 import sys
+import time
 
 here, words = pathlib.Path(os.environ["FAKE_DEVIN"]), sys.argv[1:]
 
@@ -54,5 +55,6 @@ if words[:1] == ["acp"]:
                 else:
                     tell({"method": "session/update", "params": {"sessionId": update.pop("session", "quiet-otter"), "update": update}})
             tell({"id": number, **kept("ends", {"result": {"stopReason": "end_turn"}})})
+            time.sleep(kept("stays", 0))
         else:
             tell({"id": number, "result": {}})

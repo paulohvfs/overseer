@@ -1,5 +1,6 @@
 """A stand-in for OpenCode 2.5: what it prints for the commands that Overseer uses. The tests run it as `opencode`, with a
-folder in FAKE_OPENCODE where `usage`, `events` and `models` say what it tells."""
+folder in FAKE_OPENCODE where `usage`, `events` and `models` say what it tells, and `stays` for how long it is there after
+the events, before those of `after`."""
 
 import base64
 import http.server
@@ -23,6 +24,9 @@ config = pathlib.Path(os.environ["HOME"]) / ".config" / "opencode" / "opencode.j
 if words[0] == "run":
     code = kept("exit", 0)
     for event in kept("events", []):
+        print(json.dumps(event), flush=True)
+    time.sleep(kept("stays", 0))  # as for a command that its agent left running
+    for event in kept("after", []):
         print(json.dumps(event), flush=True)
     sys.exit(code)
 if words[0] == "api":

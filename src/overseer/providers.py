@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -323,6 +324,11 @@ def _lines_outside_code_blocks(text: str) -> List[str]:
             kept.append(line)
     # A block that never closes would hide the rest of the report, status line included.
     return kept + block if fence else kept
+
+
+def _ends_a_turn(answer: str) -> bool:
+    """Whether it has the line that an agent ends its turn with, so nothing more is to come."""
+    return bool(parse_review_verdict(answer) or parse_control_signal(answer)[0] or _reported_status(answer)[0])
 
 
 def _clean_reason(text: str) -> str:
@@ -672,6 +678,9 @@ def exit_on_termination(before: Callable[[], None] = lambda: None) -> Iterator[N
             signal.signal(signum, handler)
 
 
+STAYS_SECONDS = 60.0  # how long a CLI may stay after the last word of its agent
+
+
 class ProviderAdapter:
     """Base adapter for plugging any subscription CLI agent into Overseer."""
 
@@ -781,6 +790,7 @@ class ProviderAdapter:
         timed_out = False
         steered = False
         silent = False
+        stayed = False  # the agent was through, and its CLI did not leave
         launch_error = ""
         exit_code = 0
         stdout_path = out_path.with_name(f"{out_path.stem}.stdout.tmp")
@@ -830,14 +840,18 @@ class ProviderAdapter:
                     self.started(proc.pid)
                     if events is not None and proc.stdin is not None:
                         events.begin(proc.stdin.buffer, effective_prompt.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
+                    through = math.inf  # when the agent said its last word
                     while proc.poll() is None:
                         if events is not None:
                             events.read()
                             events.pass_on()
+                        now = time.monotonic()
+                        through = min(through, now) if events is not None and events.is_over() and _ends_a_turn(events.answer()) else math.inf
                         steered = cancel_event is not None and cancel_event.is_set()
-                        timed_out = not steered and time.monotonic() >= deadline
-                        silent = bool(self.patience) and events is not None and events.is_silent() and time.monotonic() - began >= self.patience
-                        if steered or timed_out or silent:
+                        stayed = not steered and through <= now and now >= min(through + STAYS_SECONDS, deadline)
+                        timed_out = not steered and not stayed and now >= deadline
+                        silent = bool(self.patience) and events is not None and events.is_silent() and now - began >= self.patience
+                        if steered or stayed or timed_out or silent:
                             stop_process_tree(proc)
                             break
                         time.sleep(0.15)
@@ -849,18 +863,20 @@ class ProviderAdapter:
                 finally:
                     if events is not None:
                         events.close()
-                exit_code = proc.returncode if proc.returncode is not None else 0
+                exit_code = 0 if stayed or proc.returncode is None else proc.returncode
 
             note = ""
             if timed_out:
                 note = f"\n[OVERSEER TIMEOUT after {timeout}s]\n"
+            if stayed:
+                note = f"\n[OVERSEER ended the {self.name} CLI: it was still there after the answer]\n"
             if launch_error:
                 note = f"\n[OVERSEER {launch_error}]\n"
             # An interrupted run keeps its partial output in the log only: the answer file holds finished answers.
             stdout_full, log_text = _record_output(
                 log_path, answer(), err_reader, note, stderr_in_log=stderr_in_log
             )
-            if events is not None and events.error:  # last, where the reason of a failure is looked for
+            if events is not None and events.error and not stayed:  # last, where the reason of a failure is looked for
                 exit_code, log_text = exit_code or 1, f"{log_text}\nERROR: {events.error}\n"
 
         if launch_error:

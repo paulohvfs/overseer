@@ -34,7 +34,6 @@ class AcpEvents(_Events):
     def __init__(self, printed: TextIO, log_path: pathlib.Path, hooks: Optional[Hooks] = None, *, cwd: str = "", mode: str = "", writes: bool = False) -> None:
         super().__init__(printed, log_path, hooks)
         self._cwd, self._mode, self._writes, self._prompt = cwd, mode, writes, ""
-        self._over = False
         self._chunks: List[str] = []  # of the message that it says now
         self._message: object = None
         self._last = ""  # what it said last, which is the answer

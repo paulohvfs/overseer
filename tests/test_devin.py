@@ -7,6 +7,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from typing import Any, Dict, List, Optional, Type
 from unittest import mock
@@ -103,6 +104,15 @@ class TestATurn(Here):
         asked = self.asked()
         self.assertEqual((asked["session/new"]["cwd"], asked["session/set_mode"]["modeId"]), (str(self.repo), "bypass"))
         self.assertEqual(asked["session/prompt"]["prompt"], [{"type": "text", "text": "Check this"}])
+
+    def test_a_review_counts_when_devin_stays_after_it(self) -> None:
+        self.tell("updates", [says("OVERSEER_REVIEW: REJECTED", "m1")])
+        self.tell("stays", 20)
+        with mock.patch("overseer.providers.STAYS_SECONDS", 0.3):
+            began = time.monotonic()
+            self.assertEqual(self.turn().status, "DONE")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "OVERSEER_REVIEW: REJECTED")
 
     def test_a_build_with_the_model_that_the_user_chose(self) -> None:
         self.tell("updates", [question("edit"), says("Done")])

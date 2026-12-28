@@ -102,6 +102,14 @@ class TestClaudeEvents(EventsCase):
         self.assertEqual(self.out.read_text(encoding="utf-8"), "first\n\nsecond")
         self.assertEqual(self.shown(), [("tool", "Reading a.py")])
 
+    def test_its_turn_is_over_until_something_that_it_left_running_ends(self) -> None:
+        reader = EventStream(io.StringIO(), self.out)
+        over = []
+        for event in (INIT, said("first"), result("first"), INIT, said("second"), result("second")):
+            reader.notes_of(json.dumps(event))
+            over.append(reader.is_over())
+        self.assertEqual(over, [False, False, True, True, False, True])
+
     def test_a_cli_that_prints_no_events_still_answers(self) -> None:
         text = 'The answer.\n{"a": 1}\n[1]\n\nSTATUS: DONE\n'
         self.assertEqual(self.run_cli(text).status, "DONE")
