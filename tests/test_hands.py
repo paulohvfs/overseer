@@ -862,11 +862,11 @@ class TestHands(HandCase):
         self.assertEqual((there, len(places), [*(self.root / "state").glob("**/copies/*")]), ([True, True], 1, []))
 
     def test_the_user_can_pause_a_run_that_makes_room_for_a_newer_version(self) -> None:
-        self.plans, go_on = [a_plan(PIER, BELL)], self.root / "go"
-        self.checks(f"while [ ! -e '{go_on}' ]; do sleep 0.02; done")
+        self.plans, go_on, ran = [a_plan(PIER, BELL)], self.root / "go", self.root / "ran"
+        self.checks(f"touch '{ran}'; while [ ! -e '{go_on}' ]; do sleep 0.02; done")
 
         def pauses(_h: Harness, _prompt: str) -> None:
-            self.assertTrue(wait_for(lambda: self.phase() is not None and bool(self.h.ov._story_loop._copies), 30))
+            self.assertTrue(wait_for(ran.exists, 30))  # until then the newer version takes over at once
             self.h.ov.may_renew = True
             live.send_request(self.h.repo, "renew")
             wait_for(lambda: self.h.ov._renewing, 30)
