@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Tuple
 from . import __version__
 from .board import agent_rows
 from .config import CONFIG_FILENAMES, ConfigError, load_config
+from .environment import clean, hidden, hide, those_like, unhide
 from .live import remember_project
 from .orchestrator import Overseer, TurnOutcome, command_meant, interrupted_notice
 from .panel import DEFAULT_PANEL_PORT, run as run_panel
@@ -27,7 +28,7 @@ from .state import LockHeldError, StateDirError, git_dir, owner_is_running
 from .stories import AGENTS, CHECKERS, DELIVERIES, MERGERS, StoryBook, StoryRefused, pass_on, view as view_stories
 from .ui import format_notice, format_response_block, plain_line, restore_terminal, supports_color
 
-KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "connections", "init"}
+KNOWN_SUBCOMMANDS = {"chat", "continue", "panel", "doctor", "recap", "quotas", "reset", "status", "decisions", "answer", "stories", "connections", "variables", "init"}
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, what a shell reports for a command stopped with Ctrl+C
 
 
@@ -105,6 +106,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_connections = sub.add_parser("connections", help="Show what the agents reach through MCP, such as Figma, or add a service")
     p_connections.add_argument("words", nargs=argparse.REMAINDER, metavar="command", help="add, login, allow or remove, and what it needs. The name of an agent before it means only that one")
+
+    p_variables = sub.add_parser("variables", help="Show which variables of your terminal the agents do not get, such as the keys of other work, or hide some")
+    p_variables.add_argument("what", nargs="?", choices=["hide", "unhide"])
+    p_variables.add_argument("names", nargs="*", metavar="NAME", help="`*` stands for any letters, as in 'WORK_*'")
 
     sub.add_parser("init", help="Create a starter overseer.json in the repository root")
 
@@ -191,6 +196,24 @@ def in_terminal(run: Callable[[], int]) -> int:
         restore_terminal()  # a Ctrl+C may have cut short what gives it back after a turn
 
 
+def _variables(what: Optional[str], given: List[str]) -> int:
+    if what and not given:
+        print(f"[overseer] which ones? As in `overseer variables {what} 'WORK_*'`", file=sys.stderr)
+        return 1
+    try:
+        if what:
+            (hide if what == "hide" else unhide)(given)
+    except ValueError as exc:
+        print(f"[overseer] {plain_line(exc)}", file=sys.stderr)
+        return 1
+    names = hidden()
+    here = those_like(names, os.environ)
+    print(f"Hidden from the agents: {plain_line(', '.join(names))}" if names else "Nothing is hidden: agents get every variable of the terminal that Overseer is started in. Hide some with `overseer variables hide 'WORK_*'`")
+    if names:
+        print(f"In this terminal: {plain_line(', '.join(here))}" if here else "This terminal has none of them")
+    return 0
+
+
 def _run(raw_argv: List[str]) -> int:
     for name, mode in (("stdin", "r"), ("stdout", "w"), ("stderr", "w")):
         if getattr(sys, name) is None:  # closed by whoever started Overseer: the next file opened would take its number
@@ -215,6 +238,9 @@ def _run(raw_argv: List[str]) -> int:
     with contextlib.suppress(AttributeError, ValueError):
         sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
 
+    if args.command == "variables":
+        return _variables(args.what, args.names)
+    clean(os.environ)
     repo_root = _find_repo_root()
     if args.command == "panel":
         roots = [pathlib.Path(path).expanduser().resolve() for path in args.path] or ([repo_root] if git_dir(repo_root) else [])

@@ -20,6 +20,7 @@ import threading
 from typing import List, Optional
 
 from .config import ConfigError, load_config
+from .environment import clean
 from .live import QueuedPrompt
 from .orchestrator import Overseer
 from .providers import exit_on_termination
@@ -64,6 +65,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     prompt = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
     left = os.environ.pop(LEFT_BY_RUN, "")  # before anything is started that would get it too
     try:
+        clean(os.environ)
         overseer = Overseer(load_config(pathlib.Path(root)))
         if provider in ("--loop", "--stories"):
             always, stories = role == "always", provider == "--stories"

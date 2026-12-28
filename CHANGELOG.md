@@ -7,6 +7,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 ### Added
 
 - Devin works in the team too, as two agents with one login. **Devin** has the models that are free for your account, so it has no limit of 5 hours or week, and it writes. **Devin Plan** has those that take from your plan, and it reviews, also what Devin wrote. When the plan is used up only that one rests. With the CLI of Devin installed and logged in both come by themselves. [Devin](docs/configuration.md#devin)
+- `overseer variables hide 'WORK_*'` keeps variables of your terminal from the agents, such as the keys of other work. Agents get what the terminal of the panel has, in every project and for as long as the panel is open. [What agents get from your terminal](docs/safety.md#what-agents-get-from-your-terminal)
 
 ### Changed
 
@@ -37,6 +38,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- An agent gets nothing of the Claude Code session that Overseer was started in. It could take itself for a part of that session, and had what is needed to write to it.
 - With more agents at the same time, a run goes on when git stumbles over the copy of a check that is deleted at that moment. The run ended there with "The branch was not changed: fatal: Invalid path", although nothing was wrong.
 - What Overseer itself merges into the branch of a story is nobody's work. With more agents at the same time it counted as the work of those that were at something else then, and as long as they were, they could not review that story. The run also said that "a turn began in another worktree, and that turn has not ended", and the push called it "commits that no agent made".
 - A story that waited for you keeps its title when it is merged. The commit with what it had until then was called "WIP: …", and when nothing or little was added later, that was the title on your main branch.

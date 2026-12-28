@@ -60,7 +60,7 @@ Below 90 columns everything takes less room, down to the width of a phone. With 
 | `/queue [edit <n> <text> \| remove <n> \| clear]` | Show the prompts waiting for the next step, change or remove one, or remove all |
 | `/status` / `/clear` / `/new` / `/help` / `/exit` | Tell what runs and what waits, clear the screen and show the agents, forget the conversation, list the commands, or exit |
 
-From the shell, the same are `overseer stories`, `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer connections`, `overseer decisions` and `overseer status`. For scripts, `stories`, `quotas`, `decisions` and `status` take `--json`.
+From the shell, the same are `overseer stories`, `overseer recap [all]`, `overseer quotas`, `overseer reset [codex]`, `overseer connections`, `overseer decisions` and `overseer status`. Only there, `overseer variables hide` [keeps variables of your terminal from the agents](safety.md#what-agents-get-from-your-terminal). For scripts, `stories`, `quotas`, `decisions` and `status` take `--json`.
 
 ## Prompts
 

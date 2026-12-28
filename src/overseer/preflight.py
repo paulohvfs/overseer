@@ -11,6 +11,7 @@ import subprocess
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from .config import OverseerConfig, ProviderSettings
+from .environment import clean
 from .providers import ADAPTER_REGISTRY
 
 NATIVE_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode", "devin": "devin", "devin_plan": "devin"}
@@ -59,6 +60,7 @@ def build_provider_env(
     home_dir: Optional[pathlib.Path] = None,
 ) -> Dict[str, str]:
     env = dict(os.environ if base_env is None else base_env)
+    clean(env)  # here too: what the user hides counts from the next turn on
     claude = config.providers.get("claude", ProviderSettings())
     codex = config.providers.get("codex", ProviderSettings())
     extra = dict(config.providers.get(provider, ProviderSettings()).extra_env)

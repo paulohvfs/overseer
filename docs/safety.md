@@ -1,6 +1,6 @@
 # What Overseer does on your machine
 
-Read the first four parts before your first run. The rare cases are folded.
+Read the first five parts before your first run. The rare cases are folded.
 
 ## Agents run without permission prompts
 
@@ -17,6 +17,22 @@ Run Overseer only in repositories, and on machines, where you would let an agent
 Its `verify_command`, provider binaries, and `extra_env` are used when you start a turn, so read it before running Overseer in a repository you do not trust, as you would read a Makefile. The panel can look for the command of your tests in a new project, and runs it only when you press "Try it".
 
 A turn runs the `binary` you name there, also one inside the repository, or the CLI found in the `PATH` of its `extra_env`; when that `PATH` does not have it, the one in yours. `overseer doctor` and `overseer quotas` run no executable that lives inside the repository, unless the repository is your home directory or contains it; the usage of an `agy` that only a turn may run is not read.
+
+## What agents get from your terminal
+
+Agents, checks and hooks get the variables of the terminal that you start Overseer in, as when you start them there yourself. The panel passes them on to every project, for as long as it is open. When that terminal also has the keys of other work, hide those:
+
+```bash
+overseer variables hide 'WORK_*' OTHER_TOKEN
+```
+
+`*` stands for any letters. `overseer variables` tells what is hidden, and which of it this terminal has. `overseer variables unhide 'WORK_*'` takes it back.
+
+What you hide counts for every project: for an agent from its next turn on, and for what else Overseer starts, such as the checks and `gh`, from its own next start on. An agent gets one of them all the same where the `extra_env` of a project names it.
+
+This is no lock. An agent runs as you, and can read the files that such keys come from.
+
+What belongs to a Claude Code session that you start Overseer in stays there.
 
 ## What it commits
 
