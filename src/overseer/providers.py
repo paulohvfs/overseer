@@ -455,6 +455,11 @@ def classify_output(
 
 # Roles the loop derives on its own use the spec of the role they come from.
 _BASE_ROLES = {"implement_strong": "implement", "re_review": "review", "final_review": "review"}
+# Between the file of a role and the prompt. The file may be written for somebody who works without Overseer.
+_WHICH_COUNTS = (
+    "What is above is all of `{file}`, the file of the project for this role, so do not open it again. What follows is from Overseer. "
+    "Where the two differ on who commits and pushes, on which files this turn may write, or on how the answer ends, what follows counts. Everything else above holds."
+)
 
 
 # How long a cancelled CLI has to exit on its own before it is killed.
@@ -779,7 +784,7 @@ class ProviderAdapter:
             return prompt_path
         orig = prompt_path.read_text(encoding="utf-8")
         profile = self.profile_for(role)
-        combined = f"Overseer · {profile.label} ({profile.describe_for(self.name)})\n\n{spec_text}\n\n---\n\n{orig}"
+        combined = f"Overseer · {profile.label} ({profile.describe_for(self.name)})\n\n{spec_text}\n\n---\n\n{_WHICH_COUNTS.format(file=rel)}\n\n{orig}"
         enriched = out_path.with_name(f"{out_path.stem}.role-prompt.md")
         atomic_write_text(enriched, combined)
         return enriched

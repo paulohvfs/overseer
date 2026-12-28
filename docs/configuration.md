@@ -119,6 +119,8 @@ Invalid JSON, a repeated or unknown key, an unknown provider, a value of the wro
 
 `state_file`, `agent_files`, and `decisions_dir` must stay inside the repository. An `agent_files` path that does not exist gives a warning, in `overseer doctor` and at the first turn.
 
+An agent gets the whole file of its role before what Overseer asks. Where the two differ on who commits and pushes, on which files the turn may write, or on how the answer ends, Overseer counts, and the agent is told so. So a file that you also use without Overseer can stay as it is.
+
 ## The quota of Claude
 
 Overseer keeps what Claude Code says about its limits during a turn. It also reads `usage.json` inside the config directory of Claude, which something else may write (for example a statusline script that saves the `five_hour` / `seven_day` usage it receives), and takes the newer of the two for each limit.

@@ -82,6 +82,11 @@ class TestAgentFilesByRole(unittest.TestCase):
         self.assertIn("REVIEW-SPEC-MARKER", self._prompt_sent("review"))
         self.assertIn("IMPLEMENT-SPEC-MARKER", self._prompt_sent("implement"))
 
+    def test_the_prompt_says_which_of_the_two_counts(self) -> None:
+        sent = self._prompt_sent("review")
+        spec, told, task = (sent.index(text) for text in ("REVIEW-SPEC-MARKER", "What is above is all of `agents/review.md`", "\n\nthe task"))
+        self.assertTrue(spec < told < task, sent)
+
     def test_roles_the_loop_derives_get_the_spec_of_their_base_role(self) -> None:
         """`re_review`, `final_review` and `implement_strong` are the roles that the loop uses by itself."""
         missing = []
