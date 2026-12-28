@@ -1233,7 +1233,7 @@ class StoryLoop:
     def _merge_into(self, story: Story, what: str, *how: str) -> Tuple[List[str], str]:
         """The files with conflicts that are for an agent, which are committed too, and why git did not merge at all."""
         o, said, self._put = self.o, f"Merge {self._base} into {story['branch']}", []
-        rc, _, err = o._git("merge", "--no-edit", *how, "-m", said, what)
+        rc, _, err = o._git("-c", "merge.conflictStyle=diff3", "merge", "--no-edit", *how, "-m", said, what)  # what both began from is in the conflict too
         if rc == 0:
             self._made(o.head_sha())
             return [], ""
@@ -1444,7 +1444,7 @@ class StoryLoop:
 
     def _still_marked(self, names: List[str]) -> List[str]:
         """Which of these files still have the markers of a conflict."""
-        found = self.o._git("--literal-pathspecs", "grep", "-lzE", "^(<{7}|>{7}) ", "HEAD", "--", *names) if names else (1, "", "")
+        found = self.o._git("--literal-pathspecs", "grep", "-lzE", "^(<{7}|[|]{7}|>{7}) ", "HEAD", "--", *names) if names else (1, "", "")
         return [name.partition(":")[2] for name in found[1].split("\0") if name] if found[0] == 0 else []
 
     def _read(self, number: int) -> Story:

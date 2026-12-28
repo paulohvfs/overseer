@@ -1039,16 +1039,16 @@ class TestPullRequests(StoryCase):
             self.assertNotIn("apply now", text)
         self.assertEqual(store.load_items(), [])
 
-    def signs(self, resolves: bool = True) -> None:
-        """Each story writes its name at the top of the same list. The first one asks something first."""
+    def signs(self, takes_out: str = "<|=>") -> None:
+        """Each story writes its name at the top of the same list. The first one asks something first. An agent that brings both
+        together takes out the markers that begin with one of these."""
         turn, asked = self.turn, []
 
         def writes(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
             if role.startswith("implement"):
                 names, title = h.repo / "names.txt", title_in(prompt)
                 before = names.read_text(encoding="utf-8") if names.exists() else ""
-                if resolves:
-                    before = re.sub(r"(?m)^(<{7}|={7}|>{7}).*\n", "", before)
+                before = "".join(line for line in before.splitlines(True) if not (line[:1] in takes_out and line[:7] == line[0] * 7))
                 names.write_text((f"{title}\n" if title not in before else "") + before, encoding="utf-8")
                 if title == "Light the pier" and not asked:
                     asked.append(title)
@@ -1075,7 +1075,14 @@ class TestPullRequests(StoryCase):
         self.assertIn(f"Review the commits `{others}..", review)
 
     def test_a_conflict_that_nobody_resolved_goes_to_the_user(self) -> None:
-        self.signs(resolves=False)
+        self.signs(takes_out="")
+        self.is_left_with_its_conflict()
+
+    def test_nor_does_one_that_left_the_text_from_before(self) -> None:
+        self.signs(takes_out="<=>")
+        self.is_left_with_its_conflict()
+
+    def is_left_with_its_conflict(self) -> None:
         self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "waiting" and self.phase() == "waiting"), self.h.notices())
         self.assertEqual(self.book.read()["stories"][0]["why"], "It still has conflicts with main in names.txt")
         self.assertEqual(len(self.github.pulls), 1)  # only that of the other one

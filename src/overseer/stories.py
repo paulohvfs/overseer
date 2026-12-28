@@ -1456,7 +1456,7 @@ def rules_of(story: Story, *, nonstop: bool, ideas: str = "") -> List[str]:
         f"- When it cannot be finished without a choice of the user, record the choice as above and end with `PAUSE_FOR_USER`: Overseer sets the story aside{', builds the others meanwhile,' if nonstop else ''} and comes back to it with the answer.",
         "- Something else that is worth doing is not part of it, so leave it and say it in a line of its own: " + IDEA_LINE + ". The user decides about it." + ideas,
         "- If the guide lists this work, mark it there as done with the last change of the story: tick its line, or add one that is only about this story. Leave the lines about other work as they are, and do not write a summary of it all again: "
-        "other stories change that file at the same time, and what two of them rewrite has to be done once more.",
+        "other stories change that file at the same time, and what two of them rewrite has to be done once more. Only a story that asks for that summary writes it.",
     ]
 
 
@@ -1511,7 +1511,8 @@ def _still_marked(base: str, names: List[str]) -> str:
     return (
         "These files still have the conflict markers of git: "
         + ", ".join(f"`{name}`" for name in names)
-        + f". Bring them together first: keep what {base} has now and what this story needs, and leave no marker. A file without markers was deleted or is binary on one side: decide which one is right."
+        + f". Between `|||||||` and `=======` is the text as it was before either of them changed it: compare each side with it to see what that side did. "
+        f"Bring them together first: keep what {base} has now and what this story needs, and leave no marker and nothing of the old text that both changed. A file without markers was deleted or is binary on one side: decide which one is right."
     )
 
 

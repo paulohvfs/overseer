@@ -508,6 +508,11 @@ class TestHands(HandCase):
         until it returns something. Returns the worktrees of these turns."""
         self.plans = [a_plan(PIER, BELL, LAMP)]
         places: List[str] = []
+        self.before = "Nobody\n"
+        (self.h.repo / "NOTES.txt").write_text(self.before, encoding="utf-8")
+        git(self.h.repo, "add", "NOTES.txt")
+        git(self.h.repo, "commit", "-qm", "docs: who is there")
+        git(self.h.repo, "push", "-q", "origin", "main")
 
         def pier(h: Harness, _prompt: str) -> None:
             (h.repo / "NOTES.txt").write_text(f"{PIER}\n", encoding="utf-8")
@@ -517,7 +522,8 @@ class TestHands(HandCase):
                 self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 30))
                 (h.repo / "NOTES.txt").write_text(f"{BELL}\n", encoding="utf-8")
                 return
-            self.assertIn("<<<<<<<", (h.repo / "NOTES.txt").read_text(encoding="utf-8"))
+            self.assertRegex((h.repo / "NOTES.txt").read_text(encoding="utf-8"), f"(?s)<<<<<<<.*{BELL}\n\\|\\|\\|\\|\\|\\|\\|.*{self.before}=======\n{PIER}\n>>>>>>>")
+            self.assertIn("the text as it was before either of them changed it", prompt)
             places.append(str(h.repo))
             if meets(h):
                 (h.repo / "NOTES.txt").write_text(f"{PIER}\n{BELL}\n", encoding="utf-8")
