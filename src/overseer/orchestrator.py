@@ -392,6 +392,7 @@ class Overseer:
         self._story_loop: Optional[StoryLoop] = None
         self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
         self.hand = 0  # the number of this one, when it builds a story for a run in a worktree of its own
+        self.own_second = 0  # in which it commits then, of `SECONDS_FOR_ALL`
         self.may_renew = False  # whether a newer version can take the place of this run, see `overseer.tell`
         self._renewing = False  # the user wants that, and nothing that works now is cut off for it
         self.left: Optional[Dict[str, Any]] = None  # what the newer one has to know, once this run made room for it
@@ -2905,7 +2906,7 @@ class Overseer:
                     with contextlib.suppress(OSError):  # only for the panel
                         atomic_write_json(
                             out_path.with_suffix(".turn.json"),
-                            {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "story": self._story.title if self._story else "", "at": time.time()},
+                            {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "story": self._story.title if self._story else "", "own_second": self.own_second, "at": time.time()},
                         )
                     with self._spinner(prov, "Thinking", stage="Review" if gate_turn == "review" else "" if gate_turn == "plan" else "Write") as sp:
                         adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
@@ -3093,7 +3094,7 @@ class Overseer:
     def _wait_for_own_second(self) -> None:
         """Two commits of the same author and second look like one that was made anew (see `Mark`). So those that commit next to each
         other each have a second of their own."""
-        while self.hand and (time.time() % SECONDS_FOR_ALL) // 0.5 != 2 * self.hand:
+        while self.own_second and (time.time() % SECONDS_FOR_ALL) // 0.5 != 2 * self.own_second:
             time.sleep(0.02)
 
     def _has_commit_hook(self) -> bool:

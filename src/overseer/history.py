@@ -65,9 +65,10 @@ def _turn(runs: pathlib.Path, began: float, log: str, number: int, provider: str
     with contextlib.suppress(OSError):
         ended = out.stat().st_mtime if answer else None
     verdict = parse_review_verdict(answer) if about["role"] in REVIEWS else ""
-    hand = _HAND_RE.match(out.parent.name)
+    named = _HAND_RE.match(out.parent.name)
+    hand = int(named.group(1)) if named else 0
     return {
-        "turn": number, "hand": int(hand.group(1)) if hand else 0, "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": opening_of(answer),
+        "turn": number, "hand": hand, "own_second": about.get("own_second", hand), "provider": provider, "log": log, "began": began, "ended": ended, "verdict": verdict, "first": opening_of(answer),
         **{k: about.get(k) for k in ("role", "detail", "gate", "authors", "step", "story")},
     }
 
@@ -147,10 +148,10 @@ def work_of(turns: List[Dict[str, Any]], commits: List[Dict[str, Any]]) -> List[
             if turn["role"] in REVIEWS or not turn["ended"]:
                 continue
             # Git counts in whole seconds. Overseer commits once, as soon as the turn is over; what comes later is not of the turn.
-            hand, ended = turn.get("hand", 0), int(turn["ended"])
-            until = next((t["began"] for t in turns[n + 1 :] if t.get("hand", 0) == hand), math.inf)
+            own, ended = turn.get("own_second", 0), int(turn["ended"])
+            until = next((t["began"] for t in turns[n + 1 :] if t.get("own_second", 0) == own), math.inf)
             if after_the_turn:
-                mine = [c for c in left if ended <= c["at"] < until and (not hand or c["at"] % SECONDS_FOR_ALL == hand)][:1]
+                mine = [c for c in left if ended <= c["at"] < until and (not own or c["at"] % SECONDS_FOR_ALL == own)][:1]
                 mine = [c for c in mine if c["at"] - turn["ended"] < COMMIT_SECONDS]
             else:
                 mine = [c for c in left if int(turn["began"]) <= c["at"] < min(ended, until)]

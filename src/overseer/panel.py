@@ -362,6 +362,8 @@ class Project:
                     last = max(last, (self.state_dir / "runs" / str(live.get("log") or "")).stat().st_mtime)
                 if now - last >= QUIET_SECONDS:
                     return {"kind": "quiet", "since": last, "text": f"No news from {who} for {_minutes(now - last)}."}
+        elif live["phase"] == "between" and now - (live.get("since") or now) >= COMMAND_SECONDS:
+            return {"kind": "after", "since": live["since"], "text": f"Nothing has gone on for {_minutes(now - live['since'])} since a turn was over."}
         verdicts = [t["verdict"] for t in turns if t["verdict"] and t["began"] >= (live.get("began") or 0) and t.get("story") == turns[0].get("story")]
         rejected = next((n for n, verdict in enumerate(verdicts) if verdict != "REJECTED"), len(verdicts))
         if live["phase"] != "idle" and rejected >= REJECTIONS:
@@ -386,7 +388,7 @@ class Project:
             "decisions": {key: str(item.get("title") or item.get("titulo") or item.get("id") or "") for key, item in asked.items()},
             "answered": [key(pair["item"]) for pair in answered], "stories": asks_of(view(book), {str(item.get("id")) for item in asked.values()}),
             "logins": self._lost_logins(), "reset": self._reset_lately(),
-            "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
+            "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "after": "Nothing goes on since a turn was over.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
             "replies": {
                 **{m["id"]: (name_of(m["turns"][-1]["provider"]) if m["turns"] else "The agent", plain_line(m["reply"])) for m in Messages(self.root).all() if m["state"] == ANSWERED and m["reply"]},
                 **{c["id"]: (name_of(c["reader"]), plain_line(c["reply"])) for s in book["stories"] for c in s["comments"] if c["reply"]},

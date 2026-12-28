@@ -116,7 +116,7 @@ def work(overseer: "Overseer", told: Dict[str, Any]) -> int:
     """Builds the story. What came of it is in the book of the stories."""
     project, worktree = pathlib.Path(told["project"]), pathlib.Path(told["worktree"])
     overseer.no_review = bool(told.get("no_review"))
-    overseer.hand = int(told["hand"])
+    overseer.hand, overseer.own_second = int(told["hand"]), int(told["own_second"])
     overseer.others = lambda: at_work(project, worktree)
     overseer.session.keep_turns_in(project / STATE_DIR_NAME / "runs", TURNS_NAME.format(overseer.hand))
     for name, until in (told.get("cooldowns") or {}).items():

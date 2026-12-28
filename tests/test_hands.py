@@ -134,6 +134,22 @@ class TestHands(HandCase):
         self.assertIn("  2 steps, 2 commits, all approved and pushed.", ended)
         self.assertEqual((ended.count("built 1"), ended.count("reviewed 1"), ended.count("planned")), (2, 2, 1), ended)
 
+    def test_they_commit_also_when_their_numbers_are_higher_than_there_are_agents(self) -> None:
+        """The worktrees before theirs have work in them that is not committed, such as that of stories that wait."""
+        others = hands.Hands(self.h.repo, self.h.ov._git_bytes)
+        for number in (1, 2, 3):
+            root = hands.hand_root(self.h.repo, number)
+            others._make(root, self.h.head())
+            (root / "half.txt").write_text("half\n", encoding="utf-8")
+        self.plans = [a_plan(PIER, BELL)]
+        met = self.together(PIER, BELL)
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "done"}, 30), self.h.notices())
+        self.assertEqual(sorted(met), [PIER, BELL])
+        self.assertEqual({(t["hand"], t["own_second"]) for t in history.turns_of(self.h.repo / ".overseer") if t["role"] != "plan"}, {(4, 1), (5, 2)})
+        reviewed = [re.search(r"Current HEAD: `(\w+)`", prompt)[1] for prompt in self.h.review_prompts()]
+        self.assertEqual(sorted(int(git(self.h.repo, "show", "-s", "--format=%ct", sha)) % 4 for sha in reviewed), [1, 2])
+
     def test_the_run_takes_another_agent_than_one_that_writes_beside_it(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         self.checks("[ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
@@ -1194,7 +1210,7 @@ class TestAsPrograms(HandCase):
                 after = hands.Hands(self.h.repo, self.h.ov._git_bytes)
                 after.take_over([left])
                 [hand] = after.busy
-                self.assertEqual((hand.number, hand.story, hand.is_over, hand.is_older), (1, left["story"], False, True))
+                self.assertEqual((hand.number, hand.story, hand.own_second, hand.is_over, hand.is_older), (1, left["story"], 1, False, True))
                 self.assertFalse(wait_for(lambda: hand.is_over, 1.5), self.said())
                 self.assertTrue(_pid_alive(agent))
                 if how == "ends":

@@ -540,7 +540,7 @@ function draw() {
 // It may be fine, so this says what is known and leaves the choice to the user
 function stuck(o, sign) {
   const who = sign.provider;
-  const next = { quiet: 'It may be thinking hard, or it may have hung.', command: 'Some builds do take this long. A command that waits for input never ends.', rejected: 'A hint from you may save more rounds.' }[sign.kind];
+  const next = { quiet: 'It may be thinking hard, or it may have hung.', command: 'Some builds do take this long. A command that waits for input never ends.', after: 'What comes after a turn takes some minutes at most, so it may have hung.', rejected: 'A hint from you may save more rounds.' }[sign.kind];
   return h('div', { class: 'note stuck', role: 'status' }, icon('i-hourglass'), h('p', {}, h('b', {}, sign.text), ` ${next}`), h('div', { class: 'acts' },
     who && route.agent !== who ? h('a', { class: 'btn', href: link(o.id, who), 'data-k': 'stuck-see' }, sign.kind === 'rejected' ? `Write to ${nameOf(who)}` : 'See what it is doing') : '',
     h('button', { class: 'btn stop', disabled: !o.live.talks, 'data-k': 'stuck-stop', onclick: () => stopNow(o) }, icon('i-stop'), 'Stop now')));

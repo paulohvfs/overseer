@@ -23,6 +23,7 @@ from .copy_checks import CopyProblem, Git, make_copy, without_hooks
 from .live import LIVE_NAME, project_dir, read_json, send_request, take_requests, works_for
 from .providers import start_process, stop_orphan, stop_process_tree
 from .state import STATE_DIR_NAME, atomic_write_json, owner_is_running, private_dir
+from .stories import SECONDS_FOR_ALL
 from .team import job_of
 from .ui import plain_line
 
@@ -164,6 +165,7 @@ class Hand:
         self.story = 0
         self.program: Optional[Program] = None
         self.failed = 0
+        self.own_second = 0  # in which it commits, of `SECONDS_FOR_ALL`: no other one that works now has the same
         self.is_older = False  # its program is of the version before, and ends after its turn
         self.began = 0.0
         self.begun_at = self.since = 0.0  # what it told until `since` was passed on
@@ -237,15 +239,16 @@ class Hands:
         take_requests(hand.root)  # what the last one did not hear is not for this one
         hand.story, hand.began, hand.begun_at = story, time.monotonic(), time.time()
         hand.since = hand.begun_at
+        hand.own_second = min({*range(1, SECONDS_FOR_ALL)}.difference(other.own_second for other in self.busy))
         try:
             atomic_write_json(hand.root.parent / SETTINGS_NAME, dict(settings))
-            hand.program = self._begin(hand.root, {"project": str(self._project), "worktree": str(hand.root), "hand": number, "story": story, **work})
+            hand.program = self._begin(hand.root, {"project": str(self._project), "worktree": str(hand.root), "hand": number, "own_second": hand.own_second, "story": story, **work})
         except OSError as exc:
             raise CopyProblem(f"it does not start: {exc}") from exc
 
     def leave(self) -> List[Dict[str, Any]]:
         """This process becomes another program, and these work on: what that one has to know of them, for `take_over`."""
-        return [{"hand": hand.number, "story": hand.story, "begun_at": hand.begun_at, "since": hand.since, "failed": hand.failed, **hand.program.stays()} for hand in self.busy if hand.program]
+        return [{"hand": hand.number, "story": hand.story, "begun_at": hand.begun_at, "since": hand.since, "failed": hand.failed, "own_second": hand.own_second, **hand.program.stays()} for hand in self.busy if hand.program]
 
     def take_over(self, left: Iterable[Mapping[str, Any]]) -> None:
         for one in left:
@@ -253,7 +256,7 @@ class Hands:
             if root is not None:
                 works_for(root, self._project)
                 hand = self._all[one["hand"]] = Hand(one["hand"], root)
-                hand.story, hand.begun_at, hand.since, hand.failed, hand.is_older = one["story"], one["begun_at"], one["since"], one["failed"], True
+                hand.story, hand.begun_at, hand.since, hand.failed, hand.own_second, hand.is_older = one["story"], one["begun_at"], one["since"], one["failed"], one["own_second"], True
                 hand.began = time.monotonic() - (time.time() - hand.begun_at)
                 hand.program = _Left(one["pid"], one["pipe"])
 

@@ -38,7 +38,7 @@ CHECKERS = ("here", "copy", "ci")  # where the checks of a pull request run: her
 # waits for the user to merge it.
 STATUSES = ("idea", "proposed", "todo", "doing", "waiting", "ready", "done", "dropped")
 AGENTS = (1, 2, 3)  # that build at the same time, each a story of its own
-SECONDS_FOR_ALL = AGENTS[-1] + 1  # one for each hand, and one for the run: a commit of a hand is made in a second of its own
+SECONDS_FOR_ALL = AGENTS[-1] + 1  # one for each hand that works, and one for the run: a commit of a hand is made in a second of its own
 CLOSED = ("done", "dropped")
 UNFINISHED = ("todo", "doing", "waiting", "ready")
 TAKES_TASKS = ("todo", "waiting")  # nobody works on it now, so what is added to it is read by whoever does

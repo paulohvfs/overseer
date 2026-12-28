@@ -125,7 +125,7 @@ class TestWorkThatWasDone(unittest.TestCase):
         self.assertEqual(self.told([self.turn(100.0, 200.0)], (120, "a"), (150, "b"), (201, "c")), [(200.0, "codex", ["a", "b", "c"], "Did it.")])
 
     def test_agents_that_worked_at_the_same_time(self) -> None:
-        turns = [{**self.turn(100.0, 300.0, said="One."), "hand": 1}, {**self.turn(110.0, 200.0, said="Two.", provider="claude"), "hand": 2}, {**self.turn(210.0, 280.0, said="Three.", provider="claude"), "hand": 2}]
+        turns = [{**self.turn(100.0, 300.0, said="One."), "own_second": 1}, {**self.turn(110.0, 200.0, said="Two.", provider="claude"), "own_second": 2}, {**self.turn(210.0, 280.0, said="Three.", provider="claude"), "own_second": 2}]
         self.assertEqual(
             self.told(turns, (202, "of two"), (282, "of three"), (301, "of one"), (150, "by itself")),
             [(300.0, "codex", ["by itself", "of one"], "One."), (280.0, "claude", ["of three"], "Three."), (200.0, "claude", ["of two"], "Two.")],
@@ -204,8 +204,11 @@ class TestStuck(PanelCase):
         self.assertEqual(self.sign(since=now - 60), "")
         self.assertEqual(self.sign(step={"now": {"at": now - 3500}}), "command")
         self.assertEqual(self.sign(step={"now": {"at": now - 900}}), "")
-        for phase in ("verify", "waiting", "between"):
+        for phase in ("verify", "waiting"):
             self.assertEqual(self.sign(phase), "", phase)
+
+    def test_nothing_that_goes_on_after_a_turn(self) -> None:
+        self.assertEqual((self.sign("between"), self.sign("between", since=time.time() - 1700)), ("after", ""))
 
     def test_a_log_that_grows_is_news(self) -> None:
         runs = self.project.root / ".overseer" / "runs"
@@ -222,11 +225,14 @@ class TestStuck(PanelCase):
         def turns(*verdicts: str, ago: float = 600) -> List[Dict[str, Any]]:
             return [{"verdict": verdict, "began": now - ago, "story": "Light the pier"} for verdict in verdicts]
 
-        self.assertEqual(self.sign("between", turns=turns("REJECTED", "", "REJECTED", "REJECTED")), "rejected")
-        self.assertEqual(self.sign("between", turns=turns("REJECTED", "REJECTED", "APPROVED", "REJECTED")), "")
-        self.assertEqual(self.sign("between", turns=turns("REJECTED", "REJECTED", "REJECTED", ago=9000)), "")  # of another run
-        other = [{"verdict": "", "began": now - 60, "story": "Ring the bell"}]
-        self.assertEqual(self.sign("between", turns=[*other, *turns("REJECTED", "REJECTED", "REJECTED")]), "")  # of the story before
+        def sign(*of: Dict[str, Any]) -> str:
+            return self.sign("between", turns=of, since=now - 60)
+
+        self.assertEqual(sign(*turns("REJECTED", "", "REJECTED", "REJECTED")), "rejected")
+        self.assertEqual(sign(*turns("REJECTED", "REJECTED", "APPROVED", "REJECTED")), "")
+        self.assertEqual(sign(*turns("REJECTED", "REJECTED", "REJECTED", ago=9000)), "")  # of another run
+        other = {"verdict": "", "began": now - 60, "story": "Ring the bell"}
+        self.assertEqual(sign(other, *turns("REJECTED", "REJECTED", "REJECTED")), "")  # of the story before
 
     def test_it_reaches_the_page(self) -> None:
         self.in_this_process()
