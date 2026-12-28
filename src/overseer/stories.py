@@ -299,6 +299,11 @@ def as_decision(story: Story) -> Dict[str, Any]:
 # --- The file -------------------------------------------------------------------------------------------------------
 
 
+def _with_newer(raw: Dict[str, Any], known: Dict[str, Any]) -> Dict[str, Any]:
+    """With what a newer version wrote there, which may have the same stories in hand while this one ends its last turn."""
+    return {**{name: value for name, value in raw.items() if name not in known}, **known}
+
+
 def _story(raw: Any) -> Optional[Story]:
     if not isinstance(raw, dict) or type(raw.get("id")) is not int or raw.get("status") not in STATUSES or not isinstance(raw.get("title"), str):
         return None
@@ -341,14 +346,14 @@ def _story(raw: Any) -> Optional[Story]:
     } if isinstance(stop, dict) and type(stop.get("times")) is int else None  # fmt: skip
     for name in ("added", "began", "ended", "answered"):
         story[name] = float(raw[name]) if isinstance(raw.get(name), (int, float)) else 0.0
-    return story
+    return _with_newer(raw, story)
 
 
 def _epic(raw: Any) -> Optional[Epic]:
     if not isinstance(raw, dict) or type(raw.get("id")) is not int or raw.get("state") not in EPIC_STATES or not isinstance(raw.get("title"), str):
         return None
     epic: Epic = {name: raw[name] if isinstance(raw.get(name), str) else "" for name in ("title", "goal", "about", "done_when", "by", "state")}
-    return {"id": raw["id"], **epic, "edited": raw.get("edited") is True, "written": raw.get("written") is True, "more": raw.get("more") is True, "began": float(raw["began"]) if isinstance(raw.get("began"), (int, float)) else 0.0}
+    return _with_newer(raw, {"id": raw["id"], **epic, "edited": raw.get("edited") is True, "written": raw.get("written") is True, "more": raw.get("more") is True, "began": float(raw["began"]) if isinstance(raw.get("began"), (int, float)) else 0.0})
 
 
 def _book(raw: Any) -> Dict[str, Any]:
@@ -356,7 +361,7 @@ def _book(raw: Any) -> Dict[str, Any]:
     found, epics = ([one for one in map(read, data[name] if isinstance(data.get(name), list) else []) if one] for name, read in (("stories", _story), ("epics", _epic)))
     for story in found:
         story["epic"] = story["epic"] if any(epic["id"] == story["epic"] for epic in epics) else None
-    return {
+    return _with_newer(data, {
         "schema": SCHEMA, "stories": found, "epics": epics, "next": max([data["next"] if type(data.get("next")) is int else 1, *(s["id"] + 1 for s in found)]),
         "way": data["way"] if data.get("way") in WAYS else WAYS[0], "deliver": data["deliver"] if data.get("deliver") in DELIVERIES else DELIVERIES[0],
         "merge": data["merge"] if data.get("merge") in MERGERS else MERGERS[0], "checks": data["checks"] if data.get("checks") in CHECKERS else CHECKERS[0], "changes": _long(data.get("changes")),
@@ -372,7 +377,7 @@ def _book(raw: Any) -> Dict[str, Any]:
         # The epics that the user wants written out, and those that an agent writes now.
         **{name: [n for n in data[name] if any(epic["id"] == n for epic in epics)] if isinstance(data.get(name), list) else [] for name in ("write", "writing")},
         "asks": {k: n for k, n in list(data["asks"].items())[-MAX_KEPT:] if type(n) is int} if isinstance(data.get("asks"), dict) else {},
-    }
+    })  # fmt: skip
 
 
 def is_heard(book: Mapping[str, Any], pair: Mapping[str, Any]) -> bool:

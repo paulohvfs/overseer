@@ -4,10 +4,15 @@ It is a process of its own (`python -m overseer.tell <repository> <provider> [<r
 the panel does not end the work. The turn is the same as for `overseer "<prompt>"`: what it changes stays uncommitted. With
 `--loop [<steps>|always]` in place of the provider, it is the same as `overseer continue "<goal>"`, and with
 `--stories [always]` the same as `overseer continue --stories`.
+
+A nonstop run of stories gives its place to a newer version when the panel asks for that: this process becomes that one, so the
+agents that build beside the run are still its children, and work on.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -20,6 +25,7 @@ from .orchestrator import Overseer
 from .providers import exit_on_termination
 from .state import LockHeldError, StateDirError
 from .ui import restore_terminal
+from .updates import LEFT_BY_RUN, restart
 
 
 def start(repo_root: pathlib.Path, provider: str, role: str, prompt: str, *, message: str = "") -> None:
@@ -56,11 +62,17 @@ def _run(arguments: List[str], prompt: str) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     root, provider, role, message = [*(sys.argv[1:] if argv is None else argv), "", "", ""][:4]
     prompt = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
+    left = os.environ.pop(LEFT_BY_RUN, "")  # before anything is started that would get it too
     try:
         overseer = Overseer(load_config(pathlib.Path(root)))
         if provider in ("--loop", "--stories"):
-            always = role == "always"
-            overseer.run_autonomous_loop(*([prompt] if prompt else []), max_steps=int(role) if role and not always else None, always=always, stories=provider == "--stories")
+            always, stories = role == "always", provider == "--stories"
+            overseer.taken_over = json.loads(left) if left else None
+            overseer.may_renew = always and stories and os.name == "posix"  # elsewhere a program that becomes another one is a new process
+            overseer.run_autonomous_loop(*([prompt] if prompt else []), max_steps=int(role) if role and not always else None, always=always, stories=stories)
+            if overseer.left is not None:
+                os.chdir(pathlib.Path(__file__).resolve().parents[1])  # as in `_run`: the folder may have been put there anew
+                restart(**{LEFT_BY_RUN: json.dumps(overseer.left)})
             return 1 if overseer.loop_failed else 0
         outcome = overseer.ask(QueuedPrompt.of(prompt, id=message), role=role, forced_provider=provider, forced_reason=f"the prompt is for {provider}")
     except (ConfigError, LockHeldError, StateDirError, OSError):

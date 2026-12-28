@@ -10,6 +10,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- With several agents at the same time, an update interrupts nobody. Only the run itself changes to the new version, once the checks that run now are over. The agents go on with their turns meanwhile, and each has the new version from its next one on. All of them had to wait until the last one was through, which could take most of an hour. It works from this version on, so the update to it still waits once. [Updates](docs/panel.md#updates)
 - With more agents at the same time, failed checks are fixed in a worktree, as a conflict already is. What else is built goes on to its checks and is merged meanwhile. All of it waited until that agent was done, which could take half an hour. When the run ends in the middle of it, the next one goes on with the fix. [How they are delivered](docs/stories.md#how-they-are-delivered)
 - With 3 agents at the same time, one agent writes at most two stories at once while another one can write the third. A story that somebody began went back to the same agent however much that one had to do, so one could have all three while the others did nothing. What the run itself has to fix goes to somebody who is free too. [How it chooses](docs/how-it-works.md)
 - When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait in Backlog. One that names a fault in what you are about to see sends the work back first.

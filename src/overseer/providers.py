@@ -559,10 +559,10 @@ def stop_process_tree(proc: "subprocess.Popen[Any]") -> None:
     _stop_groups(proc.pid, lambda: proc.poll() is None)
 
 
-def stop_orphan(leader: int) -> None:
-    """The same for one that another Overseer started, and did not live to end."""
+def stop_orphan(leader: int, runs: Callable[[], bool] = lambda: False) -> None:
+    """The same for one that another Overseer started, and did not live to end. `runs` takes its exit code, when this process has to."""
     if os.name == "posix" and leader != os.getpgrp():
-        _stop_groups(leader, lambda: False)
+        _stop_groups(leader, runs)
 
 
 def _stop_groups(leader: int, leader_runs: Callable[[], bool]) -> None:

@@ -1191,7 +1191,7 @@ class Project:
 
     def control(self, action: str) -> None:
         kind, _, said = action.partition(" ")
-        if action not in ("pause", "resume", "stop", "always on", "always off"):
+        if action not in ("pause", "resume", "stop", "always on", "always off", "renew"):
             raise Refused(f"unknown action: {action}")
         if not self.running():
             raise Refused("nothing is running here", 409)
@@ -1667,5 +1667,5 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
         for project in server.panel.projects():
             project.close()
     if updates.again:
-        restart()
+        restart(**{UPDATED_FROM: __version__})
     return 0

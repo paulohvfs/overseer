@@ -548,20 +548,31 @@ class TestStart(PanelCase):
 
     def test_the_process_runs_the_loop(self) -> None:
         with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b" Draw \n"))):
-            made.return_value.loop_failed = False
+            made.return_value.loop_failed, made.return_value.left = False, None
             self.assertEqual(tell.main([str(self.h.repo), "--loop", "3"]), 0)
             made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=3, always=False, stories=False)
         with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b"Draw"))):
-            made.return_value.loop_failed = False
+            made.return_value.loop_failed, made.return_value.left = False, None
             self.assertEqual(tell.main([str(self.h.repo), "--loop", "always"]), 0)
             made.return_value.run_autonomous_loop.assert_called_once_with("Draw", max_steps=None, always=True, stories=False)
 
     def test_the_process_builds_stories(self) -> None:
         for how, always in (("", False), ("always", True)):
             with mock.patch.object(tell, "Overseer") as made, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b""))):
-                made.return_value.loop_failed = always
+                made.return_value.loop_failed, made.return_value.left = always, None
                 self.assertEqual(tell.main([str(self.h.repo), "--stories", how]), int(always))
                 made.return_value.run_autonomous_loop.assert_called_once_with(max_steps=None, always=always, stories=True)
+
+    def test_the_process_becomes_the_newer_version(self) -> None:
+        self.addCleanup(os.chdir, os.getcwd())
+        for how, can, left in (("always", os.name == "posix", {"from": "0.1.0", "hands": []}), ("", False, None)):
+            with self.subTest(how), mock.patch.object(tell, "Overseer") as made, mock.patch.object(tell, "restart") as became, mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(b""))):
+                made.return_value.loop_failed, made.return_value.left = False, left
+                with mock.patch.dict("os.environ", {tell.LEFT_BY_RUN: '{"from": "0.0.9", "hands": []}'} if left else {}):
+                    self.assertEqual(tell.main([str(self.h.repo), "--stories", how]), 0)
+                    self.assertNotIn(tell.LEFT_BY_RUN, os.environ)  # nothing that it starts gets it
+                self.assertEqual((made.return_value.may_renew, made.return_value.taken_over), (can, {"from": "0.0.9", "hands": []} if left else None))
+                self.assertEqual([json.loads(call.kwargs[tell.LEFT_BY_RUN]) for call in became.mock_calls], [left] if left else [])
 
     def test_a_project_where_overseer_runs_goes_to_the_list_by_itself(self) -> None:
         other = self.h.repo.parent / "running"

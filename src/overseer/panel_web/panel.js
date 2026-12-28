@@ -419,15 +419,16 @@ function drawUpdate() {
   if (!box.hidden) {
     const later = () => { put = { name, until: Date.now() + 12 * 3600000 }; try { localStorage.setItem(LATER, JSON.stringify(put)); } catch { /* It comes back with the page. */ } drawUpdate(); };
     const runs = u?.runs.length ? listed(u.runs) : '';
-    const goesOn = runs && `${runs} ${u.runs.length === 1 ? 'finishes its step and goes' : 'finish their step and go'} on with it.`;
+    const one = u?.runs.length === 1;
+    const goesOn = runs && (u.meanwhile ? `${runs} ${one ? 'comes' : 'come'} along, and no agent is interrupted.` : `${runs} ${one ? 'finishes its step and goes' : 'finish their step and go'} on with it.`);
     const news = h('button', { class: 'btn bare', onclick: () => showNews(u) }, 'What’s new');
     const take = (words) => h('button', { class: 'btn main of-overseer', onclick: takeUpdate }, words);
     const [title, text, ...acts] = busy ? ['Updating…', `The page comes back by itself. ${goesOn}`]
       : u.trouble ? ['The update did not work', u.trouble, u.kind === 'runs' && !runs ? '' : take('Try again')]
       : u.kind === 'ready' ? [`Overseer ${u.to} is ready`, goesOn || 'It takes a few seconds, and what you typed stays.', take('Update'), news]
       : u.kind === 'release' ? [`Overseer ${u.to} is out`, u.alone ? goesOn || 'It takes about a minute, and what you typed stays.' : ['Bring it here with ', h('code', {}, u.command)], u.alone ? take('Update') : '', news]
-      : u.kind === 'renewing' ? ['Almost up to date', `${runs} ${u.runs.length === 1 ? 'goes' : 'go'} on with ${u.to} after this step.`]
-      : [`${runs} still ${u.runs.length === 1 ? 'uses' : 'use'} the version from before`, `Finish this step, and go on with ${u.to}?`, take('Update the run')];
+      : u.kind === 'renewing' ? ['Almost up to date', `${runs} ${one ? 'goes' : 'go'} on with ${u.to} ${u.meanwhile ? 'once the checks that run now are over. The agents work on meanwhile.' : 'after this step.'}`]
+      : [`${runs} still ${one ? 'uses' : 'use'} the version from before`, u.meanwhile ? `Go on with ${u.to}? No agent is interrupted.` : `Finish this step, and go on with ${u.to}?`, take(one ? 'Update the run' : 'Update the runs')];
     paint(box, [name, busy], () => [icon(busy || u.kind === 'renewing' ? 'i-hourglass' : u.trouble ? 'i-warn' : 'i-install'), h('b', { role: 'status' }, title), h('p', {}, text), acts.some(Boolean) ? h('div', { class: 'acts' }, acts) : '',
       busy ? '' : h('button', { class: 'btn bare close', 'aria-label': u.kind === 'renewing' ? 'Close' : 'Later', title: u.kind === 'renewing' ? 'Close' : 'Later', onclick: later }, icon('i-close'))]);
     box.classList.toggle('bad', Boolean(!busy && u.trouble));

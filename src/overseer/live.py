@@ -25,7 +25,7 @@ LIVE_SCHEMA = 1
 MAX_EVENTS = 60
 MAX_PROJECTS = 40
 # What the panel may ask of a running Overseer. Each is also a command of the terminal.
-REQUESTS = ("prompt", "steer", "pause", "resume", "stop", "always")
+REQUESTS = ("prompt", "steer", "pause", "resume", "stop", "always", "renew")
 MAX_PROMPT_CHARS = 20_000
 # A request that nobody took: the Overseer it was for has ended. It must not reach one that starts much later.
 REQUEST_SECONDS = 120.0
@@ -212,7 +212,7 @@ class LiveStatus:
             self._events.clear()
             self._cause = None
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
-            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci", "hands", "asked"):
+            for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci", "hands", "asked", "renews", "renewing"):
                 self._told.pop(name, None)
             self._write()
 
@@ -245,6 +245,11 @@ class LiveStatus:
         with self._lock:
             self._told.update(phase="idle", since=time.time(), ended=self._cause or self._last())
             self._write()
+            self._on = False
+
+    def leave(self) -> None:
+        """It does not end: another Overseer takes its place, and tells the rest."""
+        with self._lock:
             self._on = False
 
     def _write(self) -> None:

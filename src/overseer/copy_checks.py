@@ -22,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Collection, Dict, Iterable, List, Optional, Set, Tuple
 
 from .elsewhere import LATE, Chosen, Place, Unreachable
 from .providers import start_process, stop_process_tree
@@ -94,14 +94,22 @@ def _name(place: Optional[Place]) -> str:
 
 
 class CopyChecks:
-    """`told` is called from the background with those that begin, or end, together."""
+    """`told` is called from the background with those that begin, or end, together. `failed` did so before a newer version took the
+    place of the run, and an agent still looks at what they left: the story, the commit, all that they printed, and the copy or ""."""
 
-    def __init__(self, repo_root: pathlib.Path, place: pathlib.Path, git: Git, told: Callable[[List[CheckRun]], None], chosen: Optional[Chosen] = None) -> None:
+    def __init__(
+        self, repo_root: pathlib.Path, place: pathlib.Path, git: Git, told: Callable[[List[CheckRun]], None], chosen: Optional[Chosen] = None, *,
+        failed: Iterable[Tuple[int, str, str, str]] = (),
+    ) -> None:  # fmt: skip
         self._repo, self._place, self._git, self._told, self._chosen = repo_root, place, git, told, chosen
         self._runs: List[CheckRun] = []
+        for story, sha, printed, copy in failed:
+            run = CheckRun(story, sha, pathlib.Path(printed).parent / repo_root.name, "", 0.0)
+            run.state, run.there = FAILED, bool(copy)
+            self._runs.append(run)
         self._changed = threading.Condition(threading.RLock())
         self._thread: Optional[threading.Thread] = None
-        self._over = self._cleaned = self._news = False
+        self._over = self._cleaned = self._news = self._no_more = False
         self._made = 0
         self._jobs: List[_Job] = []
         self._took: Dict[str, float] = {}  # by computer, the last ones that passed
@@ -146,8 +154,14 @@ class CopyChecks:
         with self._changed:
             self._changed.wait(seconds)
 
-    def stop(self) -> None:
-        """Ends what runs, and leaves nothing behind."""
+    def run_out(self) -> bool:
+        """None begins any more. Returns whether those that run are over."""
+        with self._changed:
+            self._no_more = True
+            return not self._jobs
+
+    def stop(self, but: Collection[int] = ()) -> None:
+        """Ends what runs, and leaves nothing behind but what failed of these stories."""
         with self._changed:
             self._over = True
             self._tell_all()
@@ -157,7 +171,8 @@ class CopyChecks:
         for run in self._runs:
             if not run.over:
                 run.state = STOPPED
-            self._remove(run)
+            if run.state != FAILED or run.story not in but:
+                self._remove(run)
 
     # --- The copy
 
@@ -167,8 +182,12 @@ class CopyChecks:
     def _copy(self, sha: str) -> pathlib.Path:
         try:
             if not self._cleaned:  # what a run left that was killed
-                shutil.rmtree(self._place, ignore_errors=True)
+                kept = [run.place.parent for run in self._runs]
+                for left in self._place.iterdir() if self._place.is_dir() else ():
+                    if left not in kept:
+                        shutil.rmtree(left, ignore_errors=True)
                 self._run_git("worktree", "prune")
+                self._made = max([int(one.name) for one in kept if one.name.isdigit()], default=0)
                 self._cleaned = True
             private_dir(self._place)
             self._made += 1
@@ -260,7 +279,10 @@ class CopyChecks:
         if not free:
             return False
         job = _Job(runs, min(free, key=lambda place: self._took.get(_name(place), float("inf"))))  # the quickest one
-        self._jobs.append(job)
+        with self._changed:
+            if self._no_more:
+                return False
+            self._jobs.append(job)
         self._become(RUNNING, runs, job.name)
         job.thread = threading.Thread(target=self._do, args=(job,), name=f"overseer-checks-{job.name or 'here'}", daemon=True)
         job.thread.start()

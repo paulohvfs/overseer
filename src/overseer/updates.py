@@ -29,6 +29,7 @@ PLACE = "https://github.com/paulohvfs/overseer"
 LATEST = "https://api.github.com/repos/paulohvfs/overseer/releases/latest"
 OFF = "OVERSEER_NO_UPDATE_CHECK"
 UPDATED_FROM = "OVERSEER_UPDATED_FROM"  # told to the panel that takes the place of this one
+LEFT_BY_RUN = "OVERSEER_LEFT_BY_RUN"  # and to the run that does: what the older one left to it
 LOOK_SECONDS = 6 * 3600.0
 RETRY_SECONDS = 900.0
 FOLLOW_SECONDS = 2.0
@@ -120,9 +121,18 @@ def _starts() -> None:
         raise CannotUpdate(f"Python finds {said or 'no version'} here, and not {installed()}.")
 
 
-def restart(before: str = __version__) -> None:
-    """This process becomes the panel of the version that is installed now, with the same arguments and the same terminal."""
-    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, UPDATED_FROM: before})
+def restart(**told: str) -> None:
+    """This process becomes the version that is installed now, with the same arguments and the same terminal. `told` goes into its
+    environment."""
+    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, **told})
+
+
+def takes_over() -> bool:
+    """Whether the version that is installed now starts here, and takes what a run leaves to it."""
+    try:
+        return _run([sys.executable, "-c", "import overseer.tell, overseer.updates; print(overseer.updates.LEFT_BY_RUN)"]).strip() == LEFT_BY_RUN
+    except CannotUpdate:
+        return False
 
 
 def news(text: str, since: str, until: str) -> str:
@@ -187,14 +197,15 @@ class Updates:
     def older_runs(self, projects: Iterable[Any]) -> List[Any]:
         """The runs that go on until somebody ends them, with a version that is not the one of this panel. A run in a
         terminal is not among them: nobody else can start it there again."""
-        return [project for project, version in self._endless(projects) if version != __version__]
+        return [project for project, live in self._endless(projects) if live.get("version") != __version__]
 
-    def _endless(self, projects: Iterable[Any]) -> List[Tuple[Any, str]]:
+    def _endless(self, projects: Iterable[Any]) -> List[Tuple[Any, Dict[str, Any]]]:
+        """With what they tell."""
         found = []
         for project in projects:
             live = read_json(project.state_dir / LIVE_NAME)
             if isinstance(live, dict) and live.get("always") and live.get("loop") and project.running() and self._started_here(live.get("pid")):
-                found.append((project, str(live.get("version") or "")))
+                found.append((project, live))
         return found
 
     def _started_here(self, pid: Any) -> bool:
@@ -205,25 +216,26 @@ class Updates:
         return self._by_panel[pid]
 
     def told(self, projects: Iterable[Any]) -> Optional[Dict[str, Any]]:
-        """What the page says about it, or nothing."""
-        def names(some: Iterable[Any]) -> List[str]:
-            return [project.config().project_name for project in some]
+        """What the page says about it, or nothing. `runs` are those that come along, and `meanwhile` is whether their agents work on."""
+        def those(some: Iterable[Tuple[Any, Any]]) -> Dict[str, Any]:
+            found = list(some)
+            return {"runs": [project.config().project_name for project, _ in found], "meanwhile": all(live.get("renews") and live.get("hands") for _, live in found)}
 
         projects = list(projects)
         ready, release = installed(self._package), self._release()
-        going_on = [p for p in projects if p.id in self._renewing()]
+        going_on = [(p, {**(read_json(p.state_dir / LIVE_NAME) or {}), "renews": self._renewing()[p.id].get("way") == "renew"}) for p in projects if p.id in self._renewing()]
         what: Dict[str, Any] = {"busy": self._busy, "trouble": self._trouble, "from": __version__}
         if ready and ready != __version__:
-            return {**what, "kind": "ready", "to": ready, "runs": names(p for p, _ in self._endless(projects))}
+            return {**what, "kind": "ready", "to": ready, **those(self._endless(projects))}
         if release:
             way = way_of(self._package)
             commands = " && ".join(shlex.join(command) for command in way.commands) or f"See {PLACE}#install"
-            return {**what, "kind": "release", "to": release["version"], "page": release["page"], "alone": way.alone, "command": commands, "runs": names(p for p, _ in self._endless(projects)) if way.alone else []}
+            return {**what, "kind": "release", "to": release["version"], "page": release["page"], "alone": way.alone, "command": commands, **those(self._endless(projects) if way.alone else [])}
         if going_on:
-            return {**what, "kind": "renewing", "to": __version__, "runs": names(going_on)}
-        older = self.older_runs(projects)
+            return {**what, "kind": "renewing", "to": __version__, **those(going_on)}
+        older = [(project, live) for project, live in self._endless(projects) if live.get("version") != __version__]
         if older or self._trouble:
-            return {**what, "kind": "runs", "to": __version__, "runs": names(older)}
+            return {**what, "kind": "runs", "to": __version__, **those(older)}
         return None
 
     def news(self) -> Dict[str, str]:
@@ -283,8 +295,8 @@ class Updates:
         self._keep(renew={**self._renewing(), **{p.id: {"pid": 0, "at": 0.0, "heard": False} for p in runs}})
 
     def follow(self, projects: Iterable[Any]) -> None:
-        """Has each of these runs end after its step, and starts it again. One that the user stopped, or let go on,
-        meanwhile is left alone."""
+        """Has each of these runs give its place to the version of this panel (see `overseer.tell`). One that cannot do that ends after
+        its step, and is started again. One that the user stopped, paused, or let go on, meanwhile is left alone."""
         waiting = self._renewing()
         if not waiting:
             return
@@ -307,19 +319,20 @@ class Updates:
         live = read_json(project.state_dir / LIVE_NAME)
         if not isinstance(live, dict):
             return None
+        heard = bool(live.get("renewing")) if about.get("way") == "renew" else live.get("pausing") == "pause"
         if project.running():
             if live.get("version") == __version__ or not live.get("always"):
                 return None
             if about.get("pid") != live.get("pid"):
                 if about.get("pid"):
                     return None  # another one, which somebody else started
-                project.control("pause")
-                return {"pid": live.get("pid"), "at": time.time(), "heard": False}
-            heard = live.get("pausing") == "pause"
+                way = "renew" if live.get("renews") else "pause"
+                project.control(way)
+                return {"pid": live.get("pid"), "at": time.time(), "heard": False, "way": way}
             if about.get("heard"):
                 return dict(about) if heard else None
             return {**about, "heard": heard} if heard or time.time() - float(about.get("at") or 0) < UNHEARD_SECONDS else None
-        if about.get("pid") != live.get("pid") or live.get("pausing") != "pause":
+        if about.get("pid") != live.get("pid") or not heard:
             return None
         project.begin("" if live.get("stories") else str(live.get("goal") or ""), None, True, way="stories" if live.get("stories") else "")
         return None

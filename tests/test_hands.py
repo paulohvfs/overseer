@@ -6,11 +6,13 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
-
-from typing import Any, Callable, Dict, List, Optional
+import unittest
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
 from overseer import costs, hand_loop, hands, history, live, panel, story_loop
@@ -33,6 +35,7 @@ class InProcess:
     """The program of a hand as a thread, so that its agents are functions of the test."""
 
     def __init__(self, case: "HandCase", root: pathlib.Path, told: Dict[str, Any]) -> None:
+        self.case = case
         self.h = case.h.in_worktree(root)
         self.h.calls, self.h.prompts = case.h.calls, case.h.prompts
         self.h.new_overseer(case.builds, verify_command=case.command, **case.settings)
@@ -50,6 +53,9 @@ class InProcess:
 
     def end(self) -> None:
         self._thread.join(10)
+
+    def stays(self) -> Dict[str, int]:
+        return {"pid": self.case.programs.index(self), "pipe": 0}
 
 
 class HandCase(StoryCase):
@@ -71,7 +77,9 @@ class HandCase(StoryCase):
             return turn(h, provider, role, prompt, out)
 
         self.builds = builds
-        for module, name, value in ((hands, "_Process", lambda root, told: InProcess(self, root, told)), (hand_loop, "FETCH_AGAIN_SECONDS", 0.05), ):
+        for module, name, value in (
+            (hands, "_Process", lambda root, told: InProcess(self, root, told)), (hands, "_Left", lambda pid, _pipe: self.programs[pid]), (hand_loop, "FETCH_AGAIN_SECONDS", 0.05), (story_loop, "takes_over", lambda: True),
+        ):
             patched = mock.patch.object(module, name, value)
             patched.start()
             self.addCleanup(patched.stop)
@@ -737,6 +745,165 @@ class TestHands(HandCase):
         self.all_done(PIER, BELL)
         self.assertEqual(sorted(self.built()), [PIER, BELL])
 
+    def renew(self, run: threading.Thread) -> Dict[str, Any]:
+        """The run makes room for a newer version, which is another Overseer here and not the same process. Returns what it left."""
+        before = self.h.ov
+        before.may_renew = True
+        live.send_request(self.h.repo, "renew")
+        run.join(60)
+        self.assertFalse(run.is_alive(), self.h.notices())
+        self.assertIsNotNone(before.left, self.h.notices())
+        self.assertEqual((before.store.read_lock() or {})["pid"], os.getpid())  # nobody else gets in between
+        self.assertNotEqual(self.phase(), "idle")
+        self.said_before = self.h.notices()
+        self.h.new_overseer(self.builds, verify_command=self.command, **self.settings)
+        self.h.ov.taken_over = json.loads(json.dumps(before.left))
+        return self.h.ov.taken_over
+
+    def ends_well(self, run: threading.Thread) -> None:
+        """Both are done, and nothing is left of them once the run is over."""
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "done"} and self.h.origin_ref() == self.h.head(), 60), self.h.notices())
+        self.h.ov.handle_live_line("/pause")
+        run.join(30)
+        self.all_done(PIER, BELL)
+
+    def test_the_agents_work_on_while_a_newer_version_takes_over(self) -> None:
+        self.plans, self.answers = [a_plan(PIER, BELL)], {PIER: ["OVERSEER_NEXT: CONTINUE"]}
+        met, over, stopped = self.together(PIER, BELL), threading.Event(), []
+        meets = dict(self.when)
+
+        def works(title: str) -> Callable[[Harness, str], None]:
+            def turn(h: Harness, prompt: str) -> None:
+                meets[title](h, prompt)
+                over.wait(60)
+                stopped.append(h.ov._stop_is_requested())
+
+            return turn
+
+        self.when = {title: works(title) for title in (PIER, BELL)}
+        run = self.in_background()
+        self.assertTrue(wait_for(lambda: len(met) == 2, 30), self.h.notices())
+        left = self.renew(run)
+        self.assertEqual([(one["hand"], one["story"]) for one in left["hands"]], [(1, 1), (2, 2)])
+        for wrong in ("end their turns first", "Paused", "ends here", "The next run goes on with it"):
+            self.assertNotIn(wrong, self.said_before)
+        run = self.in_background()
+        there = lambda: [one["story"] for one in (live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}).get("hands") or []]  # noqa: E731
+        self.assertTrue(wait_for(lambda: "The run goes on with Overseer" in self.h.notices() and there() == [1, 2], 30), self.h.notices())
+        self.assertEqual(len(self.programs), 2)
+        self.assertIn("2 agents work on, and each takes it after its turn", self.h.notices())
+        over.set()
+        self.ends_well(run)
+        self.assertEqual((sorted(self.built()), stopped), ([PIER, PIER, BELL], [False] * 3))  # nothing was written twice
+        first, second = (self.programs[n].h.repo for n in (0, 1))
+        self.assertEqual([program.h.repo for program in self.programs], [first, second, first])  # with the newer version, where it was
+        self.assertNotIn("not finished", self.h.notices())
+
+    def test_a_newer_version_waits_for_the_checks_that_run_and_makes_none_again(self) -> None:
+        self.plans, go_on, ran = [a_plan(PIER, BELL)], self.root / "go", self.root / "ran"
+        self.checks(f"ls light* ring* 2>/dev/null | tr '\\n' ' ' >> '{ran}'; echo >> '{ran}'; while [ ! -e '{go_on}' ]; do sleep 0.02; done")
+        over = threading.Event()
+        self.when[BELL] = lambda _h, _p: over.wait(60)
+        run = self.in_background()
+        self.assertTrue(wait_for(ran.exists, 30), self.h.notices())
+        self.h.ov.may_renew = True
+        live.send_request(self.h.repo, "renew")
+        self.assertTrue(wait_for(lambda: "A newer version takes over once" in self.h.notices(), 30))
+        run.join(1.5)
+        self.assertTrue(run.is_alive(), self.h.notices())
+        go_on.touch()
+        self.renew(run)
+        run = self.in_background()
+        self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 60), self.h.notices())
+        self.assertEqual(ran.read_text(encoding="utf-8").split("\n"), ["light-the-pier.txt ", ""])
+        over.set()
+        self.ends_well(run)
+
+    def test_what_failed_checks_left_stays_for_the_agent_when_a_newer_version_takes_over(self) -> None:
+        there: List[bool] = []
+
+        def meets(h: Harness, prompt: str) -> None:
+            left = [pathlib.Path(path) for path in re.findall(r"`(/[^`]+/copies/[^`]+)`", prompt)]
+            there.append(len(left) == 2 and all(path.exists() for path in left))
+            self.assertTrue(wait_for(lambda: "The run goes on with Overseer" in self.h.notices(), 60))
+            there.append(all(path.exists() for path in left))
+            self.mend(h)
+
+        places = self.fixes(meets)
+        run = self.in_background()
+        self.assertTrue(wait_for(lambda: bool(there), 60), self.h.notices())
+        self.renew(run)
+        self.ends_well(self.in_background())
+        self.assertEqual((there, len(places), [*(self.root / "state").glob("**/copies/*")]), ([True, True], 1, []))
+
+    def test_the_user_can_pause_a_run_that_makes_room_for_a_newer_version(self) -> None:
+        self.plans, go_on = [a_plan(PIER, BELL)], self.root / "go"
+        self.checks(f"while [ ! -e '{go_on}' ]; do sleep 0.02; done")
+
+        def pauses(_h: Harness, _prompt: str) -> None:
+            self.assertTrue(wait_for(lambda: self.phase() is not None and bool(self.h.ov._story_loop._copies), 30))
+            self.h.ov.may_renew = True
+            live.send_request(self.h.repo, "renew")
+            wait_for(lambda: self.h.ov._renewing, 30)
+            live.send_request(self.h.repo, "pause")
+            wait_for(lambda: "1 agent ends its turn first" in self.h.notices(), 30)
+
+        self.when[BELL] = pauses
+        run = self.in_background()
+        run.join(90)
+        self.assertFalse(run.is_alive(), self.h.notices())
+        self.assertEqual((self.h.ov.left, self.ended(), self.h.ov.store.read_lock()), (None, "Paused, as you asked", None), self.h.notices())
+
+    def test_a_stop_that_comes_when_the_run_has_made_room_is_for_the_newer_version(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        met = self.together(PIER, BELL)
+        ended, meets = [], dict(self.when)
+
+        def works(title: str) -> Callable[[Harness, str], None]:
+            def turn(h: Harness, prompt: str) -> None:
+                meets[title](h, prompt)
+                ended.append(wait_for(h.ov._stop_is_requested, 60))
+
+            return turn
+
+        self.when = {title: works(title) for title in (PIER, BELL)}
+        run = self.in_background()
+        self.assertTrue(wait_for(lambda: len(met) == 2, 30), self.h.notices())
+        before = self.h.ov
+
+        def stopped_now() -> bool:
+            live.send_request(self.h.repo, "stop")
+            return wait_for(lambda: before._stop_requested, 30)
+
+        with mock.patch.object(story_loop, "takes_over", stopped_now):
+            self.renew(run)
+        self.assertEqual(ended, [])
+        run = self.in_background()
+        run.join(60)
+        self.assertFalse(run.is_alive(), self.h.notices())
+        self.assertEqual((ended, self.ended(), self.h.ov.store.read_lock()), ([True, True], "Stopped, as you asked", None), self.h.notices())
+
+    def test_a_run_whose_newer_version_does_not_start_lets_the_agents_end_their_turns(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.together(PIER, BELL)
+        before = self.when[BELL]
+
+        def renews(h: Harness, prompt: str) -> None:
+            before(h, prompt)
+            self.h.ov.may_renew = True
+            live.send_request(self.h.repo, "renew")
+            wait_for(lambda: "2 agents end their turns first" in self.h.notices(), 30)
+
+        self.when[BELL] = renews
+        with mock.patch.object(story_loop, "takes_over", lambda: False):
+            self.go(always=True)
+        self.assertEqual((self.h.ov.left, self.ended(), self.h.ov.store.read_lock()), (None, "Paused for the newer version", None), self.h.notices())
+        self.assertIn("The newer version begins once this run is over", self.h.notices())
+        self.assertTrue((live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {})["renewing"])  # so the panel starts it again
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(sorted(self.built()), [PIER, BELL])
+
     def test_a_story_that_needs_the_user_does_not_hold_the_others(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
         self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: which colour does the lamp have?"]}
@@ -895,6 +1062,11 @@ class TestHands(HandCase):
 
 
 # The CLI of an agent, as far as a story needs it. It builds once another one builds too, and `sleeps` it never ends.
+def _gone(pid: int) -> bool:
+    """Whether this child is over. It takes the exit code."""
+    return os.waitpid(pid, os.WNOHANG)[0] == pid
+
+
 BUILDS = r'''#!{python}
 import os, pathlib, re, sys, time
 args = sys.argv[1:]
@@ -910,6 +1082,10 @@ said = "It is fine.\n\nOVERSEER_REVIEW: APPROVED\n"
 if title and "Cross-Review" not in prompt:
     name = title.lower().replace(" ", "-")
     (there / name).write_text(os.getcwd())
+    with (there.parent / "turns").open("a") as turns:
+        turns.write("%d\n" % os.getpid())
+    while (there.parent / "hold").exists():
+        time.sleep(0.05)
     until = time.time() + 30
     while time.time() < until and len(list(there.iterdir())) < 2:
         time.sleep(0.05)
@@ -922,11 +1098,30 @@ else:
 '''
 
 
+# A run as the panel starts it, with a GitHub that is not there. It begins in the same way as the newer version.
+RUN = """
+import os, pathlib, sys
+told = dict(os.environ)  # which the tests take out, with all that the user has set
+from unittest import mock
+from overseer import orchestrator, pull_watch, story_loop, tell
+from overseer.forge import Place
+from tests.test_story_run import FakeGitHub
+github = FakeGitHub(pathlib.Path({origin!r}))
+for module, name, value in (
+    (story_loop, "GitHub", lambda _place, _root: github), (story_loop, "place_of", lambda _url: Place("github.com", "a/b")), (story_loop, "MERGE_LOOK_SECONDS", 0.05), (story_loop, "MERGED_LOOK_SECONDS", 0.01),
+    (story_loop, "HANDS_LOOK_SECONDS", 0.02), (orchestrator, "WAIT_TICK_SECONDS", 0.02), (pull_watch, "CI_LOOK_SECONDS", 0.01), (pull_watch, "NO_CI_SECONDS", 0.05), (pull_watch, "CI_STARTS_SECONDS", 0.05),
+):
+    mock.patch.object(module, name, value).start()
+os.environ.update(told)
+sys.exit(tell.main())
+"""
+
+
 class TestAsPrograms(HandCase):
     """With the real program of a hand, and CLIs that are programs too."""
 
     def setUp(self) -> None:
-        begins = hands._Process
+        begins, left = hands._Process, hands._Left
         super().setUp()
         there, bins = self.h.root / "there", self.h.root / "bin"
         there.mkdir()
@@ -936,7 +1131,7 @@ class TestAsPrograms(HandCase):
             (bins / name).chmod(0o755)
         self.there = there
         for patched in (
-            mock.patch.object(hands, "_Process", begins),
+            mock.patch.object(hands, "_Process", begins), mock.patch.object(hands, "_Left", left),
             mock.patch.dict("os.environ", {**self.h.env, "HOME": str(self.h.home), "PATH": f"{bins}{os.pathsep}{system_path()}", "OVERSEER_LIVE_MESSAGES": "off", "NO_COLOR": "1"}),
         ):
             patched.start()
@@ -966,10 +1161,9 @@ class TestAsPrograms(HandCase):
         [kept, *_] = [path for path in self.root.rglob(hands.SETTINGS_NAME) if path.parent.parent.name == hands.HANDS_DIR]
         self.assertEqual(kept.stat().st_mode & 0o077, 0)
 
-    def test_nothing_goes_on_without_the_run(self) -> None:
+    def sleeps(self) -> Tuple[hands.Hands, int]:
+        """A hand whose agent is in a long turn, and the process of that one."""
         (self.there / "sleeps").touch()
-        root = hands.hand_root(self.h.repo, 1)
-        assert root is not None
         story = self.book.add(PIER)
         self.book.choose(way="stories")
         many = hands.Hands(self.h.repo, self.h.ov._git_bytes)
@@ -977,8 +1171,71 @@ class TestAsPrograms(HandCase):
         [hand] = many.busy
         self.addCleanup(hand.program.end)
         self.assertTrue(wait_for(lambda: (self.there / "pid").exists(), 30), self.said())
-        [agent] = [int((self.there / "pid").read_text())]
+        return many, int((self.there / "pid").read_text())
+
+    def test_nothing_goes_on_without_the_run(self) -> None:
+        many, agent = self.sleeps()
+        [hand] = many.busy
         hand.program._proc.stdin.close()  # as when the run was killed
         self.assertTrue(wait_for(lambda: hand.is_over, 30), self.said())
         self.assertFalse(_pid_alive(agent))
         self.assertIn("The run is gone", self.said())
+
+    @unittest.skipUnless(os.name == "posix", "a program becomes another one")
+    def test_one_that_was_left_to_a_newer_version(self) -> None:
+        for how in ("ends", "is gone"):
+            with self.subTest(how):
+                (self.there / "pid").unlink(missing_ok=True)
+                before, agent = self.sleeps()
+                [left] = before.leave()
+                before.busy[0].program._proc.stdin.close()  # as the other program does, which has only the pipe that was left to it
+                after = hands.Hands(self.h.repo, self.h.ov._git_bytes)
+                after.take_over([left])
+                [hand] = after.busy
+                self.assertEqual((hand.number, hand.story, hand.is_over, hand.is_older), (1, left["story"], False, True))
+                self.assertFalse(wait_for(lambda: hand.is_over, 1.5), self.said())
+                self.assertTrue(_pid_alive(agent))
+                if how == "ends":
+                    after.stop()
+                else:
+                    os.close(left["pipe"])
+                    self.assertTrue(wait_for(lambda: _gone(left["pid"]), 30), self.said())
+                    self.assertIn("The run is gone", self.said())
+                self.assertTrue(wait_for(lambda: not _pid_alive(agent), 30))
+
+    @unittest.skipUnless(os.name == "posix", "a program becomes another one")
+    def test_a_run_becomes_the_newer_version_while_its_agents_work_on(self) -> None:
+        package, said, hold = self.root / "src" / "overseer", self.root / "said.txt", self.there.parent / "hold"
+        shutil.copytree(pathlib.Path(hands.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__"))
+        settings = {"verify_command": "true", "providers": {"claude": {"enabled": False}}}  # that one gets its prompt in another way
+        (self.h.repo / "overseer.json").write_text(json.dumps(settings), encoding="utf-8")
+        git(self.h.repo, "add", "overseer.json")
+        git(self.h.repo, "commit", "-qm", "chore: the checks")
+        git(self.h.repo, "push", "-q", "origin", "main")
+        for title in (PIER, BELL):
+            self.book.add(title, "it can be seen")
+        self.book.choose(way="stories")
+        hold.touch()
+        (self.root / "run.py").write_text(RUN.format(origin=str(self.h.origin)), encoding="utf-8")
+        paths = {"PYTHONPATH": os.pathsep.join((str(package.parent), str(pathlib.Path(__file__).resolve().parents[1])))}
+        with said.open("w") as out:
+            run = subprocess.Popen([sys.executable, str(self.root / "run.py"), str(self.h.repo), "--stories", "always"], env={**os.environ, **paths}, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+        self.addCleanup(run.wait, 30)
+        self.addCleanup(run.terminate)
+
+        def until(what: Callable[[], object]) -> None:
+            self.assertTrue(wait_for(lambda: bool(what()), 60), said.read_text(encoding="utf-8") + self.said())
+
+        told = lambda: live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME) or {}  # noqa: E731
+        turns = lambda: (self.there.parent / "turns").read_text().split() if (self.there.parent / "turns").exists() else []  # noqa: E731
+        until(lambda: len(turns()) == 2)
+        agents, first = turns(), package / "__init__.py"
+        first.write_text(re.sub(r"__version__ = .*", '__version__ = "99.1.0"', first.read_text(encoding="utf-8")), encoding="utf-8")
+        live.send_request(self.h.repo, "renew")
+        until(lambda: told().get("version") == "99.1.0" and len(told().get("hands") or []) == 2)
+        self.assertEqual((told()["pid"], run.poll(), [_pid_alive(int(pid)) for pid in agents]), (run.pid, None, [True, True]))
+        hold.unlink()
+        until(lambda: self.status() == {PIER: "done", BELL: "done"})
+        self.assertEqual(turns(), agents)  # nobody had to begin again
+        live.send_request(self.h.repo, "stop")
+        self.assertEqual((run.wait(60), told()["phase"], self.h.ov.store.read_lock()), (0, "idle", None), said.read_text(encoding="utf-8"))

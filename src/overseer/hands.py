@@ -15,12 +15,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Protocol, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Protocol, Set, Tuple
 
 from .copy_checks import CopyProblem, Git, make_copy, without_hooks
 from .live import LIVE_NAME, project_dir, read_json, send_request, take_requests, works_for
-from .providers import start_process, stop_process_tree
+from .providers import start_process, stop_orphan, stop_process_tree
 from .state import STATE_DIR_NAME, atomic_write_json, owner_is_running, private_dir
 from .team import job_of
 from .ui import plain_line
@@ -45,6 +46,9 @@ class Program(Protocol):
     def end(self) -> None:
         """At once, with whatever it started."""
 
+    def stays(self) -> Dict[str, int]:
+        """It works on when this process becomes another program, which gets it as `_Left` with this."""
+
 
 class _Process:
     def __init__(self, root: pathlib.Path, work: Dict[str, Any]) -> None:
@@ -65,11 +69,47 @@ class _Process:
             stop_process_tree(self._proc)
         self._close()
 
+    def stays(self) -> Dict[str, int]:
+        assert self._proc.stdin is not None
+        pipe = os.dup(self._proc.stdin.fileno())  # which nothing closes when this object is gone
+        os.set_inheritable(pipe, True)
+        return {"pid": self._proc.pid, "pipe": pipe}
+
     def _close(self) -> None:
         with contextlib.suppress(OSError):
             if self._proc.stdin:
                 self._proc.stdin.close()
         self._log.close()
+
+
+class _Left:
+    """One that this process began as the program that it was before. So it is a child of this process, and its pipe is still open."""
+
+    def __init__(self, pid: int, pipe: int) -> None:
+        self._pid, self._pipe = pid, pipe
+        self._code: Optional[int] = None
+        self._lock = threading.Lock()
+        os.set_inheritable(pipe, False)
+
+    def poll(self) -> Optional[int]:
+        with self._lock:
+            if self._code is None:
+                try:
+                    ended, status = os.waitpid(self._pid, os.WNOHANG)
+                    self._code = os.waitstatus_to_exitcode(status) if ended else None
+                except ChildProcessError:  # it was over before, and its exit code was taken then
+                    self._code = 1
+                if self._code is not None:
+                    os.close(self._pipe)
+            return self._code
+
+    def end(self) -> None:
+        if self.poll() is None:
+            stop_orphan(self._pid, lambda: self.poll() is None)
+
+    def stays(self) -> Dict[str, int]:
+        os.set_inheritable(self._pipe, True)
+        return {"pid": self._pid, "pipe": self._pipe}
 
 
 def hand_root(project: pathlib.Path, number: int) -> Optional[pathlib.Path]:
@@ -124,6 +164,7 @@ class Hand:
         self.story = 0
         self.program: Optional[Program] = None
         self.failed = 0
+        self.is_older = False  # its program is of the version before, and ends after its turn
         self.began = 0.0
         self.begun_at = self.since = 0.0  # what it told until `since` was passed on
 
@@ -202,6 +243,20 @@ class Hands:
         except OSError as exc:
             raise CopyProblem(f"it does not start: {exc}") from exc
 
+    def leave(self) -> List[Dict[str, Any]]:
+        """This process becomes another program, and these work on: what that one has to know of them, for `take_over`."""
+        return [{"hand": hand.number, "story": hand.story, "begun_at": hand.begun_at, "since": hand.since, "failed": hand.failed, **hand.program.stays()} for hand in self.busy if hand.program]
+
+    def take_over(self, left: Iterable[Mapping[str, Any]]) -> None:
+        for one in left:
+            root = hand_root(self._project, one["hand"])
+            if root is not None:
+                works_for(root, self._project)
+                hand = self._all[one["hand"]] = Hand(one["hand"], root)
+                hand.story, hand.begun_at, hand.since, hand.failed, hand.is_older = one["story"], one["begun_at"], one["since"], one["failed"], True
+                hand.began = time.monotonic() - (time.time() - hand.begun_at)
+                hand.program = _Left(one["pid"], one["pipe"])
+
     def _make(self, root: pathlib.Path, sha: str) -> None:
         if (root / ".git").exists() and self._run(root, "rev-parse", "--verify", "--quiet", "HEAD")[0]:
             return
@@ -225,6 +280,7 @@ class Hands:
             if hand.is_over:
                 hand.program = None
                 yield hand
+                hand.is_older = False
 
     def news(self) -> List[Tuple[Hand, Dict[str, Any]]]:
         """What they told since this was asked the last time, oldest first."""

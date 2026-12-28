@@ -220,7 +220,12 @@ It shows up when there is a new release on GitHub, and when the files of Oversee
 
 It changes nothing when the checkout has changes that are not committed, and the panel stays as it is when the new version does not start.
 
-**A run that goes on nonstop comes along:** it finishes its step, ends, and starts again with the new version. Cancel the pause, and it stays with the old one. Other runs, and those in a terminal, end with the version they began with.
+**A run that goes on nonstop comes along.** Nobody has to press Start again:
+
+- With several agents at the same time, no agent is interrupted. The checks that run now end first, and then the new version takes over. Each agent goes on with its turn, and has the new version from the next one on.
+- Otherwise the run finishes its step, ends, and starts again with the new version. So does every run on Windows.
+
+Pause or Stop ends the run as always, also while it waits for the new version. Runs with a number of steps, and those in a terminal, end with the version they began with.
 
 Overseer asks GitHub for the last release at most every 6 hours, and only while the panel runs. `OVERSEER_NO_UPDATE_CHECK=1` turns that off.
 

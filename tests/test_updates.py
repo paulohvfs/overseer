@@ -205,7 +205,11 @@ class TestTheRuns(UpdateCase):
         idle.runs = False
         self.assertEqual([p.name for p in self.updates.older_runs([*found, idle])], ["old"])
         told = self.told(*found)
-        self.assertEqual((told["kind"], told["to"], told["runs"]), ("runs", __version__, ["Old"]))
+        self.assertEqual((told["kind"], told["to"], told["runs"], told["meanwhile"]), ("runs", __version__, ["Old"], False))
+        beside = [{"hand": 1, "phase": "agent"}]
+        self.assertTrue(self.told(runs("renews", renews=True, hands=beside))["meanwhile"])
+        self.assertFalse(self.told(*found, runs("renews too", renews=True, hands=beside))["meanwhile"])  # one of them ends first
+        self.assertFalse(self.told(runs("alone", renews=True))["meanwhile"])  # it is at a step itself
 
     def go(self, *steps: Tuple[Dict[str, Any], bool], **live: Any) -> FakeProject:
         """What it does with a run that tells this, one look after the other, and whether it is there."""
@@ -224,10 +228,21 @@ class TestTheRuns(UpdateCase):
                 self.assertEqual(project.did, ["pause", begun])
                 self.assertEqual(self.updates._renewing(), {})
 
+    def test_one_whose_agents_work_on_becomes_the_new_version(self) -> None:
+        project = self.go(({}, True), ({"renewing": True}, True), ({"renewing": True}, True), ({"version": __version__, "renewing": None}, True), ({}, False), renews=True, stories=True)
+        self.assertEqual((project.did, self.updates._renewing()), (["renew"], {}))
+
+    def test_one_that_does_not_become_it_is_started_again(self) -> None:
+        project = self.go(({}, True), ({"renewing": True}, True), ({}, False), ({}, False), renews=True, stories=True)
+        self.assertEqual((project.did, self.updates._renewing()), (["renew", ("", None, True, "stories")], {}))
+
     def test_it_is_told_until_then_and_a_new_panel_knows(self) -> None:
-        project = self.go(({}, True))
-        self.updates = self.panel()
-        self.assertEqual((self.told(project)["kind"], self.told(project)["runs"]), ("renewing", [project.name.capitalize()]))
+        for renews in (False, True):
+            with self.subTest(renews=renews):
+                project = self.go(({}, True), renews=renews, hands=[{"hand": 1, "phase": "agent"}])
+                self.updates = self.panel()
+                told = self.told(project)
+                self.assertEqual((told["kind"], told["runs"], told["meanwhile"]), ("renewing", [project.name.capitalize()], renews))
 
     def test_the_user_has_the_last_word(self) -> None:
         cases: Dict[str, List[Tuple[Dict[str, Any], bool]]] = {
@@ -240,6 +255,10 @@ class TestTheRuns(UpdateCase):
             with self.subTest(name):
                 did = self.go(*steps).did
                 self.assertEqual(did, [] if name == "ended before" else ["pause"])
+                self.assertEqual(self.updates._renewing(), {})
+        for wish in ("pause", "stop"):
+            with self.subTest(meanwhile=wish):
+                self.assertEqual(self.go(({}, True), ({"renewing": True}, True), ({"renewing": False, "pausing": wish}, True), ({}, False), renews=True).did, ["renew"])
                 self.assertEqual(self.updates._renewing(), {})
 
     def test_one_that_does_not_hear_it_is_let_go(self) -> None:

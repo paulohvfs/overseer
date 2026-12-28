@@ -164,6 +164,7 @@ class DirGuard:
         self._held = False
         self.lock_depth = 0
         self.lock_payload: Dict[str, Any] = {}
+        self.leaves_lock = False
         # The state, and the texts of the copy in the git directory and of what the other worktrees read, as this
         # process last read or wrote them while it holds the repository lock.
         self.kept_state: Optional[Dict[str, Any]] = None
@@ -925,10 +926,15 @@ class OverseerStore:
                     with contextlib.suppress(OSError):
                         self.restore_gate()
                     guard.kept_state = None
+                    stays, guard.leaves_lock = guard.leaves_lock, False
                     # Somebody may have deleted the file, and another process have made its own.
-                    if self.read_lock() == guard.lock_payload:
+                    if not stays and self.read_lock() == guard.lock_payload:
                         with contextlib.suppress(OSError):
                             self.lock_path.unlink()
+
+    def leave_lock(self) -> None:
+        """This process becomes another Overseer, which takes the lock for its own. Until then nobody else gets in."""
+        self._guard.leaves_lock = True
 
     def _create_lock(self) -> Dict[str, Any]:
         payload = {

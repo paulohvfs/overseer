@@ -21,7 +21,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-from . import both_sides, copy_checks
+from . import __version__, both_sides, copy_checks
 from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
 from .config import told_of
 from .copy_checks import CheckRun, CopyChecks, CopyProblem
@@ -77,6 +77,7 @@ from .stories import (
     write_request,
 )
 from .ui import format_notice, format_rule, plain_line, supports_color
+from .updates import takes_over
 from .words import listed, name_of, plural, span
 
 if TYPE_CHECKING:
@@ -244,6 +245,7 @@ class StoryLoop:
         self._stood: object = None  # how everything was after the last round that only put a story off
         self._nothing_since = -1  # how many stories were done when nothing was left to plan
         self._hands = Hands(overseer.repo_root, overseer._git_bytes)
+        self._hands.take_over((overseer.taken_over or {}).get("hands", []))
         self._own = 0  # the story that the run builds itself
         self._told_alone = ""  # why one agent builds after the other all the same
         self._told_held = 0  # the story of the run that others wait for, once the user knows
@@ -264,10 +266,14 @@ class StoryLoop:
         """Builds one story, or with a nonstop run one after the other, epic after epic."""
         o = self.o
         self._options = {"max_steps": None, "auto_cross_review": auto_cross_review}
-        problem = self._problem()
+        self._show_hands()
+        problem, tries = self._problem(), 0
+        while problem and any(not hand.is_over for hand in self._hands.busy) and o._wait_for_next_round(SEND_AGAIN_SECONDS, problem, "network", "" if tries else None):
+            problem, tries = self._problem(), tries + 1  # a moment ago all was well, and they work on meanwhile
         if problem:
             o.loop_failed = True
             self._tell(f"No story was begun: {problem}", "error")
+            self._end_hands(at_once=False)
             return []
         if draw_header and supports_color(o.out):
             pf = o.preflight()
@@ -277,25 +283,45 @@ class StoryLoop:
         o.config.auto_push = pushes and not self.by_pull  # a pull request gets the story once, when it is approved
         o.others = lambda: at_work(o.repo_root, o.repo_root)
         went = False
-        self._show_hands()
+        if o.taken_over:
+            self._hands.ask("pause")  # each one takes the newer version after its turn: see `_take_from_hands`
+            busy = len(self._hands.busy)
+            self._tell(f"The run goes on with Overseer {__version__}", "ok", more=f"{plural(busy, 'agent works', 'agents work')} on, and {'' if busy == 1 else 'each '}takes it after its turn" if busy else "")
         try:
             self._go_on()
             went = True
         finally:
             self._ends = True
-            o.live.ends(f"{'Stopped' if o._stop_requested else 'Paused'}{o._asked}" if self._asked_to_end() else "")
-            self._end_hands(at_once=not went)
+            wanted = went and o._renewing and o._pause_requested
+            makes_room = wanted and takes_over()
+            if not makes_room:
+                if wanted:
+                    self._tell("The newer version begins once this run is over", about="wait")
+                o.live.ends(f"{'Stopped' if o._stop_requested else 'Paused'}{o._asked}" if self._asked_to_end() else "")
+                self._end_hands(at_once=not went)
             o.config.auto_push = pushes
             o._story = None
             self._line.stop()
             if self._copies:
-                self._copies.stop()
-            for watch in self._line.open:
-                self._tell(f"“{self._read(watch.story)['title']}” is {'in its pull request, and not merged yet' if watch.number else 'built, and its checks have not passed yet'}", more="The next run goes on with it")
-            begun = self.book.of_branch(o.current_branch())
-            if begun and begun["status"] == "doing":
-                self._tell(f"The checkout stays on {begun['branch']}, because “{begun['title']}” is not finished", more=f"The next run goes on with it. `git switch {begun['base']}` goes back")
+                self._copies.stop(but=self._hands.stories)
+            if makes_room:
+                self._take_from_hands()
+                o.left = {"from": __version__, "hands": self._hands.leave()}
+            else:
+                self._tell_what_is_left()
         return self._outcomes
+
+    def _tell_what_is_left(self) -> None:
+        for watch in self._line.open:
+            self._tell(f"“{self._read(watch.story)['title']}” is {'in its pull request, and not merged yet' if watch.number else 'built, and its checks have not passed yet'}", more="The next run goes on with it")
+        begun = self.book.of_branch(self.o.current_branch())
+        if begun and begun["status"] == "doing":
+            self._tell(f"The checkout stays on {begun['branch']}, because “{begun['title']}” is not finished", more=f"The next run goes on with it. `git switch {begun['base']}` goes back")
+
+    def checks_run_out(self) -> bool:
+        """For a newer version that is to take the place of this run: none begin any more. Returns whether those that run are over.
+        Not before they passed in a copy once: a turn waits for that, and the run ends after it."""
+        return not self._copies or not self.copy_is_known or self._copies.run_out()
 
     def _problem(self) -> str:
         """Why no story can be delivered as the user wants it, or ""."""
@@ -434,7 +460,10 @@ class StoryLoop:
         try:
             if place is None:
                 raise CopyProblem("there is no home directory to put it in")
-            self._copies = self._copies or CopyChecks(o.repo_root, place / COPIES_DIR, o._git_bytes, self._checks_told, Chosen(o.repo_root, self.book, self._computer_told))
+            self._copies = self._copies or CopyChecks(
+                o.repo_root, place / COPIES_DIR, o._git_bytes, self._checks_told, Chosen(o.repo_root, self.book, self._computer_told),
+                failed=[(s["id"], s["mends"]["built"], s["mends"]["printed"], s["mends"]["copy"]) for s in self.book.read()["stories"] if s["mends"] and s["mends"]["built"] and pathlib.Path(s["mends"]["printed"]).is_file()],
+            )  # fmt: skip
             self._copies.forget(number)
             self.book.update(number, unchecked=sha)
             with o._spinner("", "A copy of the project for the checks", stage="Check"):
@@ -849,7 +878,7 @@ class StoryLoop:
             elif story["built"] and story["stage"] == "later":
                 hand.failed = self._aside = 0
                 self.book.update(story["id"], hand=0, beside=not self._holds_up(story))  # what is on top of it comes after it, and is no news for it
-            elif not (self._asked_to_end() or self._ends):
+            elif not (self._asked_to_end() or self._ends or hand.is_older):  # that one ended for the newer version, which goes on with the story there
                 self._fell(hand, story)
         if done:
             self._show_hands()

@@ -34,7 +34,7 @@ from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisio
 from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .hands import WRITES_AT_ONCE, hand_roots, told_by
 from .history import Presence, done_since
-from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, take_requests
+from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, send_request, take_requests
 from .messages import HOW_TO_REPLY, MessageGone, Messages, as_instruction, replies_in
 from .preflight import PreflightReport, build_provider_env, email_of, forbidden_marker, identity_problem, run_preflight
 from .providers import (
@@ -391,6 +391,10 @@ class Overseer:
         self._story_loop: Optional[StoryLoop] = None
         self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
         self.hand = 0  # the number of this one, when it builds a story for a run in a worktree of its own
+        self.may_renew = False  # whether a newer version can take the place of this run, see `overseer.tell`
+        self._renewing = False  # the user wants that, and nothing that works now is cut off for it
+        self.left: Optional[Dict[str, Any]] = None  # what the newer one has to know, once this run made room for it
+        self.taken_over: Optional[Dict[str, Any]] = None  # what an older one left to this run
         self.others: Callable[[], Mapping[str, int]] = dict  # the agents that work now next to this one, for the same run: see `at_work`
         self._broke: Dict[str, float] = {}  # agents whose program ended without an answer, and when
         self._slow: Set[str] = set()  # those whose last review took longer than it may
@@ -2148,6 +2152,8 @@ class Overseer:
                 for request in requests:
                     with contextlib.suppress(Exception):  # the next request may be a /stop
                         self._serve_panel(request)
+                with contextlib.suppress(Exception):
+                    self._make_room()
 
         def after_reset() -> None:
             self._emit(format_notice("Codex had a free reset that was about to expire. It is used now, and the quota begins again", kind="ok", about="reset", color=supports_color(self.out)))
@@ -2158,7 +2164,7 @@ class Overseer:
             return [(self.config, {resets.PROVIDER: build_provider_env(resets.PROVIDER, self.config, base_env=self.base_env, home_dir=self.home_dir)}, after_reset)]
 
         self.live.start()
-        if not self.hand:  # the others may have some of them now
+        if not self.hand and self.taken_over is None:  # the others may have some of them now
             self.messages.run_begins(self._talk.ids)
         self.live.tell(messages=True)
         reader = threading.Thread(target=serve, name="overseer-panel-requests", daemon=True)
@@ -2171,7 +2177,13 @@ class Overseer:
             done.set()
             reader.join(timeout=2.0)
             self._panel_depth -= 1
-            self.live.end()
+            if self.left is None:
+                self.live.end()
+            else:
+                self.live.leave()
+                if self._stop_requested or not self._renewing:  # which the user asked for when this run had made room already
+                    with contextlib.suppress(OSError, ValueError):
+                        send_request(self.repo_root, "stop" if self._stop_requested else "pause")
 
     def _serve_panel(self, request: Dict[str, Any]) -> None:
         """One request of the panel, in the way of the same command typed in the terminal."""
@@ -2181,7 +2193,12 @@ class Overseer:
             return
         if kind in ("pause", "resume", "stop"):
             self.handle_live_line(f"/{kind}")
-            self.live.tell(pausing=kind if kind != "resume" else "")
+            self.live.tell(pausing=kind if kind != "resume" else "", renewing=self._renewing)
+        elif kind == "renew":
+            if self.may_renew and not (self._renewing or self._stop_is_requested()):
+                self._renewing = True
+                self.live.tell(renewing=True)
+                self._emit(format_notice("A newer version takes over once the checks that run now are over", kind="info", about="wait", more="The agents work on meanwhile", color=color))
         elif kind == "always":
             self.handle_live_line(f"/always {text}")
         elif request["about"]:  # it is among the messages already
@@ -2202,10 +2219,18 @@ class Overseer:
             self._emit(format_notice(f"Queued{to}, from the panel: {plain_line(text)}", kind="ok", color=color))
             self._redraw_spinner()
 
+    def _make_room(self) -> None:
+        """For the newer version that the user wants: as with a /pause, but only once no checks run, and those that build beside this run
+        do not hear of it (see `StoryLoop.run`)."""
+        if self._renewing and self._story_loop and self._story_loop.checks_run_out():
+            with self._live_lock:
+                self._pause_requested = self._pause_requested or self._renewing
+            self._wake.set()
+
     @property
     def _asked(self) -> str:
         """Who has it end. One that builds beside a run ends with that, which the user may not have asked for."""
-        return " with the run" if self.hand else ", as you asked"
+        return " with the run" if self.hand else " for the newer version" if self._renewing else ", as you asked"
 
     def _stop_is_requested(self) -> bool:
         with self._live_lock:
@@ -2214,8 +2239,7 @@ class Overseer:
     def _clear_stop_and_pause(self) -> None:
         """/stop and /pause are about what is running when they are typed, not about what comes next."""
         with self._live_lock:
-            self._stop_requested = False
-            self._pause_requested = False
+            self._stop_requested = self._pause_requested = self._renewing = False
 
     def _begin_turn(self) -> bool:
         """Opens the window in which /stop and /steer cancel the agent. Returns False when a /stop came
@@ -2428,7 +2452,7 @@ class Overseer:
 
         if name == "/pause":
             with self._live_lock:
-                self._pause_requested = True
+                self._pause_requested, self._renewing = True, False
             self._wake.set()
             self._emit(format_notice("Pausing after this step", kind="warn", about="wait", more="/resume goes on", color=color))
         elif name == "/resume":
@@ -2449,7 +2473,7 @@ class Overseer:
         elif name == "/stop":
             with self._live_lock:
                 self._stop_requested = True
-                self._pause_requested = True
+                self._pause_requested, self._renewing = True, False
                 # It also stops what was typed before it and has not run yet; what is typed after it is new work.
                 dropped = sum(1 for steer in self._immediate_steer if not self._id_of(steer))
                 self._immediate_steer.clear()
@@ -3411,7 +3435,7 @@ class Overseer:
                 guide = find_guide(self.config)
                 if guide.path and not guide.configured:
                     self._emit(format_notice(f"Following {plain_line(guide.path)}", kind="info", about="read", color=supports_color(self.out)))
-                self.live.tell(loop=True, goal="" if stories else goal[:2000], max_steps=max_steps, always=always, stories=stories)
+                self.live.tell(loop=True, goal="" if stories else goal[:2000], max_steps=max_steps, always=always, stories=stories, renews=self.may_renew)
                 self._story_loop = self.story_loop(self) if stories else None
                 self._did, self._last_of, self._steps, began, start = {}, {}, 0, self._now(), self.head_sha()
                 try:
@@ -3422,7 +3446,10 @@ class Overseer:
                         if begun:
                             self._emit(format_notice(f"This goes into {begun['branch']}, the branch of the story “{begun['title']}”", kind="warn", more=f"/stop and `git switch {begun['base']}` for another", color=supports_color(self.out)))
                         outcomes = self._run_rounds(goal, max_steps=max_steps, draw_header=draw_header, auto_cross_review=auto_cross_review)
-                    self._tell_end(outcomes, began, start, color=supports_color(self.out))
+                    if self.left is None:
+                        self._tell_end(outcomes, began, start, color=supports_color(self.out))
+                    else:
+                        self.store.leave_lock()
                     return outcomes
                 finally:
                     self._user_paths = None
@@ -3668,7 +3695,8 @@ class Overseer:
                         while not (self._story_loop and self._story_loop.may_send()):
                             self._wake.clear()
                             if not goes_on():
-                                self._emit(format_notice(f"{'It' if self.hand else 'The run'} ends here{self._asked}", kind="warn", color=color))
+                                if not self._renewing:  # then the run tells what comes of it
+                                    self._emit(format_notice(f"{'It' if self.hand else 'The run'} ends here{self._asked}", kind="warn", color=color))
                                 return False
                             left = deadline - time.monotonic()
                             if helped:
