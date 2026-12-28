@@ -80,6 +80,24 @@ class TestTheCopy(CopyCase):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
         self.assertEqual(oct(self.place.stat().st_mode & 0o777), "0o700")
 
+    def test_what_failed_stays_until_the_story_is_checked_again(self) -> None:
+        run = self.begin(1, self.base, "echo the lamp is off; seq 1 2000; echo why > made.txt; exit 3")
+        after = self.begin(2, self.commit(**{"b.txt": "b\n"}), "true")
+        self.assertEqual(self.over(run, after), [FAILED, PASSED])
+        self.assertTrue(wait_for(lambda: not after.place.parent.exists()))  # by then the other one would be gone too
+        printed, copy = map(pathlib.Path, run.left)
+        self.assertEqual((printed.read_text(encoding="utf-8").splitlines()[0], (copy / "made.txt").read_text(encoding="utf-8")), ("the lamp is off", "why\n"))
+        self.assertTrue(run.said.endswith("\n2000") and "lamp" not in run.said, run.said[:80])
+        again = self.begin(1, self.base, "true")
+        self.assertEqual(self.over(again), [PASSED])
+        self.assertTrue(wait_for(lambda: not any(self.place.iterdir()) and self.worktrees() == 1))
+
+    def test_what_failed_is_gone_when_the_run_ends(self) -> None:
+        run = self.begin(1, self.base, "exit 3")
+        self.assertEqual((self.over(run), run.printed.read_text(encoding="utf-8")), ([FAILED], ""))
+        self.checks.stop()
+        self.assertEqual((list(self.place.iterdir()), self.worktrees()), ([], 1))
+
     def test_another_worktree_and_another_repository_stay_out(self) -> None:
         git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / "deps/trees/one"))
         self.write(**{"other/x.txt": "x\n"})

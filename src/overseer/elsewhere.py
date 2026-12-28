@@ -36,7 +36,6 @@ ASK_SECONDS = 40.0
 SEND_SECONDS = 1200.0  # the first time it is all of the history
 LOOK_SECONDS = 1.0
 POLL_SECONDS = 0.2
-MAX_SAID = 2000
 MAX_NAME = 24
 # How to come from the shell that answers to one where the checks can run: it is one, or Windows has Linux in it, or only Git.
 HERE = "here"
@@ -72,7 +71,7 @@ exec 3<&-
 wait $job
 code=$(cat "$here/code") || code=none
 kill -KILL $watch -$job 2>/dev/null
-tail -c 20000 "$here/said"
+tail -c 1000000 "$here/said"
 echo
 echo "overseer-$2 $code"
 """
@@ -233,7 +232,7 @@ class Place:
         return True
 
     def run(self, sha: str, limit: float, unwanted: Callable[[], bool]) -> Optional[Tuple[str, str]]:
-        """What came of the checks: "exit N", LATE or "", and the end of what they printed. None when they were stopped."""
+        """What came of the checks: "exit N", LATE or "", and what they printed. None when they were stopped."""
         mark = secrets.token_hex(8)
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:
             proc = start_process(_command(self.computer.address, self._words("run.sh", sha, mark)), stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT)
@@ -243,14 +242,14 @@ class Place:
             out.seek(0)
             said, _, last = strip_control(out.read()).rstrip().rpartition("\n")
         if ended == TOO_LATE:
-            return LATE, f"{said}\n{last}".strip()[-MAX_SAID:]
+            return LATE, f"{said}\n{last}".strip()
         if not last.startswith(f"overseer-{mark} "):
             raise Unreachable(_why(last) if ended == 255 else "the connection ended before the checks did")
         code = last.split()[1]
         if not code.isdigit():
             self._written = ""
             raise Unreachable("git could not make the folder what the commit has" if code == "git" else "the checks did not run to their end there")
-        return "" if code == "0" else f"exit {code}", said.strip()[-MAX_SAID:]
+        return "" if code == "0" else f"exit {code}", said.strip()
 
 
 class Chosen:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Callable, Collection, List, NamedTuple, Optional
+from typing import Callable, Collection, List, NamedTuple, Optional, Tuple
 
 from .copy_checks import FAILED as NOT_PASSED, STOPPED, CheckRun
 from .forge import Check, ForgeError, GitHub, Pull
@@ -33,7 +33,8 @@ class Verdict(NamedTuple):
     pull: Optional[Pull] = None
     no_ci: bool = False
     never_began: bool = False  # GitHub ran no CI on it, though there is one
-    said: Optional[str] = None  # what the checks printed that failed in the copy, before CI had it
+    said: Optional[str] = None  # the end of what the checks printed that failed in the copy, before CI had it
+    left: Tuple[str, str] = ("", "")  # see `CheckRun.left`
 
 
 class PullWatch:
@@ -104,7 +105,7 @@ class PullWatch:
         if self._commented():
             return Verdict(COMMENTS)
         if self.checks and self.checks.state == NOT_PASSED:
-            return Verdict(FAILED, said=self.checks.said)
+            return Verdict(FAILED, said=self.checks.said, left=self.checks.left)
         return Verdict(CHANGED) if self.checks and self.checks.state == STOPPED else None
 
     def _look(self) -> Optional[Verdict]:

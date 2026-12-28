@@ -34,6 +34,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- An agent that fixes failed checks can read all that they said. The copy that they ran in stays until the story is checked again, with the logs and pictures that they wrote into it, and all that they printed is in a file beside it. The agent got only the last lines, and everything else was deleted, so it had to run the checks again to see what failed.
 - A file that is not committed, and that the branch of a story has too, no longer ends the run. When both are the same, such as one that a tool of an agent wrote into the wrong folder, the run goes on. When they differ, only that story waits for you, and it names the file.
 - When a run ends or pauses while other agents work, such as for an update, each one ends its turn, however long that takes. After 30 minutes it was stopped, and its turn was lost.
 - When a run ends by itself while other agents work, you get the alert, with the reason. It came out as "Paused, as you asked", so no alert was sent.

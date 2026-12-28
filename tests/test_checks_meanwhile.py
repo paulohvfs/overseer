@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import time
 import unittest
 from typing import Any, Callable, Dict, List
@@ -168,10 +169,18 @@ class TestChecksMeanwhile(StoryCase):
     def test_nothing_that_fails_gets_a_pull_request(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         self.checks("if [ -e light-the-pier.txt ] && [ ! -e mended.txt ]; then echo the lamp is off; exit 4; fi")
-        self.when[PIER] = lambda: (self.h.repo / "mended.txt").write_text("1\n", encoding="utf-8") if self.built().count(PIER) > 1 else None
+        left: List[str] = []
+
+        def mends() -> None:
+            if self.built().count(PIER) > 1:
+                (self.h.repo / "mended.txt").write_text("1\n", encoding="utf-8")
+                printed, copy = re.findall(r"`(/[^`]*/copies/[^`]*)`", self.h.prompts[-1][2])
+                left.extend([pathlib.Path(printed).read_text(encoding="utf-8"), *sorted(one.name for one in pathlib.Path(copy).glob("*-*.txt"))])
+
+        self.when[PIER] = mends
         self.go(always=True)
         self.all_done(PIER, BELL)
-        self.assertEqual(self.built().count(PIER), 2)
+        self.assertEqual((self.built().count(PIER), left[:2]), (2, ["the lamp is off\n", "light-the-pier.txt"]))
         again = [text for _p, role, text in self.h.prompts if role.startswith("implement") and "nothing beyond it" in text and title_in(text) == PIER][1]
         self.assertIn("the checks do not pass", again)
         self.assertIn("the lamp is off", again)

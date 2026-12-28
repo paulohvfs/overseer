@@ -148,10 +148,10 @@ You choose it on the Settings page of the panel, and it is remembered for the pr
 
 If your CI runs the same commands as your `verify_command`, one of the two is enough. A repository without CI for pull requests has the checks on this computer as its gate: nothing is merged before they passed.
 
-**In a copy.** The copy has the commit of the story, and what Git ignores as it was then, such as installed packages and `.env`. So nothing is installed again. It is made in the private folder of Overseer for the project, and removed when the checks are over.
+**In a copy.** The copy has the commit of the story, and what Git ignores as it was then, such as installed packages and `.env`. So nothing is installed again. It is made in the private folder of Overseer for the project, and removed when the checks are over. One that failed stays until the story is checked again or the run ends.
 
 - The checks of one story run at a time. When several wait and each is built on the one before, the last one is checked for all of them. If that fails, each is checked by itself.
-- When the checks fail, the end of what they printed goes to an agent, as when they fail in the project. The stories on top of that one are checked again after the fix.
+- When the checks fail, the end of what they printed goes to an agent, as when they fail in the project. It also gets where all of it is, and where the copy is, to read the logs that the checks wrote there. When they ran on another computer, only what they printed is here. The stories on top of that one are checked again after the fix.
 - The first time, the agents wait until the checks passed in the copy once. If they fail there and pass in the project, something depends on the folder it is in: they go on running in the project, and Overseer says so. "Try a copy again" on the Settings page gives it another chance.
 - Checks that use something outside the folder, such as a database or a fixed port, share it with the agent that builds meanwhile. Leave those in the project, or give each folder its own. A tool that was installed with the full path of the project may look at the project and not at the copy.
 - It is for pull requests that Overseer opens on GitHub. Otherwise, or when the command has `{plan}` or `{task}`, the checks run in the project.

@@ -999,7 +999,7 @@ class StoryLoop:
                         return "aside" if self._set_aside(story, f"{why} after {plural(MAX_CI_FIXES, 'fix', 'fixes')}", []) else "stopped"
                     fixes += 1
                     if back.said is not None:
-                        turns.extra = checks_problem(o.config.verify_command, back.said)
+                        turns.extra = checks_problem(o.config.verify_command, back.said, *back.left)
                         self._tell("The checks do not pass. It goes back to an agent", "warn", about="back")
                     elif failed:
                         self._room = IN_CI_AFTER_A_FIX
@@ -1849,7 +1849,7 @@ class StoryLoop:
             return self._finish(story), None
         checks = self._checks_of(story) if story["unchecked"] and not self.checks_in_ci else None
         if checks and checks.state == copy_checks.FAILED and self._is_its_own(story):
-            return "", Verdict(FAILED, said=checks.said)
+            return "", Verdict(FAILED, said=checks.said, left=checks.left)
         if checks and checks.state != copy_checks.PASSED:
             watch = self._watch(self.book.update(story["id"], stage="checks"), comments, checks)
             watch.fixes = fixes

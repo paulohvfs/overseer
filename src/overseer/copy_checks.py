@@ -1,7 +1,8 @@
 """The checks of a story in a copy of the project, while the agents go on in the checkout.
 
 The copy is a worktree of the commit, with what git ignores as it is in the checkout: installed packages, caches, local settings. It
-is outside the repository, and gone when the checks are over. Nothing in here changes the checkout.
+is outside the repository, and gone when the checks are over. One that failed stays until the story has new checks, with all that they
+printed beside it: an agent looks there for the reason. Nothing in here changes the checkout.
 
 The user may have them run on another computer, or on all of them. The copy is made all the same: when one does not answer, or the
 user takes the checks back, they begin here at once.
@@ -19,7 +20,6 @@ import pathlib
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -35,6 +35,7 @@ POLL_SECONDS = 0.2
 LOOK_SECONDS = 1.0
 COPY_SECONDS = 120.0
 MAX_SAID = 2000
+PRINTED_NAME = "printed.txt"  # all of it, beside the copy
 CLONE_NOFOLLOW = 1
 
 Git = Callable[..., "subprocess.CompletedProcess[bytes]"]
@@ -64,6 +65,15 @@ class CheckRun:
     @property
     def over(self) -> bool:
         return self.state in (PASSED, FAILED, STOPPED)
+
+    @property
+    def printed(self) -> pathlib.Path:
+        return self.place.parent / PRINTED_NAME
+
+    @property
+    def left(self) -> Tuple[str, str]:
+        """Where all is that they printed, and the copy as they left it. On another computer there is none that an agent could read."""
+        return str(self.printed), "" if self.on else str(self.place)
 
 
 class _Job:
@@ -168,12 +178,14 @@ class CopyChecks:
         make_copy(self._git, self._repo, place, sha)
         return place
 
-    def _remove(self, run: CheckRun) -> None:
+    def _remove(self, run: CheckRun, *, but_what_it_printed: bool = False) -> None:
         if run.there:
             run.there = False
             self._run_git("worktree", "remove", "--force", str(run.place))
-            shutil.rmtree(run.place.parent, ignore_errors=True)
+            shutil.rmtree(run.place, ignore_errors=True)
             self._run_git("worktree", "prune")
+        if not but_what_it_printed:
+            shutil.rmtree(run.place.parent, ignore_errors=True)
 
     # --- In the background
 
@@ -205,7 +217,9 @@ class CopyChecks:
             done = [run for run in self._runs if (run.over or run.unwanted) and run not in busy]
             self._runs = [run for run in self._runs if not run.unwanted or run in busy]
         for run in done:
-            self._remove(run)
+            failed = run.state == FAILED and not run.unwanted
+            if not failed or run.on:
+                self._remove(run, but_what_it_printed=failed)
 
     def _has(self, sha: str, other: str) -> bool:
         return self._run_git("merge-base", "--is-ancestor", other, sha)[0]
@@ -332,14 +346,16 @@ class CopyChecks:
 
     def _there(self, run: CheckRun, place: Place, stop: Callable[[], bool]) -> Optional[Tuple[str, str]]:
         came = place.run(run.sha, run.limit, stop) if place.send(run.sha, run.command, stop) else None
-        return came and (self._late(run) if came[0] == LATE else came[0], came[1])
+        if came and came[0]:
+            run.printed.write_text(came[1], encoding="utf-8")
+        return came and (self._late(run) if came[0] == LATE else came[0], came[1][-MAX_SAID:])
 
     def _here(self, run: CheckRun, stop: Callable[[], bool]) -> Optional[Tuple[str, str]]:
         """Why they failed or "", and the end of what they printed. None when they were stopped."""
         went, said = self._run_git("-C", str(run.place), "reset", "--hard", "--quiet", run.sha, timeout=COPY_SECONDS)
         if not went:
             raise CopyProblem(said or "git did not fill the copy")
-        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:  # no pipe: a process that they leave behind would hold it open
+        with run.printed.open("w+", encoding="utf-8", errors="replace") as out:  # no pipe: a process that they leave behind would hold it open
             proc = start_process(run.command, shell=True, cwd=str(run.place), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
             deadline, late, look, stopped = time.monotonic() + run.limit, False, 0.0, False
             try:

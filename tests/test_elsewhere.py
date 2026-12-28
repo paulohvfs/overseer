@@ -304,8 +304,10 @@ class TestSwitch(ChecksCase):
 
     def test_once_they_passed_there_they_can_fail_there(self) -> None:
         self.book.choose(on="PC")
-        run = self.begin("echo broken; exit 4", there=True)
-        self.assertEqual((self.over(run), run.failure, run.said), ((FAILED, "PC", ["PC"]), "exit 4", "broken"))
+        run = self.begin("echo broken; seq 1 9000; exit 4", there=True)
+        self.assertEqual((self.over(run), run.failure, run.said[-5:]), ((FAILED, "PC", ["PC"]), "exit 4", "\n9000"))
+        self.assertTrue(wait_for(lambda: not run.place.exists()))  # nothing ran in it
+        self.assertEqual((run.left, run.printed.read_text(encoding="utf-8").split()[::9000]), ((str(run.printed), ""), ["broken", "9000"]))
 
     def test_one_that_was_removed(self) -> None:
         self.book.choose(on="PC")
