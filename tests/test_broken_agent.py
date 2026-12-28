@@ -188,10 +188,9 @@ class TestTheRestWithTwo(HandCase):
         self.plans = [a_plan(*TITLES)]
         self.verdicts = ["REJECTED"] * 40
         self.in_background()
-        self.assertTrue(wait_for(lambda: "3 stories in a row could not be finished. Next try at" in self.h.notices(), 90.0), self.h.notices())
+        self.assertTrue(wait_for(lambda: "3 stories in a row could not be finished. Next try at" in self.h.notices() and self.phase() == "waiting", 90.0), self.h.notices())
         waiting = [title for title, status in self.status().items() if status == "waiting"]
         self.assertIn(len(waiting), (3, 4))  # the other one was at work already
-        self.assertEqual(self.phase(), "waiting")
 
     def test_questions_do_not_stop_them(self) -> None:
         self.plans = [a_plan(*TITLES)]
