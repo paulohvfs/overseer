@@ -103,6 +103,8 @@ class StoryTurns:
         self.comments = Comments(book, number)
         self.extra = ""  # what CI said
         self.only_joins = False  # it is built, and has only to be brought together with another story
+        self.approved = ""  # the commit with the story that passed its review before that
+        self.both: List[str] = []  # the files that both changed
         self.result, self.why = "", ""  # built, asks or failed
         self._failures = 0
 
@@ -165,6 +167,11 @@ class StoryTurns:
         for idea in new:
             of = next((f" for “{s['title']}”" for s in self._book.read()["stories"] if s["id"] == idea["part_of"]), "")
             self._overseer._emit(format_notice(f"An idea from {name_of(provider)}{of}: {idea['title']}", kind="info", about="idea", more="/stories ideas", color=supports_color(self._overseer.out)))
+
+    def brings_together(self, said: str, both: List[str], built: str) -> None:
+        """The next turn does that, from here. `built` is the commit with the story as it was, or "" when it was not built yet."""
+        self.extra, self.only_joins, self.both = said, self.only_joins or bool(built), both
+        self.approved = built if self._story()[1]["reviewed_by"] else ""
 
     def waits_for_review(self, sha: str) -> None:
         """From here on only its review is missing, until there is a verdict."""
@@ -715,7 +722,10 @@ class StoryLoop:
             return None
         return (self._hands.free(), story) if story else None
 
-    def _joined_by_a_hand(self, story: Story, title: str, files: List[str]) -> bool:
+    def _clash(self, title: str, both: List[str]) -> str:
+        return conflict_beside(title, both) if title else conflict_with(self._base, both)
+
+    def _joined_by_a_hand(self, story: Story, title: str, turns: StoryTurns) -> bool:
         """Two stories changed the same places, and an agent brings that together. In the checkout everything else that is built would
         wait for it, so it does that in a worktree when there are more agents. The commit with the markers is made already."""
         o = self.o
@@ -723,7 +733,7 @@ class StoryLoop:
             return False
         data = self.book.read()
         number = self._hands.free([s["hand"] for s in data["stories"] if s["hand"]])
-        self.book.update(story["id"], built="", stage="", leaves=[], joins={"title": title, "files": files}, hand=number if number <= data["agents"] else self._hands.free())
+        self.book.update(story["id"], built="", stage="", leaves=[], joins={"title": title, "files": turns.both, "approved": turns.approved}, hand=number if number <= data["agents"] else self._hands.free())
         return True
 
     def _too_many_wait(self, story: Story) -> bool:
@@ -993,7 +1003,8 @@ class StoryLoop:
                 story = self._read(story["id"])
                 if story["joins"]:
                     title, both = story["joins"]["title"], story["joins"]["files"]
-                    turns.extra, turns.only_joins = conflict_beside(title, both) if title else conflict_with(self._base, both), True
+                    turns.only_joins = True
+                    turns.brings_together(self._clash(title, both), both, story["joins"]["approved"])
                 elif self.by_pull and story["upon"]:
                     if not self.book.goes_before(story["id"]) and not o._dirty_agent_paths():
                         result, both = self._leave_what_is_under(story, turns)
@@ -1008,11 +1019,11 @@ class StoryLoop:
                     elif not both and story["built"] == at and o.head_sha() != at and not turns.extra:  # nor is it for another review
                         story = self._goes_on_as(story, o.head_sha())
                     if both:
-                        turns.extra, turns.only_joins = conflict_with(self._base, both), turns.only_joins or bool(story["built"])
+                        turns.brings_together(self._clash("", both), both, story["built"] or turns.approved)
                 opened |= self._there_before()  # what came in with the work of others is not asked by this one
                 in_copy = bool(back and back.said is not None)
                 back = None
-                if both and turns.only_joins and turns.extra and self._joined_by_a_hand(story, title, both):
+                if both and turns.only_joins and turns.extra and self._joined_by_a_hand(story, title, turns):
                     return "later" if self._home() else "stopped"
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
                     self.book.update(story["id"], built="", stage="", leaves=[])
@@ -1050,7 +1061,7 @@ class StoryLoop:
                     self.book.opened_by(story["id"], [*map(_question_digest, left)])
                     if o._pause_requested and not o.hand:
                         return "stopped"  # the next run delivers it
-                turns.extra, turns.only_joins, title = "", False, ""
+                turns.extra, turns.only_joins, turns.approved, title = "", False, "", ""
                 if turns.comments.waiting():
                     back = Verdict(COMMENTS)
                     continue
@@ -1063,9 +1074,10 @@ class StoryLoop:
                     return self._deliver(story, turns.comments, fixes)[0]
                 story = self._on_top_of_the_last(self._beside_what_is_merged(story))
                 if story["beside"] or self._clashes(story):
+                    built = story["built"]
                     story, both, title = self._join(story)
                     if both:
-                        turns.extra, turns.only_joins = conflict_beside(title, both) if title else conflict_with(self._base, both), True
+                        turns.brings_together(self._clash(title, both), both, built)
                         continue
                 line = self._line.open
                 first = self._before(story)
@@ -1227,7 +1239,7 @@ class StoryLoop:
             self._goes_on_as(story, made)
         if merged:
             if both:
-                turns.extra, turns.only_joins = conflict_with(self._base, both), approved
+                turns.brings_together(self._clash("", both), both, work if approved else "")
             self._tell(f"“{title}” is merged, and {story['branch']} goes on from there" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
         else:
             turns.extra = without(title, self._base, both)

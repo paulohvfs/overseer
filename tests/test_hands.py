@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -397,6 +398,19 @@ class TestHands(HandCase):
         self.all_done(PIER, BELL, LAMP)
         self.assertEqual((merged, str(self.h.repo) in places), ([True], False))
         self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
+        first, again = (asked for asked in self.h.review_prompts() if title_in(asked) == BELL)
+        self.assertNotIn("What was approved already", first)
+        approved = re.search(r"as it was at `(\w+)`.*both had changed `NOTES\.txt`", again)
+        self.assertIsNotNone(approved, again)
+        self.assertEqual(git(self.h.repo, "show", f"{approved[1]}:NOTES.txt"), BELL)
+
+    def test_what_nobody_reviewed_before_is_judged_whole_when_it_was_brought_together(self) -> None:
+        save_team(self.h.repo, Team(False))
+        self.clash(lambda _h: save_team(self.h.repo, Team(True)) or True)
+        self.go(always=True)
+        self.assertTrue(self.h.review_prompts())
+        self.all_done(PIER, BELL, LAMP)
+        self.assertFalse([asked for asked in self.h.review_prompts() if "What was approved already" in asked])
 
     def test_after_a_stop_two_stories_are_brought_together_where_that_was_begun(self) -> None:
         def meets(h: Harness) -> bool:
@@ -408,7 +422,8 @@ class TestHands(HandCase):
         places = self.clash(meets)
         self.go(always=True)
         bell = next(s for s in self.book.read()["stories"] if s["title"] == BELL)
-        self.assertEqual((bell["status"], bell["joins"], bell["hand"] > 0), ("doing", {"title": "", "files": ["NOTES.txt"]}, True))
+        self.assertEqual((bell["status"], bell["joins"], bell["hand"] > 0), ("doing", {"title": "", "files": ["NOTES.txt"], "approved": bell["joins"]["approved"]}, True))
+        self.assertEqual(git(self.h.repo, "show", f"{bell['joins']['approved']}:NOTES.txt"), BELL)
         self.go(always=True)
         self.all_done(PIER, BELL, LAMP)
         self.assertEqual((len(places), len(set(places)), str(self.h.repo) in places), (2, 1, False))

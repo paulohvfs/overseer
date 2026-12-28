@@ -318,7 +318,7 @@ def _story(raw: Any) -> Optional[Story]:
     # It was brought together with another story, by its title, or with the base. These files have the conflict markers still, and
     # an agent in the worktree of `hand` takes them out.
     joins = raw.get("joins")
-    story["joins"] = {"title": str(joins.get("title") or ""), "files": [str(name) for name in joins["files"]]} if isinstance(joins, dict) and isinstance(joins.get("files"), list) else None
+    story["joins"] = {"title": str(joins.get("title") or ""), "files": [str(name) for name in joins["files"]], "approved": str(joins.get("approved") or "")} if isinstance(joins, dict) and isinstance(joins.get("files"), list) else None
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
     # The story that its branch was made on top of, before that one was merged, and the commit. `made` is what GitHub has

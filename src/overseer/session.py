@@ -7,6 +7,7 @@ import copy
 import dataclasses
 import os
 import pathlib
+import shlex
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -353,12 +354,14 @@ SEEN_RULE = (
 
 
 def build_review_request(
-    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", left: Sequence[str] = (), extra_rule: str = "", said: Sequence[str] = ()
+    *, task: str, target: str, task_done: bool, plan_file: str = "", previous_findings: str = "", left: Sequence[str] = (), extra_rule: str = "", said: Sequence[str] = (),
+    approved: str = "", both: Sequence[str] = (),
 ) -> str:
     """What a cross-review turn is asked: the target, the task to judge it against, and the verdict line.
 
     `task_done` is false while more steps of the task are to come: a reviewer that does not know it would
-    reject every step for what the next ones bring.
+    reject every step for what the next ones bring. `approved` is a commit in the target that passed a review already,
+    before it was brought together with other work that had changed the files `both` too.
     """
     if task_done:
         scope = "No further step is planned: a part of the task that is missing is a defect."
@@ -366,6 +369,7 @@ def build_review_request(
         scope = "It is done in steps and more are to come: a part that is not there yet is not a defect, but what is there has to be right."
     parts = [
         f"Review {target}.",
+        "Your approval releases all of it." if approved else
         "That is everything no gate has approved yet, and your approval releases all of it: it may include commits of earlier steps, with other goals, and fixes to them.",
         "",
         "### Task the author was given",
@@ -379,12 +383,20 @@ def build_review_request(
         parts.extend(["", "### What the user said while it was done", "It is part of the specification, and where it differs from the task it counts:", "", _quoted("\n".join(said))])
     if plan_file:
         parts.extend(["", f"Plan file of the step: `{plan_file}`"])
+    if approved:
+        parts.extend([
+            "",
+            "### What was approved already",
+            f"A reviewer approved this work as it was at `{approved}`. After that it was brought together with other work, and both had changed {', '.join(f'`{name}`' for name in both)}. "
+            f"Judge what is new since: `git log --first-parent {approved}..HEAD`, and `git diff {approved} -- {' '.join(map(shlex.quote, both))}`. Check that both sides are complete and right together. "
+            "Do not go through the rest again: what is older sends the work back only when it is Critical.",
+        ])
     if previous_findings.strip():
         parts.extend(
             [
                 "",
                 "### Findings of the previous review",
-                "The author was asked to fix them. Check each one, and then the whole target again:",
+                f"The author was asked to fix them. Check each one{'' if approved else ', and then the whole target again'}:",
                 "",
                 _quoted(previous_findings),
             ]

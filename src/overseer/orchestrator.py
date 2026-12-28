@@ -1495,6 +1495,13 @@ class Overseer:
             parts.append("the uncommitted changes in the working tree (`git status`, `git diff`)")
         return " and ".join(parts) or f"commit `{tip}`"
 
+    def _approved_before(self, tip: str) -> Dict[str, Any]:
+        """What of a story passed its review before it was brought together with other work, for the next reviewer."""
+        story = self._story
+        if not (story and story.only_joins and story.approved and story.approved != tip and self._is_settled(story.approved, tip)):
+            return {}
+        return {"approved": story.approved, "both": story.both}
+
     def _settle_lost_records(self) -> None:
         """Gives a branch to what has none: the single base an older version kept for the repository, and
         the doubt that a lost state file leaves."""
@@ -3875,6 +3882,7 @@ class Overseer:
                                         previous_findings=findings,
                                         left=self._story.left() if self._story else (),
                                         said=said_meanwhile,
+                                        **self._approved_before(judged_sha),
                                     ),
                                     role=rev_role, authors=authors, sent_back_by=sent_back_by, wanted=review_wanted, color=color,
                                 )  # fmt: skip
