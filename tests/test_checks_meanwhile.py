@@ -288,6 +288,21 @@ class TestChecksMeanwhile(StoryCase):
         self.all_done(PIER)
         self.assertEqual((self.built(), len(self.h.review_prompts()), len(self.looked())), ([PIER], 1, 2))
 
+    def test_what_passed_before_a_run_began_again_goes_before_other_work(self) -> None:
+        self.plans = [a_plan(PIER)]
+        self.checks(self.held())
+        thread = self.in_background()
+        self.assertTrue(wait_for(lambda: self.phase() == "verify" and self.live("cause") == "checks", 60), self.h.notices())
+        self.h.ov.handle_live_line("/stop")
+        thread.join(30)
+        self.go_on.touch()
+        self.book.update(1, unchecked="")
+        self.book.update(self.book.add(BELL)["id"], status="doing", began=1.0)  # which was begun before it
+        self.checks()
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(self.opened, [f"{PIER} after 1", f"{BELL} after 2"])
+
     def test_when_nothing_is_to_be_fixed_they_run_once_more_here(self) -> None:
         self.plans = [a_plan(PIER)]
         self.checks(f"test \"$(pwd -P)\" = '{self.h.repo.resolve()}'")

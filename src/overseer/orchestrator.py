@@ -53,7 +53,7 @@ from .providers import (
     stop_process_tree,
 )
 from .quotas import UNTOLD_PAUSE_SECONDS, ProviderQuota, collect_all_quotas
-from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
+from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider, slower
 from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
 from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start, worktrees_at
@@ -1819,7 +1819,7 @@ class Overseer:
             turn = self._unmeasured.get(name)
             if turn and quota.read_at is not None and quota.read_at >= turn.ended - costs.JUST_BEFORE_SECONDS and self._unmeasured.pop(name, None):
                 costs.learn(account, turn, windows)
-            quota.costs, quota.lately = costs.usual(account), costs.lately(account)
+            quota.costs, quota.lately, quota.seconds = costs.usual(account), costs.lately(account), costs.seconds(account)
         return quotas
 
     def current_route(self, quotas: Dict[str, ProviderQuota], now: float) -> Tuple[RouteDecision, RouteDecision]:
@@ -2512,6 +2512,16 @@ class Overseer:
         """The agents that go last for a while. It is no limit: when nobody else can work, one of them is tried again."""
         return {name for name, at in self._broke.items() if self._now() - at < BROKEN_SECONDS}
 
+    def _too_slow_now(self, role: str, quotas: Dict[str, ProviderQuota], told: Dict[str, ProviderQuota], authors: Iterable[str]) -> Set[str]:
+        """Who goes last because the turn is only to bring two stories together: that is little work, and the stories after it
+        wait. An author that is slow goes last too, as long as somebody is left to review what another one writes in it."""
+        if not (self._story and self._story.only_joins) or job_of(role) != "build":
+            return set()
+        slow, wrote = slower(quotas, "build"), set(authors)
+        quick = {name for name, q in quotas.items() if q.eligible} - slow
+        review = {name for name, q in load_team(self.repo_root).quotas_for("review", told).items() if q.eligible} - wrote
+        return slow if any(review - {name} for name in quick) else slow - wrote
+
     def _pick_author(
         self, role: str, quotas: Dict[str, ProviderQuota], authors: List[str], *, tried: Iterable[str] = (), now: float
     ) -> RouteDecision:
@@ -2529,6 +2539,7 @@ class Overseer:
         pinned: str,
         preferred: Iterable[str],
         now: float,
+        slow: AbstractSet[str] = frozenset(),
     ) -> Tuple[Optional[str], str]:
         profile = get_specialist(role)
         # An excluded one needs no notice: its failure, or its part in the work under review, was already told.
@@ -2545,12 +2556,12 @@ class Overseer:
                 why = "this turn needs to look at pictures, and it cannot"
             self._emit(format_notice(f"You pinned {name_of(pinned)}, but it cannot take this turn: {plain_line(why)}", kind="warn", color=supports_color(self.out)))
         broken = self._broken()
-        first = {name: quotas[name] for name in preferred if name in quotas and name not in broken}
+        first = {name: quotas[name] for name in preferred if name in quotas and name not in broken | slow}
         if first:
             decision = select_provider(role, first, exclude=excluded, now=now)
             if decision.provider:
                 return decision.provider, f"author of the work that waits for approval, {decision.reason}"
-        for others in (self.others() | broken, broken, set()):  # one agent can work in two places, when nobody else can
+        for others in (self.others() | broken | slow, broken | slow, broken, set()):  # one agent can work in two places, when nobody else can
             decision = select_provider(role, quotas, exclude={*excluded, *others}, now=now)
             if decision.provider:
                 break
@@ -2693,6 +2704,7 @@ class Overseer:
                         pinned=pinned,
                         preferred=prefer_providers,
                         now=self._now(),
+                        slow=self._too_slow_now(effective_role, quotas, told, prefer_providers),
                     )
                     if authors and not prov:
                         decision = self._pick_author(effective_role, quotas, authors, tried=tried, now=self._now())

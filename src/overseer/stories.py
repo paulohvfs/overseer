@@ -690,13 +690,14 @@ class StoryBook:
         return next((s for s in self.read()["stories"] if branch and s["branch"] == branch and s["status"] not in CLOSED), None)
 
     def next(self, *, here: str = "", ahead: Collection[int] = (), under: Collection[int] = ()) -> Optional[Story]:
-        """The one to build now: first what was begun, then what the user has answered, then the list in its order. Those
-        of an epic that is still to come wait for its turn. `here` is the branch that is checked out, where something may be
+        """The one to build now: first what was begun, then what the user has answered, then the list in its order. Of what was
+        begun, one that had only its checks before it goes first: a run that ended there has nothing else to do for it. Those of
+        an epic that is still to come wait for its turn. `here` is the branch that is checked out, where something may be
         unfinished. `ahead` are the stories that CI has. The next one has the work of those `under` it, and may need it."""
         data = self.read()
         free = [s for s in _free(data, under) if s["id"] not in ahead]
         numbers = {s["id"] for s in free}
-        return min(free, key=lambda s: (not (here and s["branch"] == here), _under(s) in numbers, s["status"] != "doing", s["began"] if s["status"] == "doing" else 0, not s["branch"], data["stories"].index(s)), default=None)
+        return min(free, key=lambda s: (not (here and s["branch"] == here), _under(s) in numbers, s["status"] != "doing", s["stage"] != "checks", s["began"] if s["status"] == "doing" else 0, not s["branch"], data["stories"].index(s)), default=None)
 
     def goes_before(self, number: int) -> Optional[Story]:
         """The story that this one was built on top of, while that one is still to come: it goes on by itself, or this one

@@ -71,6 +71,7 @@ class ProviderQuota:
     read_at: Optional[float] = None  # when the CLI told these numbers
     costs: Dict[str, Cost] = dataclasses.field(default_factory=dict)  # by job, once some turns were measured
     lately: Dict[str, List[float]] = dataclasses.field(default_factory=dict)  # by job, when its last turns ended
+    seconds: Dict[str, float] = dataclasses.field(default_factory=dict)  # by job, how long a turn usually takes
     account: str = ""  # where its CLI keeps the login
     free: bool = False  # what it works with here takes nothing of a quota
     untold: bool = False  # it takes from a plan that does not tell what it has left

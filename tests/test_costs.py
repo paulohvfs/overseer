@@ -16,7 +16,7 @@ from overseer import costs, pace, quotas
 from overseer.costs import Cost, Turn
 from overseer.providers import ProviderResult
 from overseer.quotas import ProviderQuota, WindowQuota
-from overseer.router import select_provider
+from overseer.router import select_provider, slower
 from overseer.words import why
 
 from .helpers import NOW, Harness, implement_then_approve, reply, write_claude_quota, write_codex_quota
@@ -212,6 +212,26 @@ class TestEachGetsAPart(CostsCase):
         self.assertEqual((found["build"], len(found["review"]), found["review"][-1]), ([NOW], costs.KEPT_TURNS, NOW + costs.KEPT_TURNS + 4))
         self.assertEqual(costs.usual("me")["build"].five_hour, 2.0)
         self.assertEqual(costs.lately("somebody else"), {})
+
+
+class TestHowLongTurnsTake(CostsCase):
+    def test_it_is_the_middle_one_of_enough_turns(self) -> None:
+        for n, took in enumerate((60, 90, 3600)):
+            self.assertEqual(costs.seconds("me"), {})
+            began = NOW + 5000 * n
+            costs.ended("me", "build", began + took, began=began)
+            costs.learn("me", Turn("build", {"five_hour": (10.0, NOW + 9 * HOUR)}, began, began + took), {"five_hour": (12.0, NOW + 9 * HOUR)})  # the same one
+        costs.ended("me", "review", NOW)  # an older version did not say when it began
+        self.assertEqual(costs.seconds("me"), {"build": 90.0})
+
+    def test_slow_is_more_than_twice_as_long_as_the_quickest_that_can_work_now(self) -> None:
+        def those(**took: float) -> Dict[str, ProviderQuota]:
+            return {name: quota(name, 0, 10, seconds={"build": seconds}) for name, seconds in took.items()}
+
+        self.assertEqual(slower(those(claude=100, codex=90, devin=800, opencode=180), "build"), {"devin"})
+        self.assertEqual(slower(those(devin=800), "build"), set())
+        self.assertEqual(slower({**those(claude=300, devin=800), "codex": quota("codex", 95, 10, seconds={"build": 90}), "opencode": quota("opencode", 0, 10)}, "build"), {"devin"})
+        self.assertEqual(slower(those(claude=100, devin=800), "review"), set())
 
 
 class TestRoomForReviewsOnly(unittest.TestCase):

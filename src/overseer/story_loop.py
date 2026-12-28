@@ -102,6 +102,7 @@ class StoryTurns:
         self._overseer, self._book, self.number, self.may_leave = overseer, book, number, may_leave
         self.comments = Comments(book, number)
         self.extra = ""  # what CI said
+        self.only_joins = False  # it is built, and has only to be brought together with another story
         self.result, self.why = "", ""  # built, asks or failed
         self._failures = 0
 
@@ -990,7 +991,8 @@ class StoryLoop:
                         self.book.misses_only_review(story["id"], o.head_sha())
                     elif not both and story["built"] == at and o.head_sha() != at and not turns.extra:  # nor is it for another review
                         story = self._goes_on_as(story, o.head_sha())
-                    turns.extra = conflict_with(self._base, both) if both else turns.extra
+                    if both:
+                        turns.extra, turns.only_joins = conflict_with(self._base, both), turns.only_joins or bool(story["built"])
                 opened |= self._there_before()  # what came in with the work of others is not asked by this one
                 in_copy = bool(back and back.said is not None)
                 back = None
@@ -1030,7 +1032,7 @@ class StoryLoop:
                     self.book.opened_by(story["id"], [*map(_question_digest, left)])
                     if o._pause_requested and not o.hand:
                         return "stopped"  # the next run delivers it
-                turns.extra = ""
+                turns.extra, turns.only_joins = "", False
                 if turns.comments.waiting():
                     back = Verdict(COMMENTS)
                     continue
@@ -1045,7 +1047,7 @@ class StoryLoop:
                 if story["beside"] or self._clashes(story):
                     story, both, title = self._join(story)
                     if both:
-                        turns.extra = conflict_beside(title, both) if title else conflict_with(self._base, both)
+                        turns.extra, turns.only_joins = conflict_beside(title, both) if title else conflict_with(self._base, both), True
                         continue
                 line = self._line.open
                 first = self._before(story)
@@ -1206,7 +1208,8 @@ class StoryLoop:
         if good and self._put:
             self._goes_on_as(story, made)
         if merged:
-            turns.extra = conflict_with(self._base, both) if both else turns.extra
+            if both:
+                turns.extra, turns.only_joins = conflict_with(self._base, both), approved
             self._tell(f"“{title}” is merged, and {story['branch']} goes on from there" + (f". Both changed {listed(both)}, so the agent brings that together first" if both else ""), "warn" if both else "info")
         else:
             turns.extra = without(title, self._base, both)

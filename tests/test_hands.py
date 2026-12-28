@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
-from overseer import hand_loop, hands, history, live, panel, story_loop
+from overseer import costs, hand_loop, hands, history, live, panel, story_loop
 from overseer.config import told_of
 from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
@@ -361,6 +361,21 @@ class TestHands(HandCase):
         self.assertEqual(len(again), 1)
         self.assertIn("other work was merged into main", again[0])
         self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
+
+    def brings_together(self, **took: float) -> str:
+        """Who gets the conflict, when the builds of these usually take that long."""
+        for name, seconds in took.items():
+            for n in range(3):
+                ended = self.h.clock - 3600 * n
+                costs.ended(self.h.ov.quotas()[name].measured_as, "build", ended, began=ended - seconds)
+        self.test_a_conflict_with_what_is_merged_goes_to_an_agent()
+        return self.who[BELL][-1]
+
+    def test_a_quick_agent_gets_the_conflict_and_not_a_slow_one(self) -> None:
+        self.assertEqual(self.brings_together(codex=900, antigravity=60), "antigravity")
+
+    def test_with_others_as_quick_it_goes_where_it_always_went(self) -> None:
+        self.assertEqual(self.brings_together(codex=100, antigravity=60), "codex")
 
     def test_each_waits_for_a_reviewer_with_what_it_built(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

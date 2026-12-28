@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import pathlib
+import statistics
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from .accounts import kept_usage_path
@@ -21,6 +22,7 @@ WINDOWS = ("five_hour", "weekly")
 KEPT_TURNS = 20  # of each job: a new model or effort shows in the average within a day
 # Among those that an older version kept are turns that did nothing. From this many new ones on, those are left out.
 ENOUGH_TURNS = 5
+ENOUGH_TO_TELL = 3  # how long the turns of an agent take
 SAME_WINDOW_SECONDS = 600.0
 # The CLI tells its usage with its last answers, and closes a moment later.
 JUST_BEFORE_SECONDS = 60.0
@@ -148,6 +150,15 @@ def lately(account: str) -> Dict[str, List[float]]:
         if (at := finite_number(turn.get("at"))) is not None:
             found.setdefault(str(turn.get("job")), set()).add(at)
     return {job: sorted(times)[-KEPT_TURNS:] for job, times in found.items()}
+
+
+def seconds(account: str) -> Dict[str, float]:
+    """How long a turn usually takes, by job, once there are enough of them. It is the middle one: a single turn that went on for an hour says little about the next."""
+    found: Dict[str, Set[Tuple[float, float]]] = {}
+    for turn in (*_turns(account), *_kept(account, "ended")):
+        if (span := _span(turn)) is not None:
+            found.setdefault(span[0], set()).add(span[1:])
+    return {job: statistics.median(at - began for began, at in spans) for job, spans in found.items() if len(spans) >= ENOUGH_TO_TELL}
 
 
 def usual(account: str) -> Dict[str, Cost]:

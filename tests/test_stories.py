@@ -295,6 +295,16 @@ class TestTheBook(BookCase):
         self.book.remove(a["id"])  # nobody waits for a story that will not be built
         self.assertEqual(self.book.next()["title"], "B")  # type: ignore[index]
 
+    def test_what_was_in_its_checks_goes_before_what_was_begun_earlier(self) -> None:
+        a, b, c, _d = self.plan(planned("A", "B", "C", "D"))
+        self.book.update(a["id"], status="doing", began=1.0, branch="overseer/a", stage="later", built="1" * 40)
+        self.book.update(b["id"], status="doing", began=2.0, branch="overseer/b", stage="checks", built="2" * 40)
+        self.book.update(c["id"], status="doing", began=3.0, branch="overseer/c", stage="checks", built="3" * 40, upon={"story": b["id"], "sha": "2" * 40, "made": ""})
+        order: List[int] = []
+        while len(order) < 3:
+            order.append(self.book.next(ahead=order)["id"])  # type: ignore[index]
+        self.assertEqual(order, [b["id"], c["id"], a["id"]])
+
     def test_what_can_be_built_while_ci_has_another(self) -> None:
         a, b, c, d = self.plan(planned("A", "B", "C", "D", after={"B": [0], "D": [0]}))
         self.book.update(a["id"], status="doing", branch="overseer/a", stage="ci", built="1" * 40)

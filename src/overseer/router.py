@@ -51,6 +51,12 @@ def _pick_best(candidates: Dict[str, ProviderQuota], job: str, now: float) -> Tu
     return best, candidates[best], room[best] < max(room.values())
 
 
+def slower(quotas: Dict[str, ProviderQuota], job: str) -> Set[str]:
+    """Those that usually take more than twice as long for this job as the quickest one that can take it now."""
+    usual = {name: q.seconds[job] for name, q in quotas.items() if q.eligible and job in q.seconds}
+    return {name for name, took in usual.items() if took > 2 * min(usual.values())}
+
+
 def _solvable(quotas: Dict[str, ProviderQuota]) -> str:
     """The providers that a login or a choice of the user keeps out: the user can solve that."""
     return "".join(f"; {name_of(name)}: {q.reason}" for name, q in quotas.items() if q.status in ("login_failed", "left_out", "unpaid"))
