@@ -35,6 +35,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- When the model of Devin ends its turn without an answer, it is asked once to go on, with all that it knows of the work. Another agent took over, and began with reading. When that does not help either, the notice says what Devin said, and not only "provider exited with code 1".
 - "The review sent this work back 3 times in a row" is about the story that is worked on now. With more agents at the same time it counted the reviews of the story before.
 - An agent that fixes failed checks can read all that they said. The copy that they ran in stays until the story is checked again, with the logs and pictures that they wrote into it, and all that they printed is in a file beside it. The agent got only the last lines, and everything else was deleted, so it had to run the checks again to see what failed.
 - A file that is not committed, and that the branch of a story has too, no longer ends the run. When both are the same, such as one that a tool of an agent wrote into the wrong folder, the run goes on. When they differ, only that story waits for you, and it names the file.

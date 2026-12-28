@@ -908,7 +908,7 @@ class ProviderAdapter:
             _append_private(out_path, stdout_full)
 
         out_text = _read_text(out_path)
-        return classify_output(
+        result = classify_output(
             provider=self.name,
             role=role,
             exit_code=exit_code,
@@ -918,6 +918,9 @@ class ProviderAdapter:
             log_path=log_path,
             timed_out=timed_out,
         )
+        if result.status == "CRASH" and events is not None and events.error:
+            result.reason = events.error  # its own words say more than the exit code
+        return result
 
 
 ACCOUNT = "account"  # among what Claude works without: the services that are connected to the account of the user

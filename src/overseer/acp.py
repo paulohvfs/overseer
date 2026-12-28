@@ -18,6 +18,8 @@ _TOOLS = {"read": "Read", "edit": "Edit", "execute": "Bash", "search": "Grep", "
 # Why a turn stopped, for who reads the reason of a failure: see `providers.classify_output`.
 _LIMIT = re.compile(r"exhausted|(?:rate|usage|quota|model|subscription)_?limit", re.I)
 _LOGIN = re.compile(r"auth_?required|unauthenticated", re.I)
+_SAID_NOTHING = re.compile(r"without a(?:n answer| response)|empty response", re.I)
+_GO_ON = "You ended your turn without an answer. Go on where you were, and end with the answer that you were asked for."
 _STOPS = {"max_tokens": "its answer became too long", "max_turn_requests": "it took too many steps", "refusal": "it refused the request", "cancelled": "it was cancelled"}
 
 
@@ -29,7 +31,7 @@ def _own_words(meta: object) -> List[str]:
 
 
 class AcpEvents(_Events):
-    HELLO, SESSION, MODE, TURN = 1, 2, 3, 4
+    HELLO, SESSION, MODE, TURN, AGAIN = 1, 2, 3, 4, 5
 
     def __init__(self, printed: TextIO, log_path: pathlib.Path, hooks: Optional[Hooks] = None, *, cwd: str = "", mode: str = "", writes: bool = False) -> None:
         super().__init__(printed, log_path, hooks)
@@ -52,8 +54,13 @@ class AcpEvents(_Events):
         if self._mouth is not None:
             self._mouth.say({"jsonrpc": "2.0", "id": number, "method": method, "params": params})
 
-    def _begin(self) -> None:
-        self._ask(self.TURN, "session/prompt", {"sessionId": self._session, "prompt": [{"type": "text", "text": self._prompt}]})
+    def _begin(self, number: int = TURN, text: str = "") -> None:
+        self._ask(number, "session/prompt", {"sessionId": self._session, "prompt": [{"type": "text", "text": text or self._prompt}]})
+
+    def _go_on(self) -> List[str]:
+        """Its model ended the turn and said nothing. It still knows what it did, and nobody else would."""
+        self._begin(self.AGAIN, _GO_ON)
+        return [*self._message_ends(), *self._say(""), "It ended its turn without an answer, so it is asked to go on"]
 
     def _decide(self, number: object, method: str, params: Mapping[str, Any]) -> None:
         """A question of the agent. It may do its work, and one that only reads may not change files."""
@@ -102,8 +109,10 @@ class AcpEvents(_Events):
 
     def _response(self, event: Dict[str, Any]) -> List[str]:
         number, result, error = event.get("id"), event.get("result"), event.get("error")
-        if number not in (self.HELLO, self.SESSION, self.MODE, self.TURN):
+        if number not in (self.HELLO, self.SESSION, self.MODE, self.TURN, self.AGAIN):
             return []
+        if isinstance(error, dict) and number == self.TURN and self._mouth is not None and _SAID_NOTHING.search(str(error.get("message"))):
+            return self._go_on()
         if isinstance(error, dict) and number != self.MODE:  # without the mode it asks for each step, and gets an answer
             return self._fail(error.get("message"), _own_words(error.get("data")))
         found = result if isinstance(result, dict) else {}

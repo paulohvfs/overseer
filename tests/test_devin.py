@@ -154,6 +154,15 @@ class TestATurn(Here):
         self.assertEqual([call["words"][0] for call in self.calls() if "words" in call], ["acp", "acp"])
         self.assertIn("asking again (2 of 3)", pathlib.Path(f"{self.out}.log").read_text(encoding="utf-8"))
 
+    def test_one_that_ends_its_turn_without_an_answer_goes_on(self) -> None:
+        self.tell("breaks", 1)
+        self.tell("updates", [says("Done")])
+        self.assertEqual((self.turn().status, self.out.read_text(encoding="utf-8")), ("DONE", "Done"))
+        self.assertEqual(["Go on where you were" in call["given"]["prompt"][0]["text"] for call in self.calls() if call.get("asked") == "session/prompt"], [False, True])
+        self.tell("breaks", 2)
+        result = self.turn()
+        self.assertEqual((result.status, result.reason), ("CRASH", "The model ended its turn without a response. Send a message to continue."))
+
     def test_the_last_time_it_may_take_as_long_as_the_turn(self) -> None:
         self.tell("silent", 9)
         with mock.patch("overseer.providers.SILENT_SECONDS", 0.5):
