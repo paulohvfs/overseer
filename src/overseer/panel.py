@@ -78,7 +78,7 @@ QUIET_SECONDS = 600.0
 COMMAND_SECONDS = 1800.0
 REJECTIONS = 3
 # What the page gets of each agent that works now
-WORK = ("hand", "story", "phase", "provider", "role", "detail", "gate", "authors", "log", "why", "since", "listens", "until", "cause")
+WORK = ("hand", "story", "phase", "provider", "role", "detail", "gate", "authors", "log", "why", "since", "began", "listens", "until", "cause")
 # Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
 _PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 _NO_PAGE = b"""<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not here any more</title>
@@ -362,7 +362,7 @@ class Project:
                     last = max(last, (self.state_dir / "runs" / str(live.get("log") or "")).stat().st_mtime)
                 if now - last >= QUIET_SECONDS:
                     return {"kind": "quiet", "since": last, "text": f"No news from {who} for {_minutes(now - last)}."}
-        verdicts = [t["verdict"] for t in turns if t["verdict"] and t["began"] >= (live.get("began") or 0)]
+        verdicts = [t["verdict"] for t in turns if t["verdict"] and t["began"] >= (live.get("began") or 0) and t.get("story") == turns[0].get("story")]
         rejected = next((n for n, verdict in enumerate(verdicts) if verdict != "REJECTED"), len(verdicts))
         if live["phase"] != "idle" and rejected >= REJECTIONS:
             return {"kind": "rejected", "since": None, "text": f"The review sent this work back {rejected} times in a row."}

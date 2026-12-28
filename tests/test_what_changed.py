@@ -220,11 +220,13 @@ class TestStuck(PanelCase):
         now = time.time()
 
         def turns(*verdicts: str, ago: float = 600) -> List[Dict[str, Any]]:
-            return [{"verdict": verdict, "began": now - ago} for verdict in verdicts]
+            return [{"verdict": verdict, "began": now - ago, "story": "Light the pier"} for verdict in verdicts]
 
         self.assertEqual(self.sign("between", turns=turns("REJECTED", "", "REJECTED", "REJECTED")), "rejected")
         self.assertEqual(self.sign("between", turns=turns("REJECTED", "REJECTED", "APPROVED", "REJECTED")), "")
         self.assertEqual(self.sign("between", turns=turns("REJECTED", "REJECTED", "REJECTED", ago=9000)), "")  # of another run
+        other = [{"verdict": "", "began": now - 60, "story": "Ring the bell"}]
+        self.assertEqual(self.sign("between", turns=[*other, *turns("REJECTED", "REJECTED", "REJECTED")]), "")  # of the story before
 
     def test_it_reaches_the_page(self) -> None:
         self.in_this_process()
