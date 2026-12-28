@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Tuple
 
 from overseer import panel
 from overseer.decisions import DecisionStore
-from overseer.stories import questions_of
+from overseer.stories import StoryRefused, questions_of
 
 from .helpers import Harness, git, wait_for
 from .test_hands import BEAM, BELL, PIER, HandCase
@@ -91,16 +91,24 @@ class TestQuestion(HandCase):
         if during and in_project and agents == 1:
             expected[BELL] = "todo"
         self.assertTrue(wait_for(lambda: self.status() == expected and watched.states[-1:] == [ASKED], 40), said())
-        [asked] = watched.now()
-        if "story" in asked:
-            self.book.reply(asked["story"], "", "white", asked["question"])
-        else:
-            watched.project.answer("beam", "white", "", asked["question"])
+        self.assertTrue(wait_for(lambda: self.is_taken(watched), 10), said())
         answered.set()
         self.assertTrue(wait_for(lambda: set(self.status().values()) == {"done"} and watched.states[-1] == [], 40), said())
         watched.end()
         self.assertEqual([state for state in watched.states if state], [ASKED], said())
         self.assertEqual(len(self.who[PIER]), 2, said())  # one that asks, and one that has the answer
+
+    def is_taken(self, watched: Watched) -> bool:
+        """The user answers where the panel asks. Once more, when the question went from the story to the project at that moment."""
+        [asked] = watched.now()
+        try:
+            if "story" in asked:
+                self.book.reply(asked["story"], "", "white", asked["question"])
+            else:
+                watched.project.answer("beam", "white", "", asked["question"])
+        except (StoryRefused, panel.Refused):
+            return False
+        return True
 
     def test_on_the_branch_with_one_agent(self) -> None:
         self.follow(agents=1, in_git=True, during=False)

@@ -835,6 +835,7 @@ class TestStories(PanelCase):
         self.plan("A", approved=True)
         [key] = project.seen()["decisions"]
         self.book.update(1, status="waiting", why="Which beam?", questions=[item])
+        self.assertEqual((self.get("overview")["decisions"], asks(project.seen())), ([], {key: "A: Which beam?"}))  # once, while the checkout is still there
         path.unlink()  # it is only on the branch of the story, and the checkout is on another one
         self.assertEqual(asks(project.seen()), {key: "A: Which beam?"})  # the same question by the same key
         self.book.reply(1, "white")

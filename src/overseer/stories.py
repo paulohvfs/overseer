@@ -204,10 +204,12 @@ def only_its_review(story: Story, head: str) -> bool:
 
 def unsettled(book: Mapping[str, Any], opened: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The open decisions without those whose answer a story has and goes on with. On the branch of the story they are open
-    until its agent takes them out, and would ask the user again. When it asks one again, the story waits for it."""
+    until its agent takes them out, and would ask the user again. When it asks one again, the story waits for it. One that a
+    story asks by itself is told with the story, also while the checkout is on its way from the branch that has it."""
     waited = {i for s in book["stories"] if s["status"] == "waiting" for i in s["decisions"]}
+    told = {_question_digest(item) for s in book["stories"] if s["status"] == "waiting" for item in s["questions"]}
     goes_on = [s for s in book["stories"] if s["status"] in ("todo", "doing", "ready") and s["said"]]
-    return [item for item in opened if str(item.get("id")) in waited or not any(asked_before(s, item) for s in goes_on)]
+    return [item for item in opened if str(item.get("id")) in waited or not (_question_digest(item) in told or any(asked_before(s, item) for s in goes_on))]
 
 
 def left_on_branches(book: Mapping[str, Any]) -> List[Dict[str, Any]]:
