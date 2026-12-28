@@ -569,7 +569,7 @@ class StoryLoop:
             return None
         if here:
             self._moved()
-        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
+        self._made(made)
         return self.book.update(story["id"], built=made, upon=None)
 
     def _wait_for_checks(self, watch: PullWatch) -> str:
@@ -1154,12 +1154,15 @@ class StoryLoop:
     def _goes_on_as(self, story: Story, made: str, **what: Any) -> Story:
         """Its branch has the work of others too since it was approved, and no agent had to bring that together. So its review holds, and
         its checks run on what it is now."""
-        o = self.o
-        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
         other = not self._same_files(story["built"], made)
         if self._copies and other:
             self._copies.forget(story["id"])
-        return self.book.update(story["id"], **what, built=made, unchecked=made if story["unchecked"] or (other and o.checks_here) else "")
+        return self.book.update(story["id"], **what, built=made, unchecked=made if story["unchecked"] or (other and self.o.checks_here) else "")
+
+    def _made(self, commit: str) -> None:
+        """The run itself made this. While nobody has it, it counts as the work of those who have a turn in another worktree now, and
+        they could not review the story."""
+        self.o.store.set_agent_commits({*self.o.store.get_agent_commits(), commit})
 
     def _put_together(self, name: str) -> bool:
         """Whether what both changed in this file is there now, without an agent. See `both_sides`."""
@@ -1196,10 +1199,12 @@ class StoryLoop:
         o, said, self._put = self.o, f"Merge {self._base} into {story['branch']}", []
         rc, _, err = o._git("merge", "--no-edit", *how, "-m", said, what)
         if rc == 0:
+            self._made(o.head_sha())
             return [], ""
         both = [name for name in o._git("diff", "--name-only", "--diff-filter=U", "-z")[1].split("\0") if name]
         left = [name for name in both if not self._put_together(name)]
         if both and o._git("--literal-pathspecs", "add", "--", *both)[0] == 0 and o._git("commit", "--no-verify", "-m", said + (", with conflicts to resolve" if left else ""))[0] == 0:
+            self._made(o.head_sha())
             self._put = [name for name in both if name not in left]
             if self._put:
                 self._tell(f"Both added something to {listed(self._put)}, and it has all of that now", about="push")
@@ -1381,13 +1386,12 @@ class StoryLoop:
         now = {"beside": False, "upon": {"story": last.story, "sha": last.sha, "made": ""} if last else None}
         if not both:
             return self._goes_on_as(story, made, **now), [], ""
-        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
         return self.book.update(story["id"], **now, built="", stage=""), both, title
 
     def _takes(self, story: Story, made: str, upon: Dict[str, Any], what: str, *, push: bool) -> Story:
         """The branch of the story goes on to the commit `made`, which it is part of. It stays as it was when git does not do that."""
         o = self.o
-        o.store.set_agent_commits({*o.store.get_agent_commits(), made})
+        self._made(made)
         if push:  # the run has only begun: no agent of it could change where the branch of this story goes
             o._remember_destinations()
             o._own_branches.add(f"refs/heads/{story['branch']}")
@@ -1454,10 +1458,10 @@ class StoryLoop:
         o = self.o
         if self.by_pull and o._dirty_agent_paths():
             self.o._user_paths = o._user_edits(o._signatures(o._tree_status() or {}), in_doubt=True)
-            wip = f"Suggested commit: WIP: {story['title']}"
-            saved = o._commit_tree(wip, 0, color=supports_color(o.out), goes_back=True)
+            said = f"Suggested commit: {story['title']}"  # it may be all that the story becomes, and then it is the title on the base
+            saved = o._commit_tree(said, 0, color=supports_color(o.out), goes_back=True)
             if not saved and o.refused is not None:  # it is taken apart when the story goes on, so the hooks see all of it then
-                saved = o._commit_tree(wip, 0, color=supports_color(o.out), past_hooks=True)
+                saved = o._commit_tree(said, 0, color=supports_color(o.out), past_hooks=True)
                 self.book.update(story["id"], aside=saved or "")
             o._user_paths = None
             if not saved:

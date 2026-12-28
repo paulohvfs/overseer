@@ -101,7 +101,7 @@ class TestStories(StoryCase):
         self.book.reply(story["id"], "Use spaces")
         self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 90.0), self.h.notices())
         self.assertEqual((git(self.h.origin, "show", "main:pier.txt"), self.book.read()["stories"][0]["aside"]), ("spaces", ""))
-        self.assertNotIn("WIP", git(self.h.origin, "log", "--format=%B", "main"))
+        self.assertNotIn(PIER, git(self.h.origin, "log", "--format=%s", self.github.merged_heads[-1]).splitlines())  # what was saved past the hooks
 
 
 @unittest.skipUnless(os.name == "posix", "shell hooks")

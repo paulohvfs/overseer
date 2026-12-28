@@ -748,6 +748,32 @@ class TestHands(HandCase):
         run.join(40)
         self.all_done(PIER, BELL, LAMP)
 
+    def test_what_is_brought_into_a_story_that_waited_is_no_work_of_an_agent_beside_it(self) -> None:
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: which colour does the lamp have?"]}
+        before: List[str] = []
+        waits: List[str] = []
+
+        def meanwhile(_h: Harness, _prompt: str) -> None:
+            self.assertTrue(wait_for(lambda: (self.status()[PIER], self.status()[BELL]) == ("waiting", "done"), 40))
+            [pier] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
+            before.extend(git(self.h.repo, "log", "--format=%H%n%s", f"main..{pier['branch']}").splitlines())
+            self.book.reply(pier["id"], "Red")
+            self.assertTrue(wait_for(lambda: bool(waits), 40))
+
+        def goes_on(h: Harness, _prompt: str) -> None:
+            if before:
+                waits.extend({sha for record in h.ov._pending_records(h.head(), h.ov._head_ref()) for sha in record["commits"]})
+
+        self.when = {LAMP: meanwhile, PIER: goes_on}
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(before, [*waits, PIER])
+        said = "".join(one.notices() for one in (self.h, *(program.h for program in self.programs)))
+        self.assertIn("has what was merged into main since", said)
+        self.assertNotIn("that turn has not ended", said)
+        self.assertNotIn("that no agent made", said)
+
     def asks_for_a_beam(self) -> None:
         """The questions of this project come with its commits. The agent that lights the pier asks one, until it is told."""
         self.settings = {"decisions_dir": "questions"}
