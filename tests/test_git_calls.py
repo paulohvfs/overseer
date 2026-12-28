@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 import unittest
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 from unittest import mock
 
 from overseer import orchestrator
@@ -86,22 +86,28 @@ class TestGitNeverWaits(TrackingCase):
 
 
 class TestGitWhileAWorktreeGoesAway(TrackingCase):
-    def test_the_command_runs_again(self) -> None:
-        h = self.harness()
-        git(h.repo, "branch", "done")
-        git(h.repo, "worktree", "add", "-q", "--detach", str(self.tmp / "copy"))
-        known, once, codes = h.repo / ".git" / "worktrees" / "copy", h.ov._git_once, []
-        (known / "commondir").write_bytes(b"")  # as git may find it while another one takes the worktree out
+    def codes(self, h: LoopHarness, goes: Callable[[], Any], *command: str) -> List[int]:
+        """How each try of a command ends when what the first one stumbles over goes away after it."""
+        once, codes = h.ov._git_once, []
 
         def git_once(*args: str, **more: Any) -> "subprocess.CompletedProcess[bytes]":
             done = once(*args, **more)
             codes.append(done.returncode)
-            shutil.rmtree(known, ignore_errors=True)
+            goes()
             return done
 
         with mock.patch.object(h.ov, "_git_once", git_once):
-            self.assertEqual(h.ov._git("branch", "-D", "done")[0], 0)
-        self.assertEqual(codes, [128, 0])
+            h.ov._git(*command)
+        return codes
+
+    def test_the_command_runs_again(self) -> None:
+        h = self.harness()
+        known = h.repo / ".git" / "worktrees"
+        known.write_bytes(b"")  # no folder can be made in it, as while another git takes it away with the last worktree
+        self.assertEqual(self.codes(h, lambda: known.is_file() and known.unlink(), "worktree", "add", "-q", "--detach", str(self.tmp / "copy")), [128, 0])
+        git(h.repo, "branch", "done")
+        (known / "copy" / "commondir").write_bytes(b"")  # half of it is gone already
+        self.assertEqual(self.codes(h, lambda: shutil.rmtree(known / "copy", ignore_errors=True), "branch", "-D", "done"), [128, 0])
 
     def test_it_ends_when_that_does_not_help_and_any_other_failure_is_told_at_once(self) -> None:
         h = self.harness()

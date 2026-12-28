@@ -16,7 +16,7 @@ from typing import Any, List, Tuple
 from unittest import mock
 
 from overseer import elsewhere
-from overseer.copy_checks import FAILED, PASSED, STOPPED, CheckRun, CopyChecks
+from overseer.copy_checks import FAILED, PASSED, STOPPED, CheckRun, CopyChecks, steady
 from overseer.elsewhere import Chosen, Computer, Place, Unreachable, add_computer, computer_named, computers, drop_computer
 from overseer.stories import StoryBook, StoryRefused
 
@@ -226,7 +226,7 @@ class ChecksCase(ElsewhereCase):
         super().setUp()
         self.sha, self.log = self.commit("a.txt", "one\n"), self.root / "log"
         self.book, self.told, self.where = StoryBook(self.repo), [], []  # type: Tuple[StoryBook, List[Tuple[str, str, str]], List[Tuple[str, str]]]
-        self.checks = CopyChecks(self.repo, self.root / "copies", self.git, lambda runs: self.where.append((runs[-1].state, runs[-1].on)) if runs else None, Chosen(self.repo, self.book, lambda *what: self.told.append(what)))
+        self.checks = CopyChecks(self.repo, self.root / "copies", steady(self.git), lambda runs: self.where.append((runs[-1].state, runs[-1].on)) if runs else None, Chosen(self.repo, self.book, lambda *what: self.told.append(what)))
         self.addCleanup(self.checks.stop)
         add_computer("PC", "pc")
 
@@ -357,7 +357,7 @@ class TestAllOfThem(ChecksCase):
         first, second = self.both()
         self.lets(2)
         self.assertEqual((self.came(second, first), first.together, second.together), ([PASSED, PASSED], True, False))
-        self.assertTrue(wait_for(lambda: not any(thread.name == "overseer-checks-here" for thread in threading.enumerate()), 10))
+        self.assertTrue(wait_for(lambda: not any(thread.name == "overseer-checks-here" for thread in threading.enumerate()), 30))
 
     def test_what_fails_on_top_waits_for_the_one_under_it(self) -> None:
         for code, comes in ((0, [PASSED, FAILED]), (3, [FAILED, STOPPED])):

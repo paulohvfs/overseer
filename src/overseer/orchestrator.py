@@ -30,6 +30,7 @@ from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answe
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
 from .comments import to_answer, without_findings
 from .config import OverseerConfig
+from .copy_checks import steady
 from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .hands import WRITES_AT_ONCE, hand_roots, told_by
@@ -93,7 +94,6 @@ HASH_LIMIT_BYTES = 1024 * 1024
 # Hooks run inside `git commit` and `git push`, and a push also waits for the network.
 GIT_TIMEOUT_SECONDS = 300
 GIT_PUSH_TIMEOUT_SECONDS = 600
-GIT_TRIES = 3
 TIMEOUT_EXIT_CODE = 124  # what timeout(1) returns
 NOT_RUN_EXIT_CODE = 127  # what a shell returns for a command that it cannot run
 VERIFY_POLL_SECONDS = 0.2  # how long a /stop typed during the verify command waits to be seen
@@ -125,7 +125,6 @@ WAIT_TICK_SECONDS = 5.0
 # How a turn ends that says nothing of what one usually takes.
 UNMEASURED_ENDS = ("STEERED", "CRASH", "TIMEOUT", "AUTH_ERROR", "PLAN_ENDED")
 SHOWN_OUTPUT_LINES = 3  # the last ones, of checks that failed
-_WORKTREE_WENT_RE = re.compile(rb"^fatal: [^\n]*[\\/]worktrees[\\/]", re.M)  # what git keeps of each one, and reads for many commands
 _BEHIND_RE = re.compile(r"\[rejected\][^\n]*\((?:fetch first|non-fast-forward)\)")
 MAX_STEER_RESTARTS = 20  # of one turn; a person steers a few times, so this only ends a runaway caller
 MARKED_FILES = 2000  # of one commit, in the saved record: it is read and written all the time
@@ -441,13 +440,7 @@ class Overseer:
     def _git_bytes(
         self, *args: str, stdin: Optional[bytes] = None, timeout: Optional[float] = None, index: Optional[pathlib.Path] = None
     ) -> "subprocess.CompletedProcess[bytes]":
-        """Runs git, and again when it stumbled over a worktree that went away at that moment. Overseer takes them out in the
-        background, and so may any other program. Git had done nothing then."""
-        for _ in range(GIT_TRIES):
-            done = self._git_once(*args, stdin=stdin, timeout=timeout, index=index)
-            if done.returncode == 0 or not _WORKTREE_WENT_RE.search(done.stderr):
-                break
-        return done
+        return steady(self._git_once)(*args, stdin=stdin, timeout=timeout, index=index)
 
     def _git_once(self, *args: str, stdin: Optional[bytes], timeout: Optional[float], index: Optional[pathlib.Path]) -> "subprocess.CompletedProcess[bytes]":
         """Runs git with bytes in and out: file names and patches must keep their exact bytes.

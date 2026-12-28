@@ -17,12 +17,13 @@ import contextlib
 import ctypes
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Collection, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Set, Tuple
 
 from .elsewhere import LATE, Chosen, Place, Unreachable
 from .providers import start_process, stop_process_tree
@@ -37,6 +38,8 @@ COPY_SECONDS = 120.0
 MAX_SAID = 2000
 PRINTED_NAME = "printed.txt"  # all of it, beside the copy
 CLONE_NOFOLLOW = 1
+GIT_TRIES = 3
+_ONE_WENT_RE = re.compile(rb"^fatal: [^\n]*[\\/]worktrees[\\/]", re.M)  # what git keeps of each worktree, and reads for many commands
 
 Git = Callable[..., "subprocess.CompletedProcess[bytes]"]
 
@@ -397,6 +400,20 @@ class CopyChecks:
                 return "", ""
             out.seek(0)
             return self._late(run) if late else f"exit {proc.returncode}", out.read().strip()[-MAX_SAID:]
+
+
+def steady(git: Git) -> Git:
+    """Git that runs again when it stumbled over a worktree that goes away at that moment, such as a copy that is removed in the
+    background. It had done nothing then."""
+
+    def runs(*args: str, **more: Any) -> "subprocess.CompletedProcess[bytes]":
+        for _ in range(GIT_TRIES):
+            done = git(*args, **more)
+            if done.returncode == 0 or not _ONE_WENT_RE.search(done.stderr):
+                break
+        return done
+
+    return runs
 
 
 def without_hooks(git: Git, *args: str, timeout: Optional[float] = None) -> Tuple[bool, str]:

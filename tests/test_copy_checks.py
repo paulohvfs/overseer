@@ -11,7 +11,7 @@ from typing import Any, List, Tuple
 from unittest import mock
 
 from overseer import copy_checks
-from overseer.copy_checks import FAILED, PASSED, STOPPED, WAITING, CheckRun, CopyChecks, CopyProblem
+from overseer.copy_checks import FAILED, PASSED, STOPPED, WAITING, CheckRun, CopyChecks, CopyProblem, steady
 
 from .helpers import git, wait_for
 
@@ -27,7 +27,7 @@ class CopyCase(unittest.TestCase):
         for name, value in (("user.name", "Ada"), ("user.email", "ada@example.com")):
             git(self.repo, "config", name, value)
         self.told: List[Tuple[Tuple[int, ...], str]] = []
-        self.checks = CopyChecks(self.repo, self.place, self.git, lambda runs: self.told.append((tuple(run.story for run in runs), runs[-1].state)) if runs else None)
+        self.checks = CopyChecks(self.repo, self.place, steady(self.git), lambda runs: self.told.append((tuple(run.story for run in runs), runs[-1].state)) if runs else None)
         self.addCleanup(self.checks.stop)
         self.base = self.commit(**{".gitignore": "deps/\n.env\n.overseer/\nother/\n", "a.txt": "a\n"})
 
