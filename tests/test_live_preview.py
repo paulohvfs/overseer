@@ -247,7 +247,8 @@ class TestLivePreview(unittest.TestCase):
     def test_ctrl_c_at_any_point_of_the_prompt_gives_the_terminal_back(self) -> None:
         """At each step that ui.py makes on the main thread, from the first of read_prompt to its last: once,
         and once more at the next step."""
-        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        for name in ui._GUARDS:  # a second one can cut short what takes the guards away
+            self.addCleanup(signal.signal, getattr(signal, name), signal.getsignal(getattr(signal, name)))
         self.addCleanup(sys.settrace, sys.gettrace())
         threads = threading.active_count()
         for presses in (1, 2):

@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import unittest
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LEFT_OUT = shutil.ignore_patterns(".git", "__pycache__", ".venv", "build", "dist", ".overseer")
@@ -95,7 +95,7 @@ class Run:
         process.wait()
 
     def work(self) -> None:
-        process = self._start()
+        process, before = self._start(), []  # type: Tuple[subprocess.Popen[str], List[str]]
         while True:
             try:
                 name = self.left.get_nowait()
@@ -104,11 +104,17 @@ class Run:
             assert process.stdin and process.stdout
             late = threading.Timer(MAX_SECONDS, process.kill)
             late.start()
+            began = time.monotonic()
             process.stdin.write(name + "\n")
             process.stdin.flush()
             answer = process.stdout.readline()
             late.cancel()
-            went: Dict[str, Any] = json.loads(answer) if answer else {"ok": False, "skipped": 0, "said": f"It ended the process that ran it, or took more than {MAX_SECONDS} seconds."}
+            if not answer:
+                self._end(process)
+            took = time.monotonic() - began
+            ended = f"The process that ran it ended with {process.returncode} after {took:.0f} seconds. It ran these before: {', '.join(before[-5:]) or 'none'}"
+            went: Dict[str, Any] = json.loads(answer) if answer else {"ok": False, "skipped": 0, "said": ended}
+            before.append(name)
             with self.lock:
                 self.ran += 1
                 self.skipped += went["skipped"]
@@ -116,8 +122,7 @@ class Run:
                     self.failed.append(name)
                     print(f"\n{name.removeprefix('tests.')}\n{in_short(went['said'])}", flush=True)
             if not answer:
-                self._end(process)
-                process = self._start()
+                process, before = self._start(), []
 
 
 def main() -> int:
