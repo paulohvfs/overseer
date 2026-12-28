@@ -165,6 +165,10 @@ class _Events:
 
     # --- What comes from it
 
+    def is_silent(self) -> bool:
+        """Whether its model has not said or done anything yet, for a CLI that tells."""
+        return False
+
     def read(self, *, last: bool = False) -> None:
         """Takes in what was printed since the last time."""
         # As bytes: a read may end inside a character.

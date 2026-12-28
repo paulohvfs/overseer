@@ -38,9 +38,14 @@ class Team:
         """The quotas as the router has to see them for this role: an agent that does not get the job has none."""
         job = job_of(role)
         return {
-            name: quota if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}" if name in self.spared else f"it does not {job} until you say so in the panel")
+            name: quota.for_role(role) if self.takes(name, job) or quota.status == "unpaid" else ProviderQuota(provider=name, status="left_out", reason=f"you chose in the panel that it does not {job}" if name in self.spared else f"it does not {job} until you say so in the panel")
             for name, quota in quotas.items()
         }
+
+    def as_used(self, provider: str, quota: ProviderQuota) -> ProviderQuota:
+        """With a model for each job, it rests once none of the jobs that it gets has one with room."""
+        seen = [quota.for_role(role) for role in ("implement", "review") if self.takes(provider, job_of(role))]
+        return quota if not seen or any(each.eligible for each in seen) else seen[0]
 
     def with_choices(self, *, review: object = "", jobs: Mapping[str, Mapping[str, bool]] = {}) -> "Team":
         """`review` is None to follow overseer.json again, and "" to leave it as it is."""

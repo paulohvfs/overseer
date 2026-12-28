@@ -631,6 +631,7 @@ class Project:
         held = held_until(chosen.quotas_for("implement", quotas))
         agents = []
         for name, quota in quotas.items():
+            quota = chosen.as_used(name, quota)
             account = account_of(name, config, usage["env"].get(name, {}))
             last = next((t for t in turns if t["provider"] == name), None)
             does = busy.get(name) or {}

@@ -81,15 +81,15 @@ class Here(unittest.TestCase):
     def answers(self) -> List[str]:
         return [call["answer"]["outcome"].get("optionId", call["answer"]["outcome"]["outcome"]) for call in self.calls() if "answer" in call]
 
-    def turn(self, role: str = "review", **tuning: str) -> ProviderResult:
+    def turn(self, role: str = "review", timeout: int = 30, **tuning: str) -> ProviderResult:
         adapter = DevinAdapter(self.repo, self.env)
         adapter.binary, adapter.tuning = str(self.binary), {role: tuning} if tuning else {}
         prompt, self.out = self.root / "prompt.md", self.root / "out" / "turn-out.md"
         prompt.write_text("Check this", encoding="utf-8")
-        return adapter.run(role, prompt, self.out, timeout=30)
+        return adapter.run(role, prompt, self.out, timeout=timeout)
 
-    def quota(self, cache_dir: Optional[pathlib.Path] = None) -> ProviderQuota:
-        return collect_all_quotas(self.config, cache_dir=cache_dir, home_dir=self.home, provider_envs={"devin": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))["devin"]
+    def quota(self, cache_dir: Optional[pathlib.Path] = None, **more: Any) -> ProviderQuota:
+        return collect_all_quotas(self.config, cache_dir=cache_dir, **more, home_dir=self.home, provider_envs={"devin": self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))["devin"]
 
 
 class TestATurn(Here):
@@ -121,6 +121,28 @@ class TestATurn(Here):
         log.refresh()
         self.assertEqual([entry["label"] for entry in log.entries], ["I look around.", "Reading app.py", "Running test suite"])
         self.assertEqual([entry.get("ok") for entry in log.entries], [None, True, False])
+
+    def test_what_it_thinks_is_in_the_log_and_not_in_its_answer(self) -> None:
+        self.tell("updates", [says("Done"), {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "\n\nIs the test\nreal?"}}])
+        self.turn()
+        self.assertIn("◦ Is the test real?\n", pathlib.Path(f"{self.out}.log").read_text(encoding="utf-8"))
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "Done")
+
+    def test_a_model_that_does_not_answer_is_asked_again(self) -> None:
+        self.tell("silent", 1)
+        self.tell("updates", [says("Done")])
+        with mock.patch("overseer.providers.SILENT_SECONDS", 0.8):
+            result = self.turn()
+        self.assertEqual((result.status, self.out.read_text(encoding="utf-8")), ("DONE", "Done"))
+        self.assertEqual([call["words"][0] for call in self.calls() if "words" in call], ["acp", "acp"])
+        self.assertIn("asking again (2 of 3)", pathlib.Path(f"{self.out}.log").read_text(encoding="utf-8"))
+
+    def test_the_last_time_it_may_take_as_long_as_the_turn(self) -> None:
+        self.tell("silent", 9)
+        with mock.patch("overseer.providers.SILENT_SECONDS", 0.5):
+            result = self.turn(timeout=3)
+        self.assertEqual(result.status, "TIMEOUT")
+        self.assertEqual(sum("words" in call for call in self.calls()), 3)
 
     def test_what_another_session_says_is_not_its_answer(self) -> None:
         self.tell("updates", [says("Mine"), {**says("Of a helper", "m9"), "session": "other"}])
@@ -158,13 +180,35 @@ class TestItsQuota(Here):
         self.tell("models", "nothing")  # the next question is for later: what is there says it
         self.assertTrue(self.quota(self.root / "kept").free)
 
-    def test_a_model_that_costs_is_not_free(self) -> None:
+    def test_each_role_has_the_quota_of_its_model(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
-        save_tuning(self.repo, "devin", "implement", {"model": "claude-opus-5-6"})
+        save_tuning(self.repo, "devin", "review", {"model": "claude-opus-5-6"})
         quota = self.quota()
-        self.assertEqual((quota.status, quota.free), ("no_data", False))
-        self.assertEqual(quota.reason, "Devin does not tell how much is left")
-        self.assertTrue(quota.eligible)
+        self.assertEqual((quota.status, quota.free, quota.charged), ("available", False, {"review"}))
+        self.assertEqual([(q.status, q.free, bool(q.charged)) for q in map(quota.for_role, ("implement", "review"))], [("available", True, False), ("available", False, True)])
+
+    def test_a_plan_that_is_used_up_leaves_the_free_models(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        save_tuning(self.repo, "devin", "review", {"model": "claude-opus-5-6"})
+        quota = self.quota(cooldowns={"devin plan": NOW + 3600})
+        self.assertTrue(quota.for_role("implement").free)
+        rests = quota.for_role("review")
+        self.assertEqual((rests.status, rests.eligible, rests.back_at(NOW)), ("cooldown", False, NOW + 3600))
+        writes = load_team(self.repo).with_choices(jobs={"devin": {"build": True}})
+        self.assertTrue(writes.as_used("devin", quota).eligible)
+        self.assertFalse(load_team(self.repo).as_used("devin", quota).eligible)  # it only reviews
+        self.assertIsNone(self.quota(cooldowns={"devin plan": NOW - 1}).charged_until)
+
+    def test_a_plan_that_does_not_tell_what_is_left_is_used(self) -> None:
+        week = WindowQuota(used_pct=20, resets_at=NOW + 86400)
+        quotas = {"codex": ProviderQuota("codex", "available", week, week), "devin": ProviderQuota("devin", "available", charged=frozenset({"review"}))}
+        got = []
+        for n in range(6):
+            route = select_provider("review", quotas, implementer_provider="claude", now=NOW)
+            got.append(route.provider)
+            quotas[route.provider].lately.setdefault("review", []).append(NOW - 60 + n)
+        self.assertEqual((got.count("codex"), got.count("devin")), (3, 3))
+        self.assertEqual(why(select_provider("review", {"devin": quotas["devin"]}, now=NOW).reason), "its plan has room, as far as it tells")
 
     def test_it_is_not_there_for_who_does_not_have_it(self) -> None:
         self.assertIn("devin", run_preflight(self.config, base_env=self.env, home_dir=self.home).provider_env)
@@ -197,8 +241,8 @@ class TestItsQuota(Here):
 
 class TestWhatItHas(Here):
     def test_its_models(self) -> None:
-        self.tell("models", models(swe_2_1="Free"))
-        self.assertEqual([(m["id"], m["label"]) for m in models_of("devin", self.config, self.env)], [("swe-2-1", "SWE-2.1, free"), ("claude-opus-5-6", "Claude Opus 5.6")])
+        self.tell("models", models(swe_2_1="Free", claude_opus_5_6="High cost"))
+        self.assertEqual([(m["id"], m["label"]) for m in models_of("devin", self.config, self.env)], [("swe-2-1", "SWE-2.1, free"), ("claude-opus-5-6", "Claude Opus 5.6, $$$")])
         self.assertEqual(plain_model("swe-2-1"), "SWE-2.1")
 
     def test_what_it_makes_out_of_other_models_is_not_in_the_list(self) -> None:
@@ -207,7 +251,7 @@ class TestWhatItHas(Here):
 
         told = [family("claude-opus-4.8", "Claude Opus 4.8", "claude-opus-4-8-low", "claude-opus-4-8-fast-low"), family("fusion", "Fusion", "fusion-claude-opus-4-8-sidekick-swe-2-high")]
         self.tell("models", json.dumps({"families": told}))
-        self.assertEqual([(m["id"], m["label"], m["efforts"]) for m in models_of("devin", self.config, self.env)], [("claude-opus-4-8", "Claude Opus 4.8", ["low"])])
+        self.assertEqual([(m["id"], m["label"], m["efforts"]) for m in models_of("devin", self.config, self.env)], [("claude-opus-4-8", "Claude Opus 4.8, $$$", ["low"])])
         self.assertEqual(get_specialist("review").describe_for("devin"), "SWE-2.1/high")
 
     def test_it_reads_what_the_user_wrote_for_claude_code_until_its_settings_say_no(self) -> None:

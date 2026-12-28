@@ -1,5 +1,6 @@
 """A stand-in for Devin 3000: its server for editors, and what its commands print. The tests run it as `devin`, with a folder
-in FAKE_DEVIN where `updates` has what it does in a turn, `ends` how the turn ends, and `session` how the start of one does."""
+in FAKE_DEVIN where `updates` has what it does in a turn, `ends` how the turn ends, `session` how the start of one does, and `silent` how often its
+model does not answer."""
 
 import json
 import os
@@ -42,6 +43,9 @@ if words[:1] == ["acp"]:
             tell({"id": number, **kept("session", {})})
         elif method == "session/new":
             tell({"id": number, "result": {"sessionId": "quiet-otter", "modes": {"currentModeId": "accept-edits"}}})
+        elif method == "session/prompt" and (silent := kept("silent", 0)):
+            (here / "silent").write_text(str(silent - 1))
+            tell({"method": "session/update", "params": {"sessionId": "quiet-otter", "update": {"sessionUpdate": "session_info_update", "title": "Check this"}}})
         elif method == "session/prompt":
             for update in kept("updates", []):
                 if "ask" in update:

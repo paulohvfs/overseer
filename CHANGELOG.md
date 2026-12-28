@@ -6,7 +6,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Added
 
-- Devin works in the team too. With its CLI installed and logged in it comes by itself, and reviews. Turn on "Writes" for it to build. Its page says which of its models are free for your account, and while it works with those it has no limit of 5 hours or week. [Devin](docs/configuration.md#devin)
+- Devin works in the team too. With its CLI installed and logged in it comes by itself, and reviews. Turn on "Writes" for it to build. Its page says which of its models are free for your account, and while it works with those it has no limit of 5 hours or week. You can choose a model for each role: one that is free to build, for example, and a stronger one from your plan to review. When the plan is used up, the free one goes on. [Devin](docs/configuration.md#devin)
 
 ### Changed
 

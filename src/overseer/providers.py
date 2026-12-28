@@ -686,6 +686,8 @@ class ProviderAdapter:
     can_listen: bool = False
     # True when it gets its prompt there although it takes nothing in after that.
     prompt_on_stdin: bool = False
+    # After how many seconds a turn is over when its model has not said or done anything. 0: it may take its whole time.
+    patience: float = 0.0
     hooks: Hooks = Hooks()
 
     def __init__(
@@ -778,6 +780,7 @@ class ProviderAdapter:
 
         timed_out = False
         steered = False
+        silent = False
         launch_error = ""
         exit_code = 0
         stdout_path = out_path.with_name(f"{out_path.stem}.stdout.tmp")
@@ -789,7 +792,8 @@ class ProviderAdapter:
             _open_private(log_path).close()
             stderr_path = out_path.with_name(f"{out_path.stem}.stderr.tmp")
         temporaries = [path for path in (stdout_path, stderr_path) if path != log_path]
-        deadline = time.monotonic() + timeout
+        began = time.monotonic()
+        deadline = began + timeout
 
         with (
             exit_on_termination(),
@@ -832,7 +836,8 @@ class ProviderAdapter:
                             events.pass_on()
                         steered = cancel_event is not None and cancel_event.is_set()
                         timed_out = not steered and time.monotonic() >= deadline
-                        if steered or timed_out:
+                        silent = bool(self.patience) and events is not None and events.is_silent() and time.monotonic() - began >= self.patience
+                        if steered or timed_out or silent:
                             stop_process_tree(proc)
                             break
                         time.sleep(0.15)
@@ -879,6 +884,9 @@ class ProviderAdapter:
                 log_path=log_path,
                 reason="interrupted by live user steer",
             )
+
+        if silent and not timed_out:
+            return ProviderResult(provider=self.name, role=role, status="SILENT", exit_code=exit_code, out_path=out_path, log_path=log_path, reason="its model did not answer")
 
         if not timed_out and (not out_path.exists() or out_path.stat().st_size == 0):
             _append_private(out_path, stdout_full)
@@ -1081,6 +1089,9 @@ class OpenCodeAdapter(ProviderAdapter):
         ]
 
 
+SILENT_SECONDS, ASKS = 300.0, 3  # how long a model that did nothing yet is waited for, and how often it is asked
+
+
 class DevinAdapter(ProviderAdapter):
     """Through its server for editors: with `devin -p` nothing can be seen before the end. It has an agent of its own for
     reviews, which reads and runs commands and cannot edit."""
@@ -1089,8 +1100,22 @@ class DevinAdapter(ProviderAdapter):
     binary = "devin"
     prints_events = True
     prompt_on_stdin = True
+    _again = 0
+
+    def run(self, role: str, prompt_path: pathlib.Path, out_path: pathlib.Path, resume_id: Optional[str] = None, timeout: int = 1800, cancel_event: Optional[threading.Event] = None) -> ProviderResult:
+        """Now and then its server takes a request and says nothing for 20 minutes. As long as nothing was done, asking again loses
+        nothing. The last time it waits as long as the turn may take: a model may need that."""
+        ends = time.monotonic() + timeout
+        for self._again in range(ASKS):
+            self.patience = SILENT_SECONDS if self._again < ASKS - 1 else 0.0
+            result = super().run(role, prompt_path, out_path, resume_id=resume_id, timeout=max(1, round(ends - time.monotonic())), cancel_event=cancel_event)
+            if result.status != "SILENT":
+                break
+        return result
 
     def follow(self, role: str, printed: TextIO, log_path: pathlib.Path, hooks: Hooks) -> AcpEvents:  # type: ignore[override]
+        if self._again:
+            _append_private(log_path, f"{TOOL_MARK}Its model did not answer: asking again ({self._again + 1} of {ASKS})\n")
         profile = self.profile_for(role)
         # Its other modes ask for each command. Planning is the one job without edits that is no review.
         mode = "bypass" if profile.write_access or profile.requires_cross_review else "ask"

@@ -11,11 +11,14 @@ import tempfile
 import threading
 import unittest
 from typing import Dict, Optional
+from unittest import mock
 
 from overseer.config import ConfigError, OverseerConfig, load_config
 from overseer.decisions import DecisionStore, _make_handler
 from overseer.orchestrator import Overseer, parse_control_signal, parse_review_verdict
 from overseer.providers import ProviderAdapter, ProviderResult, classify_output
+from overseer.quotas import ProviderQuota
+from overseer.team import Team
 
 from tests.helpers import LoopHarness, git, idle, result
 
@@ -107,6 +110,28 @@ class TestReviewGate(unittest.TestCase):
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
             self.assertEqual(h.calls[1:], [("antigravity", "review"), ("codex", "review")])
             self._assert_not_pushed(h, main_before)
+
+    def test_a_plan_that_is_used_up_for_one_model_does_not_stop_the_free_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+
+            def limited(role: str, _p: pathlib.Path, out: pathlib.Path, _r: Optional[str]) -> ProviderResult:
+                return ProviderResult("antigravity", role, "RATE_LIMIT", 1, out, pathlib.Path(f"{out}.log"), reason="limit")
+
+            h = LoopHarness(pathlib.Path(td), review=limited)
+            reviews = Team().with_choices(jobs={"antigravity": {"build": False}})
+            quotas = h.ov.quotas
+
+            def with_a_plan(*args: object, **kwargs: object) -> Dict[str, ProviderQuota]:
+                until = h.ov.store.get_cooldowns(h.ov._now()).get("antigravity plan")
+                return {**quotas(*args, **kwargs), "antigravity": ProviderQuota("antigravity", "available", charged=frozenset({"review"}), charged_until=until)}  # type: ignore[arg-type]
+
+            with mock.patch.object(h.ov, "quotas", with_a_plan), mock.patch("overseer.orchestrator.load_team", return_value=reviews):
+                h.ov.run_autonomous_loop("Build feature", max_steps=1)
+                there = h.ov.quotas()["antigravity"]
+            self.assertEqual(h.calls[1:], [("antigravity", "review"), ("codex", "review")])
+            self.assertEqual(list(h.ov.store.get_cooldowns(h.ov._now())), ["antigravity plan"])
+            self.assertEqual((there.for_role("review").eligible, there.for_role("implement").eligible), (False, True))
+            self.assertRegex(h.out.getvalue(), r"Antigravity is at its limit until \d\d:\d\d\. Codex takes over")
 
     def test_no_review_still_runs_verify_and_blocks_the_push(self) -> None:
         with tempfile.TemporaryDirectory() as td:

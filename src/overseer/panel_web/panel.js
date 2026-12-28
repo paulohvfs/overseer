@@ -726,7 +726,7 @@ const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h
 function drawCrew(o) {
   paint(parts.crew, [o.id, o.agents.map((a) => [a.name, a.state, a.role, a.login, a.quota, a.next]), o.limits, look], () => [h('h2', {}, h('a', { href: link(o.id, TEAM), 'data-k': 'crew' }, 'Agents')), h('ul', {}, o.agents.map((a) => {
     const all = a.state === 'gone' || a.state === 'away' ? [] : windowsOf(a.quota, o.limits), at = a.quota.back_at;
-    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : 'Not known yet';
+    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : a.quota.charged?.length ? 'Does not tell its limit' : 'Not known yet';
     return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), says ? h('span', { class: 'num small' }, says) : '', all.length ? h('span', { class: 'wins' }, all.map(([key, name, w]) => h('span', { class: 'win' }, h('span', {}, name), h('span', { class: 'num' }, w ? `${w.used.toFixed(0)}%` : 'Not known'), barOf(w ? w.used : 0, w && w.used >= o.limits[key] ? 'full' : '')))) : ''));
   }))]);
 }
@@ -1739,10 +1739,12 @@ function drawTeam(o) {
   paintList(parts.list, o.agents.map((a) => [a.name, `card agent ${ownOf(a.name)} is-${a.state}`, [o.id, a, t.jobs[a.name], t.review, o.limits, o.live.phase, turnBy(o, a.name)?.story, look, Math.floor(now() / 60)], () => agentCard(o, a)]));
   paint(parts.foot, [o.id, t.fixed, old, t.chosen], () => (t.fixed || old || t.chosen ? h('p', { class: 'soft small' }, t.fixed ? 'This run was started with --no-review, so cross-review stays off until the next one. ' : old ? 'What you change here applies after you start Overseer again. ' : '', t.chosen ? h('button', { class: 'text-button', 'data-k': 'team-reset', onclick: () => chooseTeam(o, { reset: true }, 'The agents are as in overseer.json') }, 'Reset to overseer.json') : '') : ''));
 }
+// Of an agent that has free models and others, and does not tell what its plan has left for those
+const planSays = (quota) => (quota.charged_until ? `Its plan is used up. It is tried again at ${clock(quota.charged_until)}, and its free models go on.` : quota.status === 'cooldown' ? 'Its plan is used up for the model that you chose.' : 'It does not tell what its plan has left. Once that is used up, the others take over.');
 // How much of each window is used, where even use would be by now, and when it ends. Only what is out of the usual gets words.
 function limitRows(quota, limits) {
   const all = WINDOWS.filter(([key]) => quota[key]);
-  if (!all.length) return h('p', { class: 'soft small' }, quota.free ? 'Its model is free, so it has no limit of 5 hours or week' : quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
+  if (!all.length) return h('p', { class: 'soft small' }, quota.free ? 'Its model is free, so it has no limit of 5 hours or week' : quota.charged?.length ? planSays(quota) : quota.status === 'no_data' ? 'What it has left is not known yet' : quota.reason || 'What it has left is not known');
   return all.map(([key, name], i) => {
     const w = quota[key], limit = limits[key], full = w.used >= limit, even = evenness(w, limit);
     const ends = !full && w.pace?.limit_at, step = ends && ends - now() < 12 * 3600 ? 300 : 3600;

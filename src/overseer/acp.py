@@ -11,7 +11,7 @@ import re
 import time
 from typing import Any, Dict, List, Mapping, Optional, TextIO
 
-from .events import LIVE_LINE, TOOL_MARK, Hooks, _Events, _iso, _step_details, _step_note, _tool_label
+from .events import LIVE_LINE, SAID_MARK, TOOL_MARK, Hooks, _Events, _iso, _step_details, _step_note, _tool_label
 
 _CHANGES = ("edit", "delete", "move")  # the kinds of a tool that changes files
 _TOOLS = {"read": "Read", "edit": "Edit", "execute": "Bash", "search": "Grep", "fetch": "WebFetch"}
@@ -40,6 +40,7 @@ class AcpEvents(_Events):
         self._last = ""  # what it said last, which is the answer
         self._calls: Dict[str, Dict[str, Any]] = {}  # of its tools: what is known of each one that is not over
         self._means = ""  # what stopped it, when it says so before the turn ends
+        self._works = False  # its model said or did something
 
     # --- What goes to it
 
@@ -70,6 +71,9 @@ class AcpEvents(_Events):
         self._mouth.say({"jsonrpc": "2.0", "id": number, **answer})
 
     # --- What comes from it
+
+    def is_silent(self) -> bool:
+        return not self._works
 
     def answer(self) -> str:
         return "".join(self._chunks).strip() or self._last
@@ -138,10 +142,13 @@ class AcpEvents(_Events):
         return [*self._message_ends(), *self._say(""), f"ERROR: {self.error}"]
 
     def _update(self, update: Dict[str, Any]) -> List[str]:
-        kind = update.get("sessionUpdate")
+        kind, content = update.get("sessionUpdate"), update.get("content")
+        text = content.get("text") if isinstance(content, dict) else None
+        self._works = self._works or kind in ("agent_thought_chunk", "agent_message_chunk", "tool_call", "tool_call_update")
+        if kind == "agent_thought_chunk":  # never its answer, so it is not held back
+            thought = " ".join(text.split()) if isinstance(text, str) else ""
+            return [*self._message_ends(), *self._say(""), f"{SAID_MARK}{thought[:2000]}"] if thought else []
         if kind == "agent_message_chunk":
-            content = update.get("content")
-            text = content.get("text") if isinstance(content, dict) else None
             notes = self._message_ends() if update.get("messageId") != self._message else []
             self._message = update.get("messageId")
             if isinstance(text, str):

@@ -55,7 +55,11 @@ Overseer works with the [Devin CLI](https://docs.devin.ai/cli). Install it, log 
 
 **It only reviews at first,** as OpenCode does. Turn on "Writes" for it on the Agents page to have it build. It takes its time: in December 2026 two small stories took it 19 and 40 minutes.
 
-**The model.** Each role works with SWE-2.1, with more effort where the work is hard, and you choose others on its page under "Roles and effort". The list says which ones are free for your account. Devin does not tell how much of a quota is left. As long as every model that you chose is free, it gets as much work as the agent with the most room. With one that is not, it is used last. `OVERSEER_DEVIN_MODEL`, such as `swe-2-1-high`, wins over every choice.
+**The model.** Each role works with SWE-2.1, with more effort where the work is hard, and you choose others on its page under "Roles and effort". The list says which ones are free for your account, and marks the others from `$` to `$$$` by what they take of your plan. Devin does not tell how much of a quota is left. With a free model, it gets as much of the work as the agent with the most room. With another one too, until Devin says that your plan is used up: then the others do that work for two hours, and it is tried again. What it does with a free model goes on meanwhile. If you bought more usage from Devin, or let it do so by itself, a model that is not free may take from that. `OVERSEER_DEVIN_MODEL`, such as `swe-2-1-high`, wins over every choice.
+
+**For reviews, choose a stronger model than the free one.** In December 2026 we gave Devin two pieces of work that other agents had sent back, without saying so. SWE-2.1 approved the first one and did not finish the second in 25 minutes. Claude Sonnet 5.6 and GPT-6.2 Sol sent both back, for good reasons, in 1 to 3 minutes.
+
+**When it does not answer.** Now and then Devin takes a request and says nothing for a long time. When its model did nothing in the first 5 minutes of a turn, Overseer asks it again, up to twice.
 
 **Where your code goes.** To Cognition, the company of Devin. The settings of your account there say whether it may be trained with what you send.
 

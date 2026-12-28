@@ -52,7 +52,7 @@ from .providers import (
     stop_orphan,
     stop_process_tree,
 )
-from .quotas import ProviderQuota, collect_all_quotas
+from .quotas import CHARGED_PAUSE_SECONDS, ProviderQuota, charged_part, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider
 from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
@@ -1877,7 +1877,8 @@ class Overseer:
 
     def _show_quotas(self, *, color: bool) -> None:
         quotas, now = self.quotas(wait=True), self._now()
-        self._emit("\n".join(agent_rows(quotas, self.standing(quotas, now), now=now, cols=self._cols(), detail=True, color=color)))
+        standing, team = self.standing(quotas, now), load_team(self.repo_root)
+        self._emit("\n".join(agent_rows({name: team.as_used(name, quota) for name, quota in quotas.items()}, standing, now=now, cols=self._cols(), detail=True, color=color)))
 
     def _later(self, doing_it: Callable[[], None], *, color: bool) -> None:
         """For what may take 20 s, such as `agy usage`, while something runs: the thread that reads the keyboard cannot
@@ -2697,7 +2698,7 @@ class Overseer:
                         decision = self._pick_author(effective_role, quotas, authors, tried=tried, now=self._now())
                         prov, reason = decision.provider, decision.reason
                 if left:
-                    self._tell_left(switched_from, left, told, prov if prov in adapters else "", color=color)
+                    self._tell_left(switched_from, left, {name: quota.for_role(effective_role) for name, quota in told.items()}, prov if prov in adapters else "", color=color)
                     left = ""
                 if not prov or prov not in adapters:
                     return TurnOutcome(
@@ -2896,7 +2897,9 @@ class Overseer:
                     cooldown = result.retry_after_seconds or self.config.rate_limit_cooldown_seconds
                     if login:
                         cooldown = min(cooldown, LOGIN_COOLDOWN_SECONDS)
-                    self.store.set_cooldown(prov, self._now() + cooldown, login=login)
+                    # The plan is used up for one model, and the free ones of the same agent go on
+                    part = result.status == "RATE_LIMIT" and prov in quotas and bool(quotas[prov].charged)
+                    self.store.set_cooldown(charged_part(prov) if part else prov, self._now() + (max(cooldown, CHARGED_PAUSE_SECONDS) if part else cooldown), login=login)
                     last_patch = self._save_recovery_patch(turn_num, f"failover {prov} ({result.status})")
                     tried.add(prov)
                     failovers += 1
