@@ -578,6 +578,7 @@ class StoryLoop:
         self._watch_again()
         while not self._asked_to_end():
             self._take_from_hands()
+            self.send_checked()  # before an agent begins, which may take long
             answers = self._answers()
             self._drop_landed()
             self._follow_base()
@@ -713,6 +714,17 @@ class StoryLoop:
             self._tell_what_holds()
             return None
         return (self._hands.free(), story) if story else None
+
+    def _joined_by_a_hand(self, story: Story, title: str, files: List[str]) -> bool:
+        """Two stories changed the same places, and an agent brings that together. In the checkout everything else that is built would
+        wait for it, so it does that in a worktree when there are more agents. The commit with the markers is made already."""
+        o = self.o
+        if o.hand or not self._several() or o._dirty_agent_paths():
+            return False
+        data = self.book.read()
+        number = self._hands.free([s["hand"] for s in data["stories"] if s["hand"]])
+        self.book.update(story["id"], built="", stage="", leaves=[], joins={"title": title, "files": files}, hand=number if number <= data["agents"] else self._hands.free())
+        return True
 
     def _too_many_wait(self, story: Story) -> bool:
         """Whether this one is not begun because of what is built already. One that was begun goes on: a built one may wait for it."""
@@ -954,6 +966,7 @@ class StoryLoop:
             turns = StoryTurns(o, self.book, story["id"], may_leave=self._may_leave)
             o._goes_into = self._there if self.by_pull else ""
             both: List[str] = []
+            title = ""  # of the story that it has conflicts with, when that is not merged yet
             while True:
                 failed = back.check if back else None
                 if back and back.result == COMMENTS:
@@ -978,7 +991,10 @@ class StoryLoop:
                         self._tell(f"The pull request has a conflict with {self._base}", "warn", about="back")
                 opened = self._there_before()
                 story = self._read(story["id"])
-                if self.by_pull and story["upon"]:
+                if story["joins"]:
+                    title, both = story["joins"]["title"], story["joins"]["files"]
+                    turns.extra, turns.only_joins = conflict_beside(title, both) if title else conflict_with(self._base, both), True
+                elif self.by_pull and story["upon"]:
                     if not self.book.goes_before(story["id"]) and not o._dirty_agent_paths():
                         result, both = self._leave_what_is_under(story, turns)
                         if result:
@@ -996,6 +1012,8 @@ class StoryLoop:
                 opened |= self._there_before()  # what came in with the work of others is not asked by this one
                 in_copy = bool(back and back.said is not None)
                 back = None
+                if both and turns.only_joins and turns.extra and self._joined_by_a_hand(story, title, both):
+                    return "later" if self._home() else "stopped"
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
                     self.book.update(story["id"], built="", stage="", leaves=[])
                     o._story = turns
@@ -1028,11 +1046,11 @@ class StoryLoop:
                     comes = self.by_pull and bool(left) and o._git("ls-files", "--error-unmatch", "--", str(o.decisions.items_path))[0] == 0  # with what is merged
                     if comes:
                         self._keep(story["id"], left)
-                    story = self.book.update(story["id"], built=o.head_sha(), stop=None, unreviewed="", leaves=left if comes else [])
+                    story = self.book.update(story["id"], built=o.head_sha(), stop=None, unreviewed="", leaves=left if comes else [], joins=None)
                     self.book.opened_by(story["id"], [*map(_question_digest, left)])
                     if o._pause_requested and not o.hand:
                         return "stopped"  # the next run delivers it
-                turns.extra, turns.only_joins = "", False
+                turns.extra, turns.only_joins, title = "", False, ""
                 if turns.comments.waiting():
                     back = Verdict(COMMENTS)
                     continue
@@ -1471,7 +1489,7 @@ class StoryLoop:
     def _done(self, story: Story, pull: Optional[Pull]) -> None:
         joined = together_with(self.book.read(), story["id"])
         end = {"status": "done", "ended": time.time(), "sha": (pull.merged_as if pull else "") or story["built"]}
-        self.book.update(story["id"], **end, stage="", why="", upon=None, beside=False, unchecked="", built=story["built"])
+        self.book.update(story["id"], **end, stage="", why="", upon=None, beside=False, joins=None, unchecked="", built=story["built"])
         for other in joined:
             self.book.update(other["id"], **end, began=story["began"], **{name: self._read(story["id"])[name] for name in ("pr", "built_by", "reviewed_by")})
             self._tell(f"“{other['title']}” is done with it", "ok", about="story")

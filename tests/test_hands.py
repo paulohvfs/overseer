@@ -104,7 +104,7 @@ class HandCase(StoryCase):
         self.assertEqual(self.status(), dict.fromkeys(titles, "done"), said)
         self.assertEqual(git(self.h.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines(), ["main"], said)
         self.assertEqual((self.h.origin_ref(), git(self.h.repo, "status", "--porcelain")), (self.h.head(), ""), said)
-        self.assertEqual([(s["unchecked"], s["hand"], s["beside"], s["upon"]) for s in self.book.read()["stories"]], [("", 0, False, None)] * len(titles))
+        self.assertEqual([(s["unchecked"], s["hand"], s["beside"], s["upon"], s["joins"]) for s in self.book.read()["stories"]], [("", 0, False, None, None)] * len(titles))
 
 
 class TestHands(HandCase):
@@ -227,8 +227,8 @@ class TestHands(HandCase):
         return sum(s["stage"] == "later" for s in self.book.read()["stories"])
 
     def test_more_stories_may_wait_for_the_run_when_more_agents_build(self) -> None:
-        self.assertEqual(len(self.with_the_run_busy(2, lambda: self.waiting() >= 2)), 2, self.h.notices())
         held = "“Hang flag 1” and “Hang flag 2” are built, and can only go on once the agent is done with “Light the pier”. No other story begins before that"
+        self.assertEqual(len(self.with_the_run_busy(2, lambda: self.waiting() >= 2 and held in self.h.notices())), 2, self.h.notices())
         self.assertEqual(self.h.notices().count(held), 1, self.h.notices())
 
     def test_with_three_agents_four_stories_may_wait(self) -> None:
@@ -360,6 +360,58 @@ class TestHands(HandCase):
         self.all_done(PIER, BELL)
         self.assertEqual(len(again), 1)
         self.assertIn("other work was merged into main", again[0])
+        self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
+
+    def clash(self, meets: Callable[[Harness], object], lamp: Callable[[Harness, str], object] = lambda _h, _p: None) -> List[str]:
+        """The bell is built beside the pier and writes in the same place. `meets` is what happens in each turn that brings them together,
+        until it returns something. Returns the worktrees of these turns."""
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        places: List[str] = []
+
+        def pier(h: Harness, _prompt: str) -> None:
+            (h.repo / "NOTES.txt").write_text(f"{PIER}\n", encoding="utf-8")
+
+        def bell(h: Harness, prompt: str) -> None:
+            if "conflict markers" not in prompt:
+                self.assertTrue(wait_for(lambda: self.status()[PIER] == "done", 30))
+                (h.repo / "NOTES.txt").write_text(f"{BELL}\n", encoding="utf-8")
+                return
+            self.assertIn("<<<<<<<", (h.repo / "NOTES.txt").read_text(encoding="utf-8"))
+            places.append(str(h.repo))
+            if meets(h):
+                (h.repo / "NOTES.txt").write_text(f"{PIER}\n{BELL}\n", encoding="utf-8")
+
+        self.when = {PIER: pier, BELL: bell, LAMP: lamp}
+        return places
+
+    def test_what_is_built_is_merged_while_an_agent_brings_two_others_together(self) -> None:
+        began, merged = threading.Event(), []
+
+        def meets(_h: Harness) -> bool:
+            began.set()
+            merged.append(wait_for(lambda: self.status()[LAMP] == "done", 30))
+            return True
+
+        places = self.clash(meets, lambda _h, _p: self.assertTrue(began.wait(30)))
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((merged, str(self.h.repo) in places), ([True], False))
+        self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
+
+    def test_after_a_stop_two_stories_are_brought_together_where_that_was_begun(self) -> None:
+        def meets(h: Harness) -> bool:
+            if len(places) == 1:
+                self.h.ov.handle_live_line("/stop")
+                self.assertTrue(wait_for(h.ov._stop_is_requested))
+            return len(places) > 1
+
+        places = self.clash(meets)
+        self.go(always=True)
+        bell = next(s for s in self.book.read()["stories"] if s["title"] == BELL)
+        self.assertEqual((bell["status"], bell["joins"], bell["hand"] > 0), ("doing", {"title": "", "files": ["NOTES.txt"]}, True))
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual((len(places), len(set(places)), str(self.h.repo) in places), (2, 1, False))
         self.assertEqual(git(self.h.origin, "show", "main:NOTES.txt").splitlines(), [PIER, BELL])
 
     def brings_together(self, **took: float) -> str:

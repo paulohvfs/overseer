@@ -215,7 +215,7 @@ A story that asks nothing, and only could not be finished, is tried again when y
 
 Answer it in the panel, where the window of the story has the question as it is among what waits for you: the pictures, the answers, and a field for your own words. In the terminal, answer with `/stories reply 4 The bell of the ship` (`/stories reply 4 A` when it offers answers), and it goes on before the others. An answer without text has it tried again.
 
-A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story. A question that another story left open is not taken for one of this story.
+A story that waited gets what was merged meanwhile before an agent goes on with it. When both changed the same place, the agent brings that together first, and the reviewer sees only the work of the story. With more than one agent at the same time that happens in a worktree, so nothing else waits for it. A question that another story left open is not taken for one of this story.
 
 When an agent leaves a decision for you that no story waits for, your answer becomes a story of its own, in the epic of the story that asked. You can edit it or take it out like any other.
 

@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Protocol, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Protocol, Set, Tuple
 
 from .copy_checks import CopyProblem, Git, make_copy, without_hooks
 from .live import LIVE_NAME, project_dir, read_json, send_request, take_requests, works_for
@@ -168,9 +168,9 @@ class Hands:
     def any_over(self) -> bool:
         return any(hand.is_over for hand in self.busy)
 
-    def free(self) -> int:
+    def free(self, taken: Collection[int] = ()) -> int:
         """The number of one that has nothing to do. Not of one with work in it that is not committed: the next story would end there."""
-        busy, roots = [hand.number for hand in self.busy], hand_roots(self._project)
+        busy, roots = [*(hand.number for hand in self.busy), *taken], hand_roots(self._project)
         return next(n for n in range(1, len(busy) + len(roots) + 2) if n not in busy and not (n in roots and self._run(roots[n], "status", "--porcelain")[1]))
 
     def begin(self, number: int, story: int, sha: str, *, of: int, settings: Mapping[str, Any], **work: Any) -> None:
