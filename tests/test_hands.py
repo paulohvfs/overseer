@@ -187,10 +187,10 @@ class TestHands(HandCase):
         self.assertIn("mended.txt", self.h.origin_files())
 
     def test_failed_checks_of_a_story_with_another_one_on_top_of_it(self) -> None:
-        go_on = self.h.root / "go-on"
-        wait = f"if [ -e light-the-pier.txt ] && [ ! -e ring-the-bell.txt ]; then until [ -e {go_on} ]; do sleep 0.05; done; fi"
+        begun, go_on = self.h.root / "begun", self.h.root / "go-on"
+        wait = f"if [ -e light-the-pier.txt ] && [ ! -e ring-the-bell.txt ]; then touch {begun}; until [ -e {go_on} ]; do sleep 0.05; done; fi"
         places = self.fixes(lambda h, _p: self.mend(h), checks=f"{wait}; [ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
-        self.when.pop(BELL)
+        self.when[BELL] = lambda _h, _p: self.assertTrue(wait_for(begun.exists, 60))  # it is the second one, however fast it is
         on_top = lambda: any(s["title"] == BELL and s["upon"] for s in self.book.read()["stories"])  # noqa: E731
         met: List[bool] = []
         thread = threading.Thread(target=lambda: (met.append(wait_for(on_top, 60)), go_on.touch()))
