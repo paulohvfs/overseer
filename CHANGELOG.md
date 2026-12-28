@@ -10,6 +10,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait in Backlog. One that names a fault in what you are about to see sends the work back first.
 - An agent may work on one turn for an hour before it is stopped. It was half an hour, which is short for a slow model. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
 - A review that takes longer than 20 minutes goes to another agent, because other stories wait for it. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
 - With 3 agents at the same time, up to four built stories may wait while the run is busy with one of its own, and not two. So the others go on longer. When no other story can begin because of that, Overseer says which ones wait, and for what.

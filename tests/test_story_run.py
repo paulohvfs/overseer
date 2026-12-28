@@ -708,6 +708,23 @@ class TestPullRequests(StoryCase):
             self.assertIn("- #2 “The bell: All is well”", text)
             self.assertNotIn("The question: The lamp", text)
 
+    def test_who_reviews_a_picture_for_the_user_knows_what_was_noticed_before(self) -> None:
+        self.book.add_ideas([("The beam hides the boat", "Seen from the pier.\nIt is too wide.", 0)], "claude", "Claude noticed it")
+        self.plans, turn = [a_plan("Light the pier", "Ring the bell")], self.turn
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and title_in(prompt) == "Light the pier":
+                (h.repo / "asks").mkdir()
+                (h.repo / "asks" / "decisions.json").write_text(json.dumps([{"id": "beam", "title": "Which beam?", "media": "beam.png"}]), encoding="utf-8")
+                (h.repo / "beam.png").write_bytes(b"PNG beam")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(asks, decisions_dir="asks")
+        self.go(always=True)
+        self.assertEqual(self.status(), {"The beam hides the boat": "idea", "Light the pier": "done", "Ring the bell": "done"}, self.h.notices())
+        told = {title_in(text): "“The beam hides the boat”. Seen from the pier. It is too wide." in text for _p, role, text in self.h.prompts if role in REVIEW_ROLES}
+        self.assertEqual(told, {"Light the pier": True, "Ring the bell": False})  # the bell shows nothing to the user
+
     def test_an_answer_that_comes_during_the_turn_goes_to_the_story_that_asked(self) -> None:
         turn = self.turn
         for number, (folder, ids) in enumerate((("asks", ["beam"]), ("", ["beam"]), ("asks", ["beam", "rope"]))):

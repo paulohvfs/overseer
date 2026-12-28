@@ -102,7 +102,7 @@ You choose the epic that it belongs to, or none. In an epic that is still to com
 
 If you do not say when it is done, the agent that builds it decides that first, and the review holds it to that.
 
-While they work, the agents also notice things that do not belong to the story. They leave them as ideas in Backlog, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. You can also open one and edit it first.
+While they work, the agents also notice things that do not belong to the story. They leave them as ideas in Backlog, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait, so that a fault that was noticed before does not come to you. You can also open one and edit it first.
 
 Some ideas are a detail of a story that is still to come, such as a test for it. The agent says which one, and "Add to #9" makes the idea a task of that story: whoever builds the story does it too, and the review looks for it. "Own story" puts it into the list instead, and in its window you can choose any other story. A story that was begun meanwhile takes no more tasks, so the idea becomes a story of its own. A task can be taken out again until then.
 

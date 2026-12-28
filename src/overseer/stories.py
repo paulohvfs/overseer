@@ -50,6 +50,7 @@ GUIDE = "guide"  # who an epic is from, unless the user or an agent proposed it
 MAX_KEPT = 400  # stories; the oldest that are done go first
 MAX_EPICS = 100
 MAX_IDEAS = 100
+IDEAS_TO_CHECK, IDEA_CHARS = 40, 300  # of those that wait, for the review of what the user will look at
 MAX_TASKS = 20
 MAX_PLANNED = 20
 MAX_TITLE = 140
@@ -1371,6 +1372,17 @@ def where_ideas_go(book: Mapping[str, Any], but: int) -> str:
         " When it belongs to what one of the stories below is for, as a test, a fix or a detail of the same result does, begin the title with the number of that story, as in `#12 <title>`: it becomes a task of it. "
         f"When it is a result of its own, it has no number, even if it touches the same files. The stories that nobody has begun: {', '.join(waiting)}." + NOTE_RULE
     ) if waiting else ""
+
+
+def seen_before(book: Mapping[str, Any]) -> str:
+    """What to tell the reviewer of something that the user will look at: an idea that waits may name what is wrong with it."""
+    ideas = [s for s in book["stories"] if s["status"] == "idea"][-IDEAS_TO_CHECK:]
+    listing = "".join(f"\n- #{s['id']} “{s['title']}”. {' '.join(s['about'].split())[:IDEA_CHARS]}".rstrip() for s in ideas)
+    return (
+        "\n\nThe user will look at the pictures, clips or sounds of a question that this work asks. The ideas below wait, and nobody has done anything about them. "
+        "Look at what is shown with each of them in mind. When one names a fault that is in it, that is a finding now: the user would find it a second time. The others are not for this review."
+        f"\n{listing}"
+    ) if ideas else ""
 
 
 def _said_in(stories: List[Story]) -> str:

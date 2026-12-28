@@ -62,6 +62,7 @@ from .stories import (
     read_epics,
     read_plan,
     rules_of,
+    seen_before,
     settled_by,
     slug,
     to_divide,
@@ -128,12 +129,14 @@ class StoryTurns:
         return rules_of(story, nonstop=bool(self._overseer._always), ideas=where_ideas_go(data, self.number))
 
     def review_rule(self) -> str:
-        story = self._story()[1]
+        data, story = self._story()
+        asked = [item for item in self._overseer.decisions.open_and_answered()[0] if data["asks"].get(_question_digest(item), self.number) == self.number]
+        shown = seen_before(data) if any(map(has_media, asked)) else ""
         meanwhile = (
             "\n\nThe checks of the project run on this commit in a copy, during your review or after it, and nothing is merged before they pass. So do not wait for them, do not run all of them yourself, "
             "and do not reject the work because their result is missing: a log in this checkout is of another commit." if story["unchecked"] else ""
         )
-        return REVIEWER_RULE + where_ideas_go(self._story()[0], self.number) + FINDING_RULE + meanwhile
+        return REVIEWER_RULE + where_ideas_go(data, self.number) + FINDING_RULE + shown + meanwhile
 
     def to_resolve(self) -> str:
         """The findings of the review that sent it back, and how the author answers them."""
