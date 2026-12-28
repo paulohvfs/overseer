@@ -3100,7 +3100,7 @@ class Overseer:
     def _wait_for_own_second(self) -> None:
         """Two commits of the same author and second look like one that was made anew (see `Mark`). So those that commit next to each
         other each have a second of their own."""
-        while self.own_second and (time.time() % SECONDS_FOR_ALL) // 0.5 != 2 * self.own_second:
+        while self.own_second and (time.time() % SECONDS_FOR_ALL) // 0.5 != 2 * (self.own_second % SECONDS_FOR_ALL):
             time.sleep(0.02)
 
     def _has_commit_hook(self) -> bool:

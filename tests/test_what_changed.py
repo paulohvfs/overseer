@@ -131,6 +131,10 @@ class TestWorkThatWasDone(unittest.TestCase):
             [(300.0, "codex", ["by itself", "of one"], "One."), (280.0, "claude", ["of three"], "Three."), (200.0, "claude", ["of two"], "Two.")],
         )
 
+    def test_the_fourth_of_them(self) -> None:
+        turns = [{**self.turn(100.0, 200.0, said="One."), "own_second": 1}, {**self.turn(100.0, 200.0, said="Four.", provider="claude"), "own_second": 4}]
+        self.assertEqual(self.told(turns, (201, "of one"), (204, "of four")), [(200.0, "codex", ["of one"], "One."), (200.0, "claude", ["of four"], "Four.")])
+
     def test_why_something_came_back_but_no_approval_and_no_turn_that_goes_on(self) -> None:
         turns = [self.turn(100.0, 200.0, role="review", verdict="REJECTED", said="It breaks the door."), self.turn(300.0, 400.0, role="re_review", verdict="APPROVED"), self.turn(500.0, None, said=""), self.turn(600.0, 700.0, said="")]
         self.assertEqual(self.told(turns), [(200.0, "codex", [], "It breaks the door.")])

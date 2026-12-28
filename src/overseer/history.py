@@ -151,7 +151,7 @@ def work_of(turns: List[Dict[str, Any]], commits: List[Dict[str, Any]]) -> List[
             own, ended = turn.get("own_second", 0), int(turn["ended"])
             until = next((t["began"] for t in turns[n + 1 :] if t.get("own_second", 0) == own), math.inf)
             if after_the_turn:
-                mine = [c for c in left if ended <= c["at"] < until and (not own or c["at"] % SECONDS_FOR_ALL == own)][:1]
+                mine = [c for c in left if ended <= c["at"] < until and (not own or c["at"] % SECONDS_FOR_ALL == own % SECONDS_FOR_ALL)][:1]
                 mine = [c for c in mine if c["at"] - turn["ended"] < COMMIT_SECONDS]
             else:
                 mine = [c for c in left if int(turn["began"]) <= c["at"] < min(ended, until)]

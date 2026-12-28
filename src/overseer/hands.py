@@ -149,11 +149,11 @@ def told_by(project: pathlib.Path, live: Mapping[str, Any]) -> List[Dict[str, An
     return found
 
 
-def at_work(project: pathlib.Path, but: pathlib.Path) -> Dict[str, int]:
+def at_work(project: pathlib.Path, but: Optional[pathlib.Path] = None) -> Dict[str, int]:
     """The agents that work now for the run or one of its hands, except for those `but` there, and in how many places each one writes."""
     found: Dict[str, int] = {}
     for root in (project, *hand_roots(project).values()):
-        told = live_of(root) if root.resolve() != but.resolve() else {}
+        told = live_of(root) if but is None or root.resolve() != but.resolve() else {}
         if told.get("phase") == "turn" and told.get("provider"):
             found[told["provider"]] = found.get(told["provider"], 0) + (job_of(str(told.get("role") or "")) == "build")
     return found
@@ -165,7 +165,7 @@ class Hand:
         self.story = 0
         self.program: Optional[Program] = None
         self.failed = 0
-        self.own_second = 0  # in which it commits, of `SECONDS_FOR_ALL`: no other one that works now has the same
+        self.own_second = 0  # in which it commits, from 1 to `SECONDS_FOR_ALL`: no other one that works now has the same
         self.is_older = False  # its program is of the version before, and ends after its turn
         self.began = 0.0
         self.begun_at = self.since = 0.0  # what it told until `since` was passed on
@@ -239,7 +239,7 @@ class Hands:
         take_requests(hand.root)  # what the last one did not hear is not for this one
         hand.story, hand.began, hand.begun_at = story, time.monotonic(), time.time()
         hand.since = hand.begun_at
-        hand.own_second = min({*range(1, SECONDS_FOR_ALL)}.difference(other.own_second for other in self.busy))
+        hand.own_second = min({*range(1, SECONDS_FOR_ALL + 1)}.difference(other.own_second for other in self.busy))
         try:
             atomic_write_json(hand.root.parent / SETTINGS_NAME, dict(settings))
             hand.program = self._begin(hand.root, {"project": str(self._project), "worktree": str(hand.root), "hand": number, "own_second": hand.own_second, "story": story, **work})

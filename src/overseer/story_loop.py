@@ -35,6 +35,7 @@ from .live import project_dir
 from .media import Gallery, has_media
 from .providers import parse_review_verdict
 from .pull_watch import ASIDE, CHANGED, CLOSED, COMMENTS, CONFLICTS, FAILED, GOES_BACK, MERGED, PASSED, SILENT_LOOK_SECONDS, Line, PullWatch, Verdict
+from .router import held_until
 from .state import OverseerStore
 from .stories import (
     BRANCH_FOLDER,
@@ -76,6 +77,7 @@ from .stories import (
     without,
     write_request,
 )
+from .team import load_team
 from .ui import format_notice, format_rule, plain_line, supports_color
 from .updates import takes_over
 from .words import listed, name_of, plural, span
@@ -89,6 +91,7 @@ MAX_ASIDE = 3  # stories in a row that could not be finished: then something is 
 MAX_CI_FIXES = 3
 MAX_IN_CI, IN_CI_AFTER_A_FIX = 4, 2  # pull requests at the same time: when one fails, CI has looked at those on top of it for nothing
 HANDS_LOOK_SECONDS = 1.0
+ROOM_LOOK_SECONDS = 10.0  # between two looks at who works and who has quota
 MAX_BUILT = 2  # stories that are built and cannot go to CI yet, before no other one is begun: for each agent that builds beside the run
 SAME_AGAIN_SECONDS = 10.0  # before a round of the run that changed nothing is made again
 SEND_AGAIN_SECONDS = 60.0
@@ -255,6 +258,8 @@ class StoryLoop:
         self._hands.take_over((overseer.taken_over or {}).get("hands", []))
         self._own = 0  # the story that the run builds itself
         self._told_alone = ""  # why one agent builds after the other all the same
+        self._one_more, self._look_at_room = "", 0.0  # the free agent that takes no place now, and when that is looked at again
+        self._told_free = False  # the user knows of it
         self._told_held = 0  # the story of the run that others wait for, once the user knows
         self._aside = 0  # stories in a row that could not be finished. A question of an agent is none
 
@@ -755,7 +760,7 @@ class StoryLoop:
         book, busy = self.book.read(), self._hands.busy
         if book["changes"] or self._hands.starting():  # it is not known yet which agent works there, and the next one is to be another
             return None
-        wanted = book["agents"] if self._several() else 1
+        wanted = self._places() if self._several() else 1
         begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy]), None)
         if begun:
             return (begun["hand"], begun) if len(busy) < wanted else None
@@ -766,6 +771,23 @@ class StoryLoop:
             self._tell_what_holds()
             return None
         return (self._hands.free(), story) if story else None
+
+    def _places(self) -> int:
+        """How many may build now: as many as the user chose, and one more while a free agent works and another one, which has quota
+        that ends unused, has nothing to do. What is free is often slow, and would keep that one out for as long as it takes."""
+        o, wanted = self.o, self.book.read()["agents"]
+        if wanted < 2:  # two would get in each other's way
+            return wanted
+        if time.monotonic() >= self._look_at_room:
+            busy, self._one_more = at_work(o.repo_root), ""
+            if busy and not o.session.load().get("pinned_provider"):
+                quotas = o.quotas()
+                builders = {name: q for name, q in load_team(o.repo_root).quotas_for("implement", quotas).items() if q.eligible}
+                free = next((name for name in busy if name in quotas and quotas[name].free), "")
+                if free and any(not builders[name].free for name in builders.keys() - busy.keys() - held_until(builders).keys()):
+                    self._one_more = free
+            self._look_at_room = time.monotonic() + ROOM_LOOK_SECONDS
+        return wanted + bool(self._one_more)
 
     def _clash(self, title: str, both: List[str]) -> str:
         return conflict_beside(title, both) if title else conflict_with(self._base, both)
@@ -810,7 +832,7 @@ class StoryLoop:
                 try:
                     self._pass_on_news()
                     self._take_from_hands()
-                    now = self.book.stamp(), len(self._hands.busy), self._hands.starting()
+                    now = self.book.stamp(), len(self._hands.busy), self._hands.starting(), self._places()
                     if now != seen and time.monotonic() >= ready_at:
                         seen = now if self._hand_out(also=True, waits=False) else None
                         ready_at = 0.0 if seen else time.monotonic() + SEND_AGAIN_SECONDS
@@ -831,7 +853,7 @@ class StoryLoop:
         """Gives a story to a hand. With `also` the run has something to do itself, which may take an agent too. False when the remote
         does not answer, which it only waits for with `waits`."""
         o = self.o
-        found = self._to_hand_out() if len(self._hands.busy) + also < self.book.read()["agents"] and not self._asked_to_end() else None
+        found = self._to_hand_out() if len(self._hands.busy) + also < self._places() and not self._asked_to_end() else None
         if not found:
             return True
         number, story = found
@@ -851,6 +873,9 @@ class StoryLoop:
             return True
         self.book.update(story["id"], status="doing", began=story["began"] or time.time(), why="", base=story["base"] or self._base, hand=number)
         self._tell_checks()
+        if self._one_more and not self._told_free and len(self._hands.busy) + also > self.book.read()["agents"]:
+            self._told_free = True
+            self._tell(f"One more agent builds: {name_of(self._one_more)} is free, and takes no place while another one with quota has nothing to do", about="story")
         self._show_hands()
         return True
 
@@ -907,7 +932,7 @@ class StoryLoop:
 
         def more_to_do() -> bool:
             """Something for a hand or for the run came since, from the user or because of what was merged."""
-            if seen[0] != (now := (self.book.stamp(), len(self._hands.busy))):
+            if seen[0] != (now := (self.book.stamp(), len(self._hands.busy), self._places())):
                 seen[:] = [now, bool(self._to_hand_out() or self._to_write_out() or self._next())]
             return bool(seen[1])
 

@@ -15,7 +15,7 @@ import unittest
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
-from overseer import costs, hand_loop, hands, history, live, panel, story_loop
+from overseer import costs, hand_loop, hands, history, live, orchestrator, panel, story_loop
 from overseer.config import told_of
 from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
@@ -24,7 +24,7 @@ from overseer.state import _pid_alive
 from overseer.stories import questions_of, slug
 from overseer.team import Team, save_team
 
-from .helpers import Harness, git, reply, system_path, wait_for
+from .helpers import Harness, git, reply, system_path, wait_for, write_claude_quota
 from .test_story_run import StoryCase, a_plan, title_in
 
 PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
@@ -178,6 +178,67 @@ class TestHands(HandCase):
         self.assertEqual(goes_to({"codex": 2, "claude": 1, "antigravity": 1}), "antigravity")
         self.assertEqual(goes_to({"codex": 2}, "codex"), "codex")
         self.assertEqual(goes_to({"codex": 2}, role="review"), "codex")  # a review is no story that it writes
+
+    def with_a_free_one(self) -> None:
+        """Antigravity, as Devin is with the models that are free for an account. Codex has quota, and Claude is at its limit."""
+        read = orchestrator.collect_all_quotas
+
+        def told(*args: Any, **more: Any) -> Dict[str, ProviderQuota]:
+            quotas = read(*args, **more)
+            quotas["antigravity"].free = True
+            return quotas
+
+        for module, name, value in ((orchestrator, "collect_all_quotas", told), (story_loop, "ROOM_LOOK_SECONDS", 0.0)):
+            patched = mock.patch.object(module, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def test_one_more_builds_beside_a_free_agent_once_another_one_has_quota(self) -> None:
+        self.with_a_free_one()
+        self.plans = [a_plan(PIER, BELL, LAMP)]
+        met = self.together(PIER, BELL, LAMP)
+        self.in_background()
+        self.assertTrue(wait_for(lambda: len(self.who) == 2), self.h.notices())
+        time.sleep(0.5)  # for one more, which should not begin
+        self.assertEqual(sorted(sum(self.who.values(), [])), ["antigravity", "codex"])
+        write_claude_quota(self.h.home, 10.0, 10.0)
+        self.assertTrue(wait_for(lambda: self.status() == {PIER: "done", BELL: "done", LAMP: "done"}), self.h.notices())
+        self.assertEqual((sorted(met), self.who[LAMP]), (sorted([PIER, BELL, LAMP]), ["claude"]))
+        self.assertEqual(self.h.notices().count("One more agent builds: Antigravity is free, and takes no place while another one with quota has nothing to do"), 1, self.h.notices())
+
+    def test_when_a_free_agent_takes_no_place(self) -> None:
+        self.with_a_free_one()
+        loop = story_loop.StoryLoop(self.h.ov)
+
+        def places(*busy: str, agents: int = 2) -> int:
+            self.book.choose(agents=agents)
+            with mock.patch.object(story_loop, "at_work", lambda _root: dict.fromkeys(busy, 1)):
+                return loop._places()
+
+        self.assertEqual((places("antigravity"), places("antigravity", agents=3)), (3, 4))
+        self.assertEqual((places(), places("codex")), (2, 2))  # no free one works
+        self.assertEqual(places("antigravity", "codex"), 2)  # and nobody else has quota
+        self.assertEqual(places("antigravity", agents=1), 1)
+        save_team(self.h.repo, Team(spared={"codex": frozenset({"build"})}))
+        self.assertEqual(places("antigravity"), 2)
+        save_team(self.h.repo, Team())
+        self.h.ov.session.save({**self.h.ov.session.load(), "pinned_provider": "antigravity"})
+        self.assertEqual(places("antigravity"), 2)  # it would get that story too
+
+    def test_four_that_work_have_a_second_each(self) -> None:
+        some = hands.Hands(self.h.repo, self.h.ov._git_bytes, lambda _root, _told: mock.Mock(poll=lambda: None))
+        for number in (1, 2, 3, 4):
+            some.begin(number, number, self.h.head(), of=3, settings={})
+        self.assertEqual([hand.own_second for hand in some.busy], [1, 2, 3, 4])
+        clock = [100.9]
+        with mock.patch("overseer.orchestrator.time") as patched:
+            patched.time.side_effect = lambda: clock[0]
+            patched.sleep.side_effect = lambda _seconds: clock.__setitem__(0, clock[0] + 0.1)
+            for second, at in ((4, 104), (1, 105), (3, 107)):
+                self.h.ov.own_second = second
+                self.h.ov._wait_for_own_second()
+                self.assertEqual(int(clock[0]), at)
+                clock[0] = at + 0.9
 
     def fixes(self, meets: Callable[[Harness, str], object], *, checks: str = "[ ! -e light-the-pier.txt ] || [ -e mended.txt ]") -> List[str]:
         """The checks of the pier fail. `meets` is what happens in each turn that fixes that. Returns the worktrees of these turns."""
