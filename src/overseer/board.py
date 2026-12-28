@@ -8,7 +8,7 @@ import shutil
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from .pace import even_use, pace
-from .quotas import FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, WindowQuota, window_tag
+from .quotas import DAY_MINUTES, FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, WindowQuota, window_tag
 from .ui import (
     APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, in_gray, pad, plain_line, provider_badge, provider_color, style, visible_len,
 )
@@ -95,7 +95,8 @@ def _share(value: float) -> str:
 
 def _usual(q: ProviderQuota) -> str:
     """What its turns take on average, of the window that shows it best."""
-    for name, of in (("five_hour", "the 5 hours"), ("weekly", "the week")):
+    short = "the day" if q.five_hour and q.five_hour.window_minutes == DAY_MINUTES else "the 5 hours"
+    for name, of in (("five_hour", short), ("weekly", "the week")):
         taken = {job: value for job in ("build", "review") if job in q.costs and (value := getattr(q.costs[job], name))}
         if taken:
             said = [f"a {job} usually takes {_share(value)}{f' of {of}' if n == 0 else ''}" if n == 0 else f"a {job} {_share(value)}" for n, (job, value) in enumerate(taken.items())]

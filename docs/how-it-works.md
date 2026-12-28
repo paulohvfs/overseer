@@ -16,9 +16,9 @@ Work that has pictures or clips is reviewed by an agent that can look at them. O
 
 OpenCode has a limit for the month too, which counts like the one for the week.
 
-Devin does not tell its usage, only which of its models are free. So it is [two agents](configuration.md#devin), one for the free models and one for those of the plan. Each counts as having as much room as the best of the others, so it gets a part of the work and not all of it. The one for the plan rests when Devin says that it is used up.
+Devin has models that are free and others that take from its plan. So it is [two agents](configuration.md#devin). The free one counts as having as much room as the best of the others, so it gets a part of the work and not all of it. The plan has a limit for the day, which counts like the 5 hours of the others, and one for the week.
 
-A turn uses the last reading of Antigravity and of OpenCode, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
+A turn uses the last reading of Antigravity, of OpenCode and of Devin, up to 10 minutes old, while a new one is fetched in the background; `overseer quotas` and `/quotas` wait for it.
 
 Claude Code and Codex tell their usage in each turn. While the last reading of one says that its quota is out, Overseer also asks its CLI, at most every 5 minutes, because a provider may give the quota back before the time that it had told. This sends no prompt and uses no quota.
 

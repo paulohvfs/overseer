@@ -721,9 +721,10 @@ function drawMade(o) {
 }
 // How much of each limit is used. Those of 5 hours and of the week are always there, that of the month once it is reached.
 const WINDOWS = [['five_hour', '5 hours'], ['weekly', 'Week'], ['monthly', 'Month']];
+const SHORT = { '5h': '5 hours', '1d': 'Day' };  // the shortest window of most, and that of Devin
+const nameOfWindow = (key, name, window) => (key === 'five_hour' && window ? SHORT[window.label] || window.label : name);
 function windowsOf(quota, limits) {
-  const nameOfWindow = (key, name) => (key === 'five_hour' && quota[key] && quota[key].label !== '5h' ? quota[key].label : name);
-  return WINDOWS.some(([key]) => quota[key]) ? WINDOWS.filter(([key]) => key !== 'monthly' || quota[key]?.used >= limits[key]).map(([key, name]) => [key, nameOfWindow(key, name), quota[key]]) : [];
+  return WINDOWS.some(([key]) => quota[key]) ? WINDOWS.filter(([key]) => key !== 'monthly' || quota[key]?.used >= limits[key]).map(([key, name]) => [key, nameOfWindow(key, name, quota[key]), quota[key]]) : [];
 }
 const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h('i', { vars: { width: `${Math.min(100, Math.max(0, used))}%` } }), marks);
 function drawCrew(o) {
@@ -1750,7 +1751,7 @@ function limitRows(quota, limits) {
     const w = quota[key], limit = limits[key], full = w.used >= limit, even = evenness(w, limit);
     const ends = !full && w.pace?.limit_at, step = ends && ends - now() < 12 * 3600 ? 300 : 3600;
     const note = full ? h('span', { class: 'warns' }, w.used >= 100 ? 'Used up' : `At its limit of ${limit}%`) : ends ? h('span', { class: 'bad' }, `Runs out at about ${clock(Math.round(ends / step) * step)}`) : quota.stale && !i ? h('span', { title: 'Last read a while ago. The next turn reads it again.' }, 'May be out of date') : '';
-    return h('div', { class: 'lim', title: [`At ${limit}% it gets no more work.`, even?.title, w.pace && `Lately it used ${w.pace.per_hour.toFixed(w.pace.per_hour < 1 ? 2 : 1)}% per hour, and this changes with the work.`].filter(Boolean).join(' ') }, h('p', {}, h('span', {}, key === 'five_hour' && w.label !== '5h' ? w.label : name), h('b', { class: 'num' }, `${w.used.toFixed(0)}%`)),
+    return h('div', { class: 'lim', title: [`At ${limit}% it gets no more work.`, even?.title, w.pace && `Lately it used ${w.pace.per_hour.toFixed(w.pace.per_hour < 1 ? 2 : 1)}% per hour, and this changes with the work.`].filter(Boolean).join(' ') }, h('p', {}, h('span', {}, nameOfWindow(key, name, w)), h('b', { class: 'num' }, `${w.used.toFixed(0)}%`)),
       barOf(w.used, full ? 'full' : '', even ? h('s', { class: even.over ? 'over' : '', vars: { left: `${Math.min(100, w.even)}%` } }) : ''), h('p', { class: 'soft small num' }, h('span', {}, `${w.resets_at * 1000 > Date.now() ? 'Resets' : 'Renewed'} ${clock(w.resets_at)}`), note));
   });
 }
@@ -2257,7 +2258,7 @@ function roles(o, agent, about) {
     }
   }, by > 0 ? 'Effort raised in every role' : 'Effort lowered in every role');
   const when = o.running && !o.live.talks ? 'Saved. It applies once you restart Overseer here.' : 'Changes apply from the next turn. Higher effort thinks longer and uses more quota. The underlined level is the default.';
-  const takes = usualCost(agent.quota.costs || {});
+  const takes = usualCost(agent.quota);
   const leave = h('section', { class: 'card' }, h('div', { class: 'set-list' }, aliveIn(o).length > 1 && !agent.plan ? set('Work alone', isAlone(o, agent.name) ? 'It writes and reviews all of this project now' : 'It writes and reviews all of this project, and the others get nothing', h('button', { class: 'btn', disabled: isAlone(o, agent.name), 'data-k': `${agent.name}-only`, onclick: () => chooseTeam(o, { jobs: Object.fromEntries(o.agents.map((a) => [a.name, { build: a.name === agent.name, review: a.name === agent.name }])) }, `Only ${nameOf(agent.name)} works now`) }, icon('i-solo'), `Use only ${nameOf(agent.name)}`)) : '',
     set('When its plan ends', `Retired, it gets no more work or messages in any project that uses ${accountOf(agent)}. You can bring it back at any time.`, bury(o, agent))));
   if (!about.models.length) return [h('section', { class: 'card' }, h('p', { class: 'empty' }, `The models of ${nameOf(agent.name)} couldn’t be read, so there is nothing to adjust.`)), leave];
@@ -2275,11 +2276,11 @@ function roles(o, agent, about) {
 }
 
 // What its turns take on average, as far as they were measured
-function usualCost(costs) {
+function usualCost({ costs = {}, five_hour: short }) {
   const share = (value) => (value < 1 ? 'less than 1%' : `${Math.round(value)}%`);
   const said = ['build', 'review'].filter((job) => costs[job]).map((job) => {
     const { five_hour: hours, weekly } = costs[job];
-    return `a ${job} takes ${[hours ? `${share(hours)} of its 5 hours` : '', weekly ? `${share(weekly)} of its week` : ''].filter(Boolean).join(' and ')}`;
+    return `a ${job} takes ${[hours ? `${share(hours)} of its ${nameOfWindow('five_hour', '5 hours', short).toLowerCase()}` : '', weekly ? `${share(weekly)} of its week` : ''].filter(Boolean).join(' and ')}`;
   });
   return said.length ? `On average, ${said.join(', and ')}.` : '';
 }

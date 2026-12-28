@@ -62,7 +62,9 @@ Overseer works with the [Devin CLI](https://docs.devin.ai/cli). Install it, log 
 
 **The models.** You choose one for each role, on the page of the agent under "Roles and effort". Those of the plan are marked from `$` to `$$$` by what they take of it. `OVERSEER_DEVIN_MODEL` and `OVERSEER_DEVIN_PLAN_MODEL`, such as `swe-2-1-high`, win over every choice.
 
-**What is left.** Devin does not tell how much of a plan is left: you see it on its own site. So each of the two gets as much of the work as the agent with the most room. When Devin says that the plan is used up, the others take over for two hours, and then it is tried again. If you bought more usage from Devin, or let it do so by itself, Devin Plan may take from that too.
+**What is left.** The plan has a limit for the day and one for the week. Devin shows them only on its own screen, so Overseer opens that screen out of sight for a few seconds, types `/usage` and reads it. That takes nothing from the plan. `five_hour_limit_pct` counts for the day, and `weekly_limit_pct` for the week. At one of them Devin Plan gets no more work until that window begins again. The free models have no limit.
+
+When the screen cannot be read, as on Windows, Devin Plan gets as much of the work as the agent with the most room. Once Devin says that the plan is used up, the others take over for two hours, and then it is tried again. If you bought more usage from Devin, or let it do so by itself, Devin Plan may take from that too.
 
 **Why the free one does not review at first.** In December 2026 we gave Devin two pieces of work that other agents had sent back, each with three known mistakes, without saying so:
 

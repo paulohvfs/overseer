@@ -1,4 +1,4 @@
-"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, OpenCode, which has a month too, and Devin, which only tells which models are free."""
+"""Unified 5-hour + weekly quota collection across Claude Code, Codex, Antigravity, OpenCode, which has a month too, and Devin, which has a day and tells it only on its own screen."""
 
 from __future__ import annotations
 
@@ -10,9 +10,12 @@ import datetime
 import functools
 import glob
 import json
+import math
 import os
 import pathlib
 import queue
+import re
+import select
 import subprocess
 import tempfile
 import threading
@@ -22,7 +25,7 @@ from typing import Any, Callable, Collection, Dict, FrozenSet, List, NamedTuple,
 from .accounts import keep_told, keep_usage, measured_as, told_usage
 from .config import OverseerConfig
 from .costs import Cost
-from .live import load_tuning, user_state_dir
+from .live import load_tuning, read_json, user_state_dir
 from .preflight import build_provider_env, inside_repo, inspection_binary, inspection_env
 from .providers import signals_held, start_process, stop_process_tree
 from .specialists import SPECIALISTS
@@ -43,6 +46,7 @@ FIVE_HOUR_MINUTES = 300
 WEEKLY_MINUTES = 10080
 DAY_MINUTES = 1440
 MONTHLY_MINUTES = 30 * DAY_MINUTES
+SCREEN_AGAIN_SECONDS = 600.0  # until a screen that did not tell it is opened again: it may have taken all of ASK_TIMEOUT_SECONDS
 UNTOLD_PAUSE_SECONDS = 7200.0  # until a plan that is used up is tried again, when nobody told when it begins again
 WEEKS_OF_A_MONTH = 2.0  # OpenCode Go lets a week take half of what the month has
 
@@ -451,6 +455,85 @@ def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:
         return proc.returncode, out.read().decode("utf-8", "replace")
 
 
+_SIGNS_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[78=>]")
+_WHERE_IS_THE_CURSOR = b"\x1b[6n"
+_DEVIN_READY_RE = re.compile("[\u276d\u276f]")  # where the user types
+_DEVIN_MENU_RE = re.compile(r"/usage {2,}[A-Z]")  # the command and what it does. Without that, Enter would send the text to the model
+_DEVIN_WINDOW_RE = re.compile(r"\b(Daily|Weekly)\b[^\w%]*(\d+)% used\W+resets in ((?:\d+[dhm]\s*)+)")
+
+
+def ask_devin_usage(env: Dict[str, str], binary: str) -> Tuple[int, str]:
+    """What the screen of Devin shows after `/usage`: none of its commands tells it. Nothing goes to a model, so it costs no quota.
+    It opens in an empty folder with settings of its own: no hook or service of the user runs, and no session stays."""
+    import fcntl  # not on Windows, where it stays unknown
+    import struct
+    import termios
+
+    with tempfile.TemporaryDirectory(prefix="overseer-") as name:
+        folder = pathlib.Path(name)
+        settings, empty = folder / "config.json", folder / "empty"
+        empty.mkdir()
+        settings.write_text(json.dumps({**_devin_account(env), "version": 1, "shell": {"setup_complete": True}, "auto_update": False, "notify": "never", "show_hints": False, "theme_mode": "nocolor", "read_config_from": {"claude": False}}), encoding="utf-8")
+        ours, theirs = os.openpty()
+        try:
+            try:
+                fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
+                with _asking_lock:
+                    if _leaving:
+                        raise OSError("Overseer is closing")
+                    proc = start_process(
+                        [binary, "--process-model=in-process", "--respect-workspace-trust=false", "--config", str(settings)],
+                        stdin=theirs, stdout=theirs, stderr=theirs, cwd=str(empty), env={**env, "TERM": "xterm-256color", "DEVIN_SESSIONS_DIR": str(folder / "sessions")},
+                    )
+                    _asking.add(proc)
+            finally:
+                os.close(theirs)
+            try:
+                return 0, _type_usage(ours)
+            finally:
+                stop_process_tree(proc)
+                _asking.discard(proc)
+        finally:
+            os.close(ours)
+
+
+def _devin_account(env: Dict[str, str]) -> Dict[str, Any]:
+    """Which organization of the login the user works in."""
+    home = env.get("HOME") or str(pathlib.Path.home())
+    chosen = read_json(pathlib.Path(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")) / "devin" / "config.json")
+    ours = _part(chosen, "devin").get("org_id")
+    return {"devin": {"org_id": ours}} if isinstance(ours, str) else {}
+
+
+def _type_usage(terminal: int) -> str:
+    """Types the command once the screen is ready, and Enter once the menu has it. Returns what comes after that, or "" when it did not come."""
+    said, at, places = b"", 0, 0
+    to_type = [(_DEVIN_READY_RE, b"/usage"), (_DEVIN_MENU_RE, b"\r")]
+    deadline = time.monotonic() + ASK_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        there = _SIGNS_RE.sub("", said[at:].decode("utf-8", "replace"))
+        if to_type and to_type[0][0].search(there):
+            os.write(terminal, to_type.pop(0)[1])
+            at = len(said)
+            continue
+        told = not to_type and _DEVIN_WINDOW_RE.search(there)
+        if not select.select([terminal], [], [], 0.5)[0]:
+            if told:  # and nothing more comes
+                return there
+            continue
+        try:
+            more = os.read(terminal, 65536)
+        except OSError:  # Linux says so when the other side is closed
+            more = b""
+        if not more:
+            return there if told else ""
+        said += more
+        while said.count(_WHERE_IS_THE_CURSOR) > places:  # it waits for the answer
+            places += 1
+            os.write(terminal, b"\x1b[1;1R")
+    return ""
+
+
 class Question(NamedTuple):
     """What a CLI is asked about its account, in lines of JSON. It costs no quota."""
 
@@ -633,9 +716,28 @@ def parse_opencode_usage(raw_json: str, now: float) -> Windows:
 
 
 def parse_devin_models(raw_json: str, now: float) -> Windows:
-    """It has no way to ask for its usage. What it lists are its models, and which of them are free."""
+    """What it lists are its models, and which of them are free. What the others leave of the plan is another question."""
     free_models(raw_json)
     return None, None, None
+
+
+def devin_windows(screen: str, now: float) -> str:
+    """When the windows end, from how long they go on. It leaves out what is less than a minute, and with days what is less than an
+    hour, so the end is the next whole one: otherwise it would be another one in each reading."""
+    told = {}
+    for name, used, goes_on in _DEVIN_WINDOW_RE.findall(screen):  # the last one counts, if it drew them twice
+        parts = {unit: int(n) for n, unit in re.findall(r"(\d+)([dhm])", goes_on)}
+        whole = 3600 if "d" in parts else 60
+        told[name] = {"used": float(used), "ends": math.ceil((now + sum(n * {"d": 86400, "h": 3600, "m": 60}[unit] for unit, n in parts.items())) / whole) * whole}
+    if not told:
+        raise ValueError("its screen did not show it")
+    return json.dumps(told)
+
+
+def parse_devin_windows(raw_json: str, now: float) -> Windows:
+    told = json.loads(raw_json)
+    day, week = (_normalize_window(told[name]["used"], told[name]["ends"], now, minutes) if name in told else None for name, minutes in (("Daily", DAY_MINUTES), ("Weekly", WEEKLY_MINUTES)))
+    return day, week, None
 
 
 def free_models(raw_json: str) -> FrozenSet[str]:
@@ -643,7 +745,7 @@ def free_models(raw_json: str) -> FrozenSet[str]:
     return frozenset(str(v.get("model_uid")) for v in variants if str(v.get("cost_tier")).lower() == "free")
 
 
-def only_the_free_ones(raw_json: str) -> str:
+def only_the_free_ones(raw_json: str, now: float) -> str:
     """The same list without the rest, which is a megabyte for each copy of a project."""
     return json.dumps({"families": [{"variants": [{"model_uid": name, "cost_tier": "free"} for name in sorted(free_models(raw_json))]}]})
 
@@ -654,13 +756,16 @@ class Asked(NamedTuple):
     called: str
     words: Tuple[str, ...]
     parse: Callable[[str, float], Windows]
-    keep: Callable[[str], str] = str  # what of its answer is written down
+    keep: Callable[[str, float], str] = lambda raw, now: raw  # what of its answer is written down, for `parse`
+    ask: Optional[Callable[[Dict[str, str], str], Tuple[int, str]]] = None  # when no command tells it
+    again: float = AGY_CACHE_TTL_SECONDS  # after a failure
 
 
 _ASKED = {
     "antigravity": Asked("agy", ("usage", "--json"), lambda raw, now: (*parse_agy_usage_json(raw, now), None)),
     "opencode": Asked("opencode", ("api", "--standalone", "get", "/api/experimental/usage/limits"), parse_opencode_usage),
     "devin": Asked("devin", ("models", "list", "--format", "json"), parse_devin_models, only_the_free_ones),
+    "devin_plan": Asked("devin", (), parse_devin_windows, devin_windows, ask_devin_usage, SCREEN_AGAIN_SECONDS),
 }
 
 
@@ -686,16 +791,17 @@ def _query_usage(
     hold up every turn, whoever takes it. It keeps the reading of the `last` entry."""
     entry = {"fetched_at": now, "home": env.get("HOME", ""), "raw": last.get("raw", ""), "raw_at": last.get("raw_at", now), "error": ""}
     try:
-        rc, out = runner(env) if runner else ask_cli(env, binary, *asked.words)
+        rc, out = runner(env) if runner else asked.ask(env, binary) if asked.ask else ask_cli(env, binary, *asked.words)
         if rc != 0 or not out.strip():
             entry["error"] = f"{asked.called} usage returned exit {rc}"
     except Exception as exc:
         entry["error"] = f"failed to query {asked.called} usage: {exc}"
     if not entry["error"]:
         try:
+            kept = asked.keep(out, now)
             with contextlib.suppress(NoPlan):
-                asked.parse(out, now)
-            entry.update(raw=asked.keep(out), raw_at=now)
+                asked.parse(kept, now)
+            entry.update(raw=kept, raw_at=now)
         except Exception as exc:
             entry["error"] = f"failed to parse {asked.called} usage: {exc}"
     if cache_path:
@@ -741,12 +847,13 @@ def read_asked_quota(
     unreadable: str = "",
     models: Collection[str] = (),
     wait: bool = True,
+    question: str = "",
 ) -> ProviderQuota:
-    """Of a CLI that is in `_ASKED`. `unreadable` is why the usage may not be asked for, when it may not. `models` are those that it
+    """Of a CLI that is in `_ASKED`, under its own name or under `question`. `unreadable` is why the usage may not be asked for, when it may not. `models` are those that it
     works with, for one that tells which are free. Without `wait`, a reading of up to
     AGY_LAST_READING_SECONDS serves, and one older than AGY_CACHE_TTL_SECONDS is renewed in the background."""
     ts = time.time() if now is None else now
-    asked = _ASKED[runs_on(provider)]
+    asked = _ASKED[question or runs_on(provider)]
 
     def classify(
         five_hour: Optional[WindowQuota] = None, weekly: Optional[WindowQuota] = None, monthly: Optional[WindowQuota] = None, **details: Any
@@ -773,7 +880,7 @@ def read_asked_quota(
     run_env = dict(os.environ if env is None else env)
     entry = _cached_usage(cache_path, run_env.get("HOME", ""), ts) if cache_path else {}
     age = ts - entry["fetched_at"] if entry else float("inf")
-    if age > AGY_CACHE_TTL_SECONDS:
+    if age > (asked.again if entry.get("error") else AGY_CACHE_TTL_SECONDS):
         query = functools.partial(_query_usage, asked, run_env, binary or asked.called, runner, cache_path, ts, entry)
         if cache_path and not wait and age <= AGY_LAST_READING_SECONDS:
             _in_background(cache_path, query)
@@ -812,6 +919,7 @@ def collect_all_quotas(
     agy_runner: Optional[UsageRunner] = None,
     opencode_runner: Optional[UsageRunner] = None,
     devin_runner: Optional[UsageRunner] = None,
+    devin_usage_runner: Optional[UsageRunner] = None,
     wait: bool = True,
 ) -> Dict[str, ProviderQuota]:
     """`wait` is for the answers of the CLIs, which may take ASK_TIMEOUT_SECONDS: see `read_asked_quota` and
@@ -824,7 +932,7 @@ def collect_all_quotas(
     c_ok, c_reason = pf.get("claude", (True, ""))
     x_ok, x_reason = pf.get("codex", (True, ""))
 
-    def asked(name: str, runner: Optional[UsageRunner]) -> ProviderQuota:
+    def asked(name: str, runner: Optional[UsageRunner], question: str = "") -> ProviderQuota:
         called, (ok, reason) = _ASKED[runs_on(name)].called, pf.get(name, (True, ""))
         env = inspection_env(name, config, envs.get(name) or build_provider_env(name, config))
         binary, home, unreadable = inspection_binary(name, config, env), env.get("HOME", ""), ""
@@ -837,7 +945,7 @@ def collect_all_quotas(
         return read_asked_quota(
             name,
             env=env,
-            cache_path=(cache_dir / f"{called}_usage_cache.json") if cache_dir else None,
+            cache_path=(cache_dir / f"{question or called}_usage_cache.json") if cache_dir else None,
             now=ts,
             cooldown_until=cd.get(name),
             preflight_ok=ok,
@@ -847,8 +955,9 @@ def collect_all_quotas(
             runner=runner,
             binary=binary,
             unreadable=unreadable,
-            models=_devin_models(name, config, env) if called == "devin" else (),
+            models=_devin_models(name, config, env) if called == "devin" and not question else (),
             wait=wait,
+            question=question,
         )
 
     claude_dir, codex_home = config.claude_config_dir(home_dir=home_dir, env=envs.get("claude")), config.codex_home_dir(home_dir=home_dir, env=envs.get("codex"))
@@ -883,6 +992,8 @@ def collect_all_quotas(
     for name in ("devin", "devin_plan"):  # one answer serves both
         if name in envs or name in pf:
             quotas[name] = asked(name, devin_runner)
+            if quotas[name].untold and (told := asked(name, devin_usage_runner, "devin_plan")).windows():
+                quotas[name] = told
     # Registered custom providers reach this point through the preflight report. Overseer has no
     # way to read their usage, so they are routable without telemetry.
     for name in (*envs, *pf):

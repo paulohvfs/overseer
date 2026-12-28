@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -21,7 +22,7 @@ from overseer.connections import Wanted, connect, disconnect, services
 from overseer.live import save_tuning
 from overseer.preflight import run_preflight
 from overseer.providers import DevinAdapter, DevinPlanAdapter, ProviderResult
-from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas
+from overseer.quotas import ProviderQuota, WindowQuota, collect_all_quotas, devin_windows, window_tag
 from overseer.router import select_provider
 from overseer.specialists import get_specialist, plain_model
 from overseer.team import load_team
@@ -29,6 +30,13 @@ from overseer.words import why
 
 from .helpers import NOW, agy_json, system_path
 
+# As Devin 3000 draws it
+SCREEN = """\x1b[2K \x1b[1mUsage\x1b[0m
+ \x1b[38;2;128;128;128mDaily\x1b[0m   \u25a0\u25a0\u25a0\u25a0\x1b[38;2;72;72;72m\u25a0\x1b[0m  \x1b[38;2;248;81;73m75% used\x1b[0m\x1b[38;2;128;128;128m \u00b7 resets in 16h 43m\x1b[0m
+ \x1b[38;2;128;128;128mWeekly\x1b[0m  \u25a0\u25a0\u25a0\u25a0\u25a0  \x1b[38;2;248;81;73m89% used\x1b[0m\x1b[38;2;128;128;128m \u00b7 resets in 5d 16h\x1b[0m
+
+ No usage yet in this session.
+"""
 FAKE = pathlib.Path(__file__).with_name("fake_devin.py")
 
 
@@ -90,8 +98,8 @@ class Here(unittest.TestCase):
         prompt.write_text("Check this", encoding="utf-8")
         return adapter.run(role, prompt, self.out, timeout=timeout)
 
-    def quota(self, cache_dir: Optional[pathlib.Path] = None, of: str = "devin", **more: Any) -> ProviderQuota:
-        return collect_all_quotas(self.config, cache_dir=cache_dir, **more, home_dir=self.home, provider_envs={of: self.env, "antigravity": self.env}, now=NOW, agy_runner=lambda env: (0, agy_json(10, 10)))[of]
+    def quota(self, cache_dir: Optional[pathlib.Path] = None, of: str = "devin", at: float = NOW, **more: Any) -> ProviderQuota:
+        return collect_all_quotas(self.config, cache_dir=cache_dir, **more, home_dir=self.home, provider_envs={of: self.env, "antigravity": self.env}, now=at, agy_runner=lambda env: (0, agy_json(10, 10)))[of]
 
 
 class TestATurn(Here):
@@ -213,6 +221,52 @@ class TestItsQuota(Here):
         self.assertEqual((quota.status, quota.free, quota.untold), ("available", False, True))
         save_tuning(self.repo, "devin", "implement", {"model": "claude-opus-5-6"})  # no longer in its list, and chosen before
         self.assertTrue(self.quota().untold)
+
+    def test_its_screen_tells_what_the_plan_has_left(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        self.tell("screen", SCREEN)
+        (self.home / ".config" / "devin").mkdir(parents=True)
+        (self.home / ".config" / "devin" / "config.json").write_text('{"devin": {"org_id": "org-1"}, "hooks": {"Stop": []}, "theme_mode": "dark"}', encoding="utf-8")
+        quota = self.quota(self.root / "kept", of="devin_plan")
+        self.assertEqual({name: used for name, (used, _) in quota.windows().items()}, {"five_hour": 75.0, "weekly": 89.0})
+        self.assertTrue(0 <= quota.five_hour.resets_at - NOW - (16 * 3600 + 43 * 60) < 60)
+        self.assertEqual((quota.status, quota.untold, quota.free, quota.reason, window_tag(quota.five_hour, "5h")), ("available", False, False, "available", "1d"))
+        opened = next(call for call in self.calls() if "screen" in call)
+        self.assertEqual((opened["there"], opened["screen"]["devin"], "hooks" in opened["screen"]), ([], {"org_id": "org-1"}, False))
+        self.assertFalse(pathlib.Path(opened["sessions"]).parent.exists())
+        self.assertEqual([call["typed"] for call in self.calls() if "typed" in call], ["/usage\r"])
+        (self.says / "screen").unlink()  # the next question is for later
+        self.assertEqual(self.quota(self.root / "kept", of="devin_plan").windows(), quota.windows())
+
+    def test_a_plan_at_the_limit_of_its_week_rests_until_the_next_one(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        self.tell("screen", SCREEN.replace("89%", "90%"))
+        quota = self.quota(of="devin_plan")
+        self.assertEqual((quota.status, quota.eligible, quota.back_at(NOW)), ("limit_reached", False, quota.weekly.resets_at))
+        self.assertTrue(self.quota().eligible)  # the free models go on
+
+    def test_only_a_command_that_is_in_its_menu_is_sent(self) -> None:
+        self.tell("models", models(swe_2_1="Free"))
+        self.tell("screen", SCREEN)
+        self.tell("menu", "Nothing has this name")
+        with mock.patch("overseer.quotas.ASK_TIMEOUT_SECONDS", 2):
+            self.assertTrue(self.quota(self.root / "kept", of="devin_plan").untold)
+        self.assertEqual([call for call in self.calls() if "typed" in call], [])
+        opened = sum("screen" in call for call in self.calls())
+        self.assertTrue(self.quota(self.root / "kept", of="devin_plan", at=NOW + 300).untold)  # one that took so long is not opened again at once
+        self.assertEqual((opened, sum("screen" in call for call in self.calls())), (1, 1))
+
+    def test_when_a_window_ends(self) -> None:
+        def ends(shown: str, at: str = "2026-12-28T15:16:24") -> Dict[str, str]:
+            read = datetime.datetime.fromisoformat(f"{at}+00:00").timestamp()
+            return {name: datetime.datetime.fromtimestamp(window["ends"], datetime.timezone.utc).strftime("%d %H:%M:%S") for name, window in json.loads(devin_windows(shown, read)).items()}
+
+        both = "Daily  \u25a0\u25a0  85% used \u00b7 resets in 16h 43m\nWeekly  \u25a0  89% used \u00b7 resets in 5d 16h"
+        self.assertEqual(ends(both), {"Daily": "29 08:00:00", "Weekly": "03 08:00:00"})
+        self.assertEqual(ends(both.replace("43m", "1m"), "2026-12-28T15:58:59"), {"Daily": "29 08:00:00", "Weekly": "03 08:00:00"})  # the same ones, 42 minutes later
+        self.assertEqual(ends("Weekly  0% used \u00b7 resets in 7d"), {"Weekly": "04 16:00:00"})
+        self.assertEqual(ends("Weekly  100% used \u00b7 resets in 12m"), {"Weekly": "28 15:29:00"})
+        self.assertRaises(ValueError, devin_windows, "No usage yet in this session.", NOW)
 
     def test_a_plan_that_is_used_up_leaves_the_free_models(self) -> None:
         self.tell("models", models(swe_2_1="Free"))
