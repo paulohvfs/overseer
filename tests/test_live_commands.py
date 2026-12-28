@@ -472,7 +472,7 @@ class TestAgentThatCannotRun(LiveCase):
             name = "codex"
 
             def build_command(self, role, prompt_path, out_path, log_path, resume_id=None):  # type: ignore[no-untyped-def]
-                return [sys.executable, "-c", "import shutil; shutil.rmtree('.overseer'); print('cleaned')"]
+                return [sys.executable, "-c", "import shutil; shutil.rmtree('.overseer', ignore_errors=True); print('cleaned')"]
 
         h = self.chat(lambda _ov, _n: None)
         assert h.ov._custom_adapters is not None
