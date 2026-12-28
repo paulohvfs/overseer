@@ -90,8 +90,8 @@ Both are the first one. On a phone the thumb reaches the bottom bar, buttons are
 ## Before you commit
 
 1. Does it answer the question of its page? What went out for it?
-2. Look at it on a phone (400 px) and on a computer (1280 px), in the dark and in the light, in both looks.
-3. Look at it empty, with a very long name, with one of it and with twenty, while nothing runs, and when no agent has quota.
+2. Run `python3 tools/look.py --pictures FOLDER`. It opens every page and window with many stories and long names, on a phone (400 px) and on a computer (1280 px), and finds what is covered, cut off or does nothing. A new page or window goes into its `places()`. Then look at the pictures yourself, and at the page in the light and in both looks.
+3. Look at it empty, with one of it, while nothing runs, and when no agent has quota.
 4. Reach it with the keyboard. The focus has to be seen.
 5. Count, in the console of the browser:
 
@@ -99,5 +99,5 @@ Both are the first one. On a phone the thumb reaches the bottom bar, buttons are
    [document.body.innerText.split(/\s+/).length, [...document.querySelectorAll('button, a, input, select')].filter((n) => n.getBoundingClientRect().height).length, document.documentElement.scrollHeight / innerHeight]
    ```
 
-6. Run `PYTHONPATH=src python3 -m unittest tests.test_look`. It also finds styles, icons and functions that nothing uses any more: what goes out goes out whole.
+6. Run `python3 tools/test.py test_look`. It also finds styles, icons and functions that nothing uses any more: what goes out goes out whole.
 7. Show a picture of it, from before and after, to who asked for it.
