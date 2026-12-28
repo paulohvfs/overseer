@@ -501,7 +501,7 @@ class StoryLoop:
         return watch if not under or (below and below.number and not below.back and self._same_files(story["upon"]["sha"], below.sha)) else None
 
     def may_send(self) -> bool:
-        return self._first_to_send() is not None
+        return not self._asked_to_end() and self._first_to_send() is not None  # after a /pause it is for the next run
 
     def send_checked(self) -> None:
         """Opens the pull requests of what passed in the copy since. Only while no agent works: a push runs the hooks of git in the

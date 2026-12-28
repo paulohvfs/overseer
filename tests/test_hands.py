@@ -547,6 +547,27 @@ class TestHands(HandCase):
         self.all_done(PIER, BELL)
         self.assertEqual(sorted(self.built()), [PIER, BELL])  # nothing was written twice
 
+    def test_a_pause_ends_the_run_when_something_passes_its_checks_meanwhile(self) -> None:
+        self.plans, go_on, passed = [a_plan(PIER, BELL)], self.root / "go", []
+        self.checks(f"while [ ! -e '{go_on}' ]; do sleep 0.02; done")
+
+        def slow(_h: Harness, _prompt: str) -> None:
+            run = self.h.ov._story_loop
+            wait_for(lambda: bool(run._line.open), 30)
+            self.h.ov.handle_live_line("/pause")
+            wait_for(lambda: "1 agent ends its turn first" in self.h.notices(), 30)
+            go_on.touch()
+            passed.append(wait_for(lambda: run._first_to_send() is not None, 30))
+
+        self.when[BELL] = slow
+        thread = self.in_background()
+        thread.join(20)
+        self.assertEqual((passed, thread.is_alive()), ([True], False), self.h.notices())
+        self.assertEqual(self.github.pulls, {})  # that is for the next run
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(sorted(self.built()), [PIER, BELL])
+
     def test_a_story_that_needs_the_user_does_not_hold_the_others(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
         self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: which colour does the lamp have?"]}
