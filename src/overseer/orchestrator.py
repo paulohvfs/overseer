@@ -25,7 +25,8 @@ import unicodedata
 from typing import AbstractSet, Any, Callable, Container, Deque, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, TextIO, Tuple
 
 from . import __version__, connections, costs, pace, resets
-from .about import left_out
+from .about import left_out, models_of
+from .activity import ASSET_SUFFIXES
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
 from .comments import to_answer, without_findings
@@ -401,6 +402,7 @@ class Overseer:
         self.others: Callable[[], Mapping[str, int]] = dict  # the agents that work now next to this one, for the same run: see `at_work`
         self._broke: Dict[str, float] = {}  # agents whose program ended without an answer, and when
         self._slow: Set[str] = set()  # those whose last review took longer than it may
+        self._blind_models: Optional[Set[str]] = None  # those of OpenCode that take no pictures, once it said so
         self._waiting = False  # between two rounds
         self._try_now = False
         self._asked_to_try = False
@@ -2771,6 +2773,7 @@ class Overseer:
                     return interrupted("", f"stopped{self._asked}")
                 told = self.quotas(pf)
                 quotas = load_team(self.repo_root).quotas_for(effective_role, told)
+                blind = self._blind(effective_role, quotas) if gate_turn == "review" else set()
                 if forced_provider in quotas and quotas[forced_provider].status == "unpaid" and forced_provider not in tried:
                     tried.add(forced_provider)
                     self._emit(format_notice(f"{name_of(forced_provider)} cannot take this: {quotas[forced_provider].reason}", kind="warn", color=color))
@@ -2785,7 +2788,7 @@ class Overseer:
                         pinned=pinned,
                         preferred=prefer_providers,
                         now=self._now(),
-                        slow=self._too_slow_now(effective_role, quotas, told, prefer_providers),
+                        slow=blind or self._too_slow_now(effective_role, quotas, told, prefer_providers),
                     )
                     prov, reason = pick(excluded=tried | late | set(authors))
                     if authors and not prov:
@@ -2868,6 +2871,8 @@ class Overseer:
                 job = "review" if job_of(profile.role) == "review" else "build"
                 because = "nobody else can right now" if prov in authors else why_words(reason) if prov != self._last_of.get(job) else ""
                 self._emit(format_headline(prov, does, more=" · ".join(filter(None, (effort_of(model_and_effort), because))), kind="warn" if prov in authors else "info", color=color))
+                if prov in blind:
+                    self._emit(format_notice(f"{name_of(prov)} cannot look at the pictures of this work: {model_and_effort.partition('/')[0]} takes only text. Nobody else can review it now", kind="warn", more="Another model for it is on its page in the panel", color=color))
                 self._last_of[job] = prov  # one that goes on with the same job needs no reason again
                 self._live_status = f"{name_of(prov)} {does}"
                 self._working = {prov: "answering" if profile.role == "chat" else "reviewing" if job_of(profile.role) == "review" else "building"}
@@ -3608,13 +3613,34 @@ class Overseer:
         first = min(back, key=lambda name: back[name])
         return f"{name_of(first)} is back {when(back[first], now)}"
 
+    def _shows_pictures(self) -> bool:
+        """Whether a picture or a clip is in what waits for approval."""
+        tip = self.head_sha()
+        base = self._pending_review_base(tip)
+        paths = {*self._dirty_agent_paths(), *((self._changed_paths(base, tip, there=True) if base is not None and base != tip else None) or ())}
+        return any(ASSET_SUFFIXES.get(pathlib.PurePath(path).suffix.lower(), "").startswith(("image/", "video/")) for path in paths)
+
+    def _blind(self, role: str, quotas: Dict[str, ProviderQuota]) -> Set[str]:
+        """Who could not look at the pictures of the work that waits for approval, with the model that it has for this role. Only
+        OpenCode has such models, and says which ones they are."""
+        if not ("opencode" in quotas and quotas["opencode"].eligible and self._shows_pictures()):
+            return set()
+        if self._blind_models is None:
+            models = models_of("opencode", self.config, self.preflight().provider_env.get("opencode", {}))
+            self._blind_models = {model["id"] for model in models if model.get("blind")} if models else None
+        profile = get_specialist(role)
+        has = profile.tuned_for("opencode", load_tuning(self.repo_root).get("opencode", {}).get(profile.role, {})).model_and_effort("opencode")[0]
+        return {"opencode"} if has in (self._blind_models or ()) else set()
+
     def _pick_reviewer(self, role: str, authors: List[str], sent_back_by: str) -> RouteDecision:
-        """Who sent it back knows what it asked for, so it goes first. Those that wrote in it go last, and after them only one that
-        did not come to an end with a review. When there is nobody, the CLIs are asked for what they have left now."""
+        """Who sent it back knows what it asked for, so it goes first. One that cannot look at the pictures of the work goes after
+        those that can. Those that wrote in it go last, and after them only one that did not come to an end with a review. When
+        there is nobody, the CLIs are asked for what they have left now."""
         late = self._late()
         for wait in (False, True):
             quotas = load_team(self.repo_root).quotas_for(role, self.quotas(wait=wait))
-            for others in ({*authors, *late, *self._broken()}, {*authors, *late}):
+            blind = self._blind(role, quotas)
+            for others in ({*authors, *late, *blind, *self._broken()}, {*authors, *late, *blind}, {*authors, *late}):
                 same = {name: quota for name, quota in quotas.items() if name == sent_back_by}
                 decision = select_provider(role, same, exclude=others, now=self._now())
                 if not decision.provider:

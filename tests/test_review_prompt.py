@@ -105,6 +105,38 @@ class TestWhoReviews(GateCase):
         h.ov.session.set_pinned_provider(first)
         return h
 
+    def _with_one_that_sees_nothing(self, name: str, **config: object) -> Harness:
+        """The work is one file, and antigravity cannot look at pictures. It has the most quota left."""
+        h = self.loop(lambda h, _provider, _n: _write(h, name), agy=(1.0, 1.0), **config)
+        sees = mock.patch("overseer.orchestrator.Overseer._blind", lambda ov, _role, quotas: {"antigravity"} if ov._shows_pictures() else set())
+        sees.start()
+        self.addCleanup(sees.stop)
+        h.run()
+        self.assertEqual(h.origin_ref(), h.head(), h.notices())
+        return h
+
+    def test_work_with_pictures_goes_to_a_reviewer_that_sees_them(self) -> None:
+        for name, reviewer in (("lamp.PNG", "claude"), ("lamp.webm", "claude"), ("lamp.svg", "claude"), ("lamp.ogg", "antigravity"), ("lamp.py", "antigravity")):
+            with self.subTest(name=name):
+                h = self._with_one_that_sees_nothing(name, claude_5h=60.0)
+                self.assertEqual(self.reviewers(h), [reviewer], h.notices())
+                self.assertNotIn("cannot look at the pictures", h.notices())
+
+    def test_one_that_does_not_see_them_reviews_when_nobody_else_can_and_the_user_knows(self) -> None:
+        h = self._with_one_that_sees_nothing("lamp.png")
+        self.assertEqual(self.reviewers(h), ["antigravity"])
+        self.assertIn("Antigravity cannot look at the pictures of this work", h.notices())
+
+    def test_a_review_with_pictures_that_hits_a_limit_goes_on_with_one_that_sees_them(self) -> None:
+        self.limited = ["codex"]
+        h = self.loop(lambda h, _provider, _n: _write(h, "lamp.png"), agy=(1.0, 1.0), claude_5h=60.0)
+        h.ov.session.set_pinned_provider("claude")
+        self.on_review = lambda h, _provider: h.ov.session.set_pinned_provider("")
+        with mock.patch.object(h.ov, "_blind", lambda _role, _quotas: {"antigravity"}):
+            h.run()
+        self.assertEqual(self.reviewers(h), ["codex", "antigravity"], h.notices())  # claude wrote it
+        self.assertIn("cannot look at the pictures", h.notices())
+
     def test_a_third_provider_reviews_what_two_wrote(self) -> None:
         h = self._pinned("codex", "antigravity")
         h.run()

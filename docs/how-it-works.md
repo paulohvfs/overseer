@@ -12,6 +12,8 @@ For that it measures what each turn takes: the usage after it, less the usage be
 
 When one more build would take an agent past a limit, it only gets reviews, until that quota begins again. If nobody else can build, it still does. One whose builds take a whole window builds when a new one begins.
 
+Work that has pictures or clips is reviewed by an agent that can look at them. OpenCode has models that take only text, and says which ones those are. With one of them it reviews such work only when nobody else can, and the run tells you.
+
 OpenCode has a limit for the month too, which counts like the one for the week.
 
 Devin does not tell its usage, only which of its models are free. So it is [two agents](configuration.md#devin), one for the free models and one for those of the plan. Each counts as having as much room as the best of the others, so it gets a part of the work and not all of it. The one for the plan rests when Devin says that it is used up.

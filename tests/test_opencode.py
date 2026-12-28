@@ -13,7 +13,7 @@ import unittest
 from typing import Any, Dict, List, Optional, Sequence
 from unittest import mock
 
-from overseer import connections, opencode
+from overseer import connections, live, opencode
 from overseer.about import instructions_of, models_of, skills_of
 from overseer.accounts import measured_as
 from overseer.activity import TurnLog
@@ -325,6 +325,27 @@ class TestWhatItHas(Here):
             {"id": "opencode-go/glm-5.4", "label": "GLM-5.4", "efforts": ["low", "high", "max"]},
             {"id": "opencode-go/qwen", "label": "qwen", "efforts": ["low", "xhigh"]},
         ])
+
+    def test_which_models_take_no_pictures(self) -> None:
+        self.tell("models", [
+            {**model("sees", ["high"], 3), "capabilities": {"input": ["text", "image"]}}, {**model("reads", ["high"], 2), "capabilities": {"input": ["text"]}}, {**model("untold", ["high"], 1), "capabilities": {}},
+        ])
+        self.assertEqual([(m["label"], m.get("blind", False)) for m in models_of("opencode", self.config, self.env)], [("sees", False), ("reads, no pictures", True), ("untold", False)])
+
+    def test_who_cannot_look_at_the_pictures_of_the_work(self) -> None:
+        self.tell("models", [{**model("glm-5.3", ["high"], 3), "capabilities": {"input": ["text"]}}, {**model("sees", ["high"], 2), "capabilities": {"input": ["text", "image"]}}])
+        ready = {"opencode": ProviderQuota(provider="opencode", status="available"), "claude": ProviderQuota(provider="claude", status="available")}
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")}):
+            ov = Overseer(self.config, out_stream=io.StringIO(), home_dir=self.home, base_env=self.env)
+            with mock.patch.object(ov, "_shows_pictures", lambda: False):
+                self.assertEqual(ov._blind("review", ready), set())
+            self.assertFalse((self.says / "calls").exists())  # nobody asks it for nothing
+            with mock.patch.object(ov, "_shows_pictures", lambda: True):
+                self.assertEqual(ov._blind("review", {"claude": ready["claude"]}), set())
+                self.assertEqual([ov._blind(role, ready) for role in ("review", "re_review")], [{"opencode"}] * 2)
+                self.assertEqual(sum(call["words"][0] == "serve" for call in self.calls()), 1)
+                live.save_tuning(self.repo, "opencode", "review", {"model": "opencode-go/sees", "effort": "high"})
+                self.assertEqual([ov._blind(role, ready) for role in ("review", "re_review")], [set(), {"opencode"}])
 
     def test_no_models_when_it_does_not_start(self) -> None:
         self.binary.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")

@@ -98,8 +98,9 @@ def settled(ask: Ask, path: str, *, busy: Callable[[List[Dict[str, Any]]], bool]
 
 
 def models(binary: str, env: Mapping[str, str]) -> List[Dict[str, Any]]:
-    """Those of OpenCode Go, the dearest first, each with the efforts that it takes. Without the ones that have none, since a
-    role always has an effort, and the ones that cost nothing, since these are trained with what is sent to them."""
+    """Those of OpenCode Go, the dearest first, each with the efforts that it takes, and `blind` when it cannot look at pictures.
+    Without the ones that have no effort, since a role always has one, and the ones that cost nothing, since these are trained
+    with what is sent to them."""
     with serving(binary, env, os.path.abspath(os.sep)) as ask:
         rows = settled(ask, "/api/model", busy=lambda rows: all(row.get("providerID") != GO for row in rows))  # those of an account come last
     found = []
@@ -108,7 +109,10 @@ def models(binary: str, env: Mapping[str, str]) -> List[Dict[str, Any]]:
         prices = [p for p in row.get("cost") or () if isinstance(p, dict)]
         price = prices[0].get("output") if prices else None
         if row.get("providerID") == GO and row.get("status") == "active" and efforts and isinstance(price, (int, float)) and price > 0:
-            found.append((-price, {"id": f"{GO}/{row.get('id')}", "label": str(row.get("name") or row.get("id")), "efforts": efforts}))
+            takes = (row.get("capabilities") or {}).get("input")
+            blind = isinstance(takes, list) and "image" not in takes
+            label = f"{row.get('name') or row.get('id')}{', no pictures' if blind else ''}"
+            found.append((-price, {"id": f"{GO}/{row.get('id')}", "label": label, "efforts": efforts, **({"blind": True} if blind else {})}))
     return [model for _, model in sorted(found, key=lambda one: (one[0], one[1]["label"]))]
 
 

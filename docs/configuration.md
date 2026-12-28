@@ -43,7 +43,7 @@ Overseer works with the plan OpenCode Go. Install OpenCode, log in with `opencod
 
 **It only reviews at first.** Its models are many and not alike, so whether one of them builds is up to you: turn on "Writes" for it on the Agents page.
 
-**The model.** Each role has one, with its effort, and you choose others on its page under "Roles and effort". At first it is GLM-5.3, and GLM-5.3-Flash to explore. How much a plan gives differs a lot from one model to another, and [OpenCode shows it](https://opencode.ai/console/go): in December 2026 Go gave US$ 200 a month of GLM-5.3, and US$ 15 of GLM-5.4. The list has the models of your plan that take an effort. The free ones are left out, because they may be trained with what is sent to them. `OVERSEER_OPENCODE_MODEL`, such as `opencode-go/glm-5.4#high`, wins over every choice.
+**The model.** Each role has one, with its effort, and you choose others on its page under "Roles and effort". At first it is GLM-5.3, and GLM-5.3-Flash to explore. How much a plan gives differs a lot from one model to another, and [OpenCode shows it](https://opencode.ai/console/go): in December 2026 Go gave US$ 200 a month of GLM-5.3, and US$ 15 of GLM-5.4. The list has the models of your plan that take an effort, and says "no pictures" for those that take only text. The free ones are left out, because they may be trained with what is sent to them. `OVERSEER_OPENCODE_MODEL`, such as `opencode-go/glm-5.4#high`, wins over every choice.
 
 **Where your code goes.** To the company that runs the model that you choose, and each keeps what it gets for another time. OpenCode says how long in [its documentation](https://opencode.ai/docs/go/), and your account there may block some of them.
 
