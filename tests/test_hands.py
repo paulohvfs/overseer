@@ -506,6 +506,7 @@ class TestHands(HandCase):
         self.plans = [a_plan(PIER, BELL, LAMP)]
         over = self.h.root / "the-checks-are-over"
         self.checks(f"until [ -e {over} ]; do sleep 0.05; done")
+        self.when[LAMP] = lambda *_: self.assertTrue(wait_for(lambda: bool(self.book.read()["stories"][1]["upon"]), 30))  # so it is the last one
         first = threading.Thread(target=self.go, kwargs={"always": True}, daemon=True)
         first.start()
         self.assertTrue(wait_for(lambda: len(self.h.review_prompts()) == 3 and all(s["built"] for s in self.book.read()["stories"]), 30), self.h.notices())
