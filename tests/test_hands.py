@@ -576,7 +576,7 @@ class TestHands(HandCase):
 
         self.when[BELL] = slow
         thread = self.in_background()
-        thread.join(20)
+        thread.join(90)  # longer than what `slow` may wait for
         self.assertEqual((passed, thread.is_alive()), ([True], False), self.h.notices())
         self.assertEqual(self.github.pulls, {})  # that is for the next run
         self.go(always=True)
