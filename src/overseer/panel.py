@@ -1655,6 +1655,8 @@ def run(roots: List[pathlib.Path], *, port: int = DEFAULT_PANEL_PORT, open_page:
     threading.Thread(target=resets.keep_looking, args=(server.panel.places, closed), name="overseer-resets", daemon=True).start()
     updates = server.panel.updates
     updates.leave = lambda: threading.Timer(0.5, server.shutdown).start()  # after the page has its answer
+    if before:
+        updates.bring_along(server.panel.projects())
     threading.Thread(target=updates.keep_looking, args=(server.panel.projects, closed), name="overseer-updates", daemon=True).start()
     try:
         server.serve_forever()

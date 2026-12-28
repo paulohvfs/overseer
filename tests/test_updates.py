@@ -17,9 +17,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from overseer import __version__, updates
+from overseer.live import take_requests
 from overseer.updates import CannotUpdate, Updates, Way
 
-from .helpers import git, init_repo
+from .helpers import git, init_repo, wait_for
 
 SOURCE = pathlib.Path(updates.__file__).resolve().parents[1]
 NEWER = "99.1.0"
@@ -186,11 +187,11 @@ class TestInstall(UpdateCase):
         left: List[str] = []
         self.updates.leave = lambda: left.append("left")
         with mock.patch.object(updates, "_starts", side_effect=CannotUpdate("no module named bell")):
-            self.updates._take([])
+            self.updates._take()
         self.assertEqual((left, self.updates.again, self.told()["trouble"], self.told()["busy"]), ([], False, "no module named bell", False))
         with mock.patch.object(updates, "_starts"):
-            self.updates._take([FakeProject(self.root)])
-        self.assertEqual((left, self.updates.again, list(self.panel()._renewing())), (["left"], True, ["bay"]))
+            self.updates._take()
+        self.assertEqual((left, self.updates.again), (["left"], True))
         with self.assertRaisesRegex(CannotUpdate, "No module named"):
             updates._run([sys.executable, "-c", "import bell"])
 
@@ -285,8 +286,15 @@ class TestTheWholeWay(unittest.TestCase):
         repo, home = init_repo(root), root / "home"
         home.mkdir()
         shutil.copytree(SOURCE, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
-        first = root / "src" / "overseer" / "__init__.py"
+        first, often = root / "src" / "overseer" / "__init__.py", root / "src" / "overseer" / "updates.py"
+        often.write_text(often.read_text(encoding="utf-8").replace("FOLLOW_SECONDS = 2.0", "FOLLOW_SECONDS = 0.02"), encoding="utf-8")
         env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "PYTHONPATH": str(root / "src"), updates.OFF: "1"}
+        run = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "overseer.tell"])
+        self.addCleanup(run.wait, 10)
+        self.addCleanup(run.kill)
+        (repo / ".overseer").mkdir()
+        for name, what in (("lock", {"pid": run.pid, "acquired_at": time.time()}), ("live", {"pid": run.pid, "version": __version__, "phase": "between", "always": True, "loop": True})):
+            (repo / ".overseer" / f"{name}.json").write_text(json.dumps(what), encoding="utf-8")
         said = root / "said.txt"
         with said.open("w") as out:
             panel = subprocess.Popen([sys.executable, "-u", "-m", "overseer.cli", "panel", "--no-open", "--port", "0"], cwd=repo, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
@@ -318,7 +326,9 @@ class TestTheWholeWay(unittest.TestCase):
         ask("/api/update", {})
         again = until(rf"updated from {re.escape(__version__)} to {re.escape(NEWER)}\.\n(?:.*\n)*?Overseer panel: (http://127\.0\.0\.1:\d+)/").group(1)
         told = json.loads(ask("/api/projects", at=again))
-        self.assertEqual((told["version"], told["update"], panel.poll()), (NEWER, None, None))
+        self.assertEqual((told["version"], told["update"]["kind"], told["update"]["runs"], panel.poll()), (NEWER, "renewing", [repo.name], None))
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):  # the run goes on with the new version, without another word of the user
+            self.assertTrue(wait_for(lambda: [asked["kind"] for asked in take_requests(repo)] == ["pause"]))
         self.assertEqual(ask("/panel.js", at=again), f"// of the new version {NEWER}\n".encode())
 
 

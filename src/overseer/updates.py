@@ -257,17 +257,16 @@ class Updates:
                 return
             self._busy, self._trouble = True, ""
         if installed(self._package) == __version__ and not self._release():
-            self._renew(self.older_runs(projects))
+            self.bring_along(projects)
             self._busy = False
             return
-        threading.Thread(target=self._take, args=([p for p, _ in self._endless(projects)],), name="overseer-update", daemon=True).start()
+        threading.Thread(target=self._take, name="overseer-update", daemon=True).start()
 
-    def _take(self, runs: List[Any]) -> None:
+    def _take(self) -> None:
         try:
             if installed(self._package) == __version__:
                 self._install()
             _starts()
-            self._renew(runs)
             self.again = True
             if self.leave:
                 self.leave()
@@ -291,8 +290,10 @@ class Updates:
         found = self._kept.get("renew")
         return found if isinstance(found, dict) else {}
 
-    def _renew(self, runs: Iterable[Any]) -> None:
-        self._keep(renew={**self._renewing(), **{p.id: {"pid": 0, "at": 0.0, "heard": False} for p in runs}})
+    def bring_along(self, projects: Iterable[Any]) -> None:
+        """The runs that still have an older version get this one. The panel that has just taken the place of the older one finds them
+        itself: that one has their version, and until it is gone it would take them off any list as done."""
+        self._keep(renew={**self._renewing(), **{p.id: {"pid": 0, "at": 0.0, "heard": False} for p in self.older_runs(projects)}})
 
     def follow(self, projects: Iterable[Any]) -> None:
         """Has each of these runs give its place to the version of this panel (see `overseer.tell`). One that cannot do that ends after
