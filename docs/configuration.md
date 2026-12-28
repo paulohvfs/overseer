@@ -95,6 +95,8 @@ A review may take 20 minutes, because others wait for it, and the reviewer is to
 
 The program of an agent may stay open after the whole answer, such as for a command that the agent left running. Overseer waits a minute for it, ends it with that command, and goes on with the answer.
 
+What a review or a stopped turn left running in the background ends with it, such as a server that it had started to look at a page. What a writer left stays when its turn ends by itself, because the next turn may use it. A service with a session of its own, such as a database, always stays.
+
 ## Checks
 
 The panel can find the `verify_command`, try it and write it here, in [the first use](panel.md#the-first-use) of a project. It runs in a shell at the repository root, without a terminal, and is stopped after `verify_timeout_seconds` (default 1800). For stories that go as pull requests it can run [in a copy of the project](stories.md#how-they-are-delivered), so that no agent waits for it.

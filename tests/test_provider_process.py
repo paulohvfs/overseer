@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import signal
@@ -44,7 +45,22 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 time.sleep(60)
 """
 
-# An Overseer that only runs one turn of the CLI above.
+# A CLI that runs a command as agents do: a shell of its own leaves a program in the background, which writes its PID to argv[1], and
+# ends. After that: "service", the program has a session of its own; "stays", the CLI does not end by itself.
+CLI_THAT_LEAVES = """
+import os, subprocess, sys, time
+program = (
+    "import os, pathlib, sys, time; 'service' in sys.argv and os.setsid(); path = pathlib.Path(sys.argv[1]); "
+    "path.with_suffix('.tmp').write_text(str(os.getpid())); path.with_suffix('.tmp').replace(path); time.sleep(60)"
+)
+subprocess.run(["/bin/sh", "-c", '"$@" &', "sh", sys.executable, "-c", program, *sys.argv[1:]], start_new_session=True)
+while not os.path.exists(sys.argv[1]):
+    time.sleep(0.02)
+print("the answer", flush=True)
+time.sleep(60 if "stays" in sys.argv else 0)
+"""
+
+# An Overseer that only runs one turn of the first CLI above.
 OVERSEER_WITH_CLI = """
 import pathlib, signal, sys
 from overseer.providers import ProviderAdapter
@@ -194,6 +210,38 @@ class TestStoppingTheCli(ProcessTestCase):
         before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)]
         CommandAdapter(self.root, [sys.executable, "-c", "print('ok')"]).run("chat", self.prompt, self.out, timeout=60)
         self.assertEqual([signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)], before)
+
+
+@unittest.skipUnless(os.name == "posix", "sessions are POSIX only")
+class TestWhatATurnLeavesRunning(ProcessTestCase):
+    def left(self, role: str, *cli_args: str, ctrl_c: bool = False) -> bool:
+        """Whether the program that the turn left in the background still runs once it is over."""
+        self.pid_file.unlink(missing_ok=True)
+
+        def stop() -> bool:
+            if ctrl_c and self.pid_file.is_file():
+                raise KeyboardInterrupt
+            return "stays" in cli_args and self.pid_file.is_file()
+
+        cmd = [sys.executable, "-c", CLI_THAT_LEAVES, str(self.pid_file), *cli_args]
+        with contextlib.suppress(KeyboardInterrupt):
+            result = CommandAdapter(self.root, cmd).run(role, self.prompt, self.out, timeout=60, cancel_event=mock.Mock(is_set=stop))
+            self.assertEqual(result.status, "STEERED" if "stays" in cli_args else "DONE")
+        return is_running(self.child_pid())
+
+    def test_a_stopped_turn_leaves_nothing(self) -> None:
+        self.assertFalse(self.left("implement", "stays"))
+        self.assertFalse(self.left("implement", "stays", ctrl_c=True))
+
+    def test_a_review_leaves_nothing(self) -> None:
+        self.assertFalse(self.left("review"))
+
+    def test_what_a_writer_left_is_there_for_the_next_turn(self) -> None:
+        self.assertTrue(self.left("implement"))
+
+    def test_a_service_stays(self) -> None:
+        self.assertTrue(self.left("review", "service"))
+        self.assertTrue(self.left("implement", "stays", "service"))
 
 
 class TestAgentThatCleansIgnoredFiles(ProcessTestCase):

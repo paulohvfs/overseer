@@ -10,6 +10,7 @@ import math
 import os
 import pathlib
 import re
+import secrets
 import signal
 import subprocess
 import threading
@@ -464,6 +465,7 @@ SIGNAL_HOLD_SECONDS = 5  # how long the records of a turn, which take a moment, 
 TERMINATION_GRACE_SECONDS = 15.0
 _PS = "/bin/ps"  # not whatever has that name in PATH
 _PS_TIMEOUT_SECONDS = 2.0
+TURN_MARK = "OVERSEER_TURN"  # in the environment of all that a turn starts, however far it goes from the agent
 
 
 def _open_private(path: pathlib.Path) -> TextIO:
@@ -536,6 +538,25 @@ def _with_descendants(groups: List[int]) -> List[int]:
     return list(found)
 
 
+def _marked(mark: str) -> Set[int]:
+    """The processes that have this mark in their environment, as far as the system tells it. None when it does not."""
+    said = f"{TURN_MARK}={mark}".encode()
+    found: Set[int] = set()
+    if os.path.isdir("/proc/self"):
+        for entry in filter(str.isdigit, os.listdir("/proc")):
+            with contextlib.suppress(OSError):  # it is gone, or of another user
+                if said in pathlib.Path("/proc", entry, "environ").read_bytes().split(b"\0"):
+                    found.add(int(entry))
+        return found
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        listing = subprocess.run([_PS, "-A", "-E", "-ww", "-o", "pid=", "-o", "command="], stdin=subprocess.DEVNULL, capture_output=True, timeout=_PS_TIMEOUT_SECONDS, check=True)
+        for line in listing.stdout.splitlines():
+            pid = line.split(None, 1)[0] if said in line.split() else b""  # a value of several lines hides those after it
+            if pid.isdigit():
+                found.add(int(pid))
+    return found
+
+
 def _group_alive(group: int) -> bool:
     try:
         os.killpg(group, 0)
@@ -556,18 +577,40 @@ def stop_process_tree(proc: "subprocess.Popen[Any]") -> None:
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(_KILL_WAIT_SECONDS)
         return
-    _stop_groups(proc.pid, lambda: proc.poll() is None)
+    _stop_groups([proc.pid], lambda: proc.poll() is None)
+
+
+def stop_left_behind(mark: str) -> None:
+    """Ends what a turn left running: a command in the background, whose shell is gone, has no parent that would lead to it. One that
+    leads a session of its own stays, as a database or another service does: somebody else may use it by now."""
+    if os.name != "posix":
+        return
+    groups = set()
+    for pid in _marked(mark):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            if not _runs(os.getsid(pid)):
+                groups.add(os.getpgid(pid))
+    if groups - {os.getpgrp()}:
+        _stop_groups(sorted(groups - {os.getpgrp()}), lambda: False)
+
+
+def _runs(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def stop_orphan(leader: int, runs: Callable[[], bool] = lambda: False) -> None:
     """The same for one that another Overseer started, and did not live to end. `runs` takes its exit code, when this process has to."""
     if os.name == "posix" and leader != os.getpgrp():
-        _stop_groups(leader, runs)
+        _stop_groups([leader], runs)
 
 
-def _stop_groups(leader: int, leader_runs: Callable[[], bool]) -> None:
-    groups = [leader]
-
+def _stop_groups(groups: List[int], leader_runs: Callable[[], bool]) -> None:
     def send(signum: int) -> None:
         for group in groups:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -785,7 +828,8 @@ class ProviderAdapter:
         log_path = pathlib.Path(f"{out_path}.log")
         effective_prompt = self._prepare_role_prompt(role, prompt_path, out_path)
         cmd = self.build_command(role, effective_prompt, out_path, log_path, resume_id=resume_id)
-        run_env = self.build_env_for_role(role)
+        mark = secrets.token_hex(8)
+        run_env = {**self.build_env_for_role(role), TURN_MARK: mark}
 
         timed_out = False
         steered = False
@@ -857,6 +901,7 @@ class ProviderAdapter:
                         time.sleep(0.15)
                 except BaseException:
                     stop_process_tree(proc)
+                    stop_left_behind(mark)
                     with contextlib.suppress(OSError):
                         _record_output(log_path, answer(), err_reader, stderr_in_log=stderr_in_log)
                     raise
@@ -864,6 +909,8 @@ class ProviderAdapter:
                     if events is not None:
                         events.close()
                 exit_code = 0 if stayed or proc.returncode is None else proc.returncode
+                if steered or stayed or timed_out or silent or not self.profile_for(role).write_access:
+                    stop_left_behind(mark)
 
             note = ""
             if timed_out:
