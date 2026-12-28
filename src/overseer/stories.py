@@ -322,6 +322,12 @@ def _story(raw: Any) -> Optional[Story]:
     # an agent in the worktree of `hand` takes them out.
     joins = raw.get("joins")
     story["joins"] = {"title": str(joins.get("title") or ""), "files": [str(name) for name in joins["files"]], "approved": str(joins.get("approved") or "")} if isinstance(joins, dict) and isinstance(joins.get("files"), list) else None
+    # Its checks failed in the copy, and an agent in the worktree of `hand` fixes that. `built` is the commit that failed, until the
+    # agent is through. The rest is what they left, how often it was sent back for them, and whether the agent found nothing to fix.
+    mends = raw.get("mends")
+    story["mends"] = {
+        **{name: str(mends.get(name) or "") for name in ("built", "said", "printed", "copy")}, "times": mends["times"], "nothing": mends.get("nothing") is True,
+    } if isinstance(mends, dict) and type(mends.get("times")) is int else None  # fmt: skip
     pull = raw.get("pr")
     story["pr"] = {"number": pull["number"] if type(pull.get("number")) is int else 0, "url": str(pull.get("url") or "")} if isinstance(pull, dict) else None
     # The story that its branch was made on top of, before that one was merged, and the commit. `made` is what GitHub has

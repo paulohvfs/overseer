@@ -424,8 +424,9 @@ class StoryLoop:
     def _drop_checks(self, number: int) -> None:
         if self._copies:
             self._copies.forget(number)
-        if self._read(number)["unchecked"]:
-            self.book.update(number, unchecked="")
+        story = self._read(number)
+        if story["unchecked"] or story["mends"]:
+            self.book.update(number, unchecked="", mends=None)
 
     def _check(self, number: int, sha: str) -> Optional[CheckRun]:
         """Begins them. None when there can be no copy."""
@@ -474,7 +475,7 @@ class StoryLoop:
         if last.state == copy_checks.PASSED:
             for run in runs:
                 if self._read(run.story)["unchecked"] == run.sha:
-                    self.book.update(run.story, unchecked="")
+                    self.book.update(run.story, unchecked="", mends=None)
             self.o.live.checks_took(last.took)
             self._tell(f"The checks of {names} passed{where}{', all in one' if len(runs) > 1 else ''}", "ok", more="" if last.took < 1 else span(last.took), about="checks")
         elif last.state == copy_checks.FAILED:
@@ -733,15 +734,15 @@ class StoryLoop:
     def _clash(self, title: str, both: List[str]) -> str:
         return conflict_beside(title, both) if title else conflict_with(self._base, both)
 
-    def _joined_by_a_hand(self, story: Story, title: str, turns: StoryTurns) -> bool:
-        """Two stories changed the same places, and an agent brings that together. In the checkout everything else that is built would
-        wait for it, so it does that in a worktree when there are more agents. The commit with the markers is made already."""
+    def _back_to_a_hand(self, story: Story, **what: Any) -> bool:
+        """An agent has to go on with what is built. In the checkout everything else that is built would wait for it, so it does that
+        in a worktree when there are more agents."""
         o = self.o
         if o.hand or not self._several() or o._dirty_agent_paths():
             return False
         data = self.book.read()
         number = self._hands.free([s["hand"] for s in data["stories"] if s["hand"]])
-        self.book.update(story["id"], built="", stage="", leaves=[], joins={"title": title, "files": turns.both, "approved": turns.approved}, hand=number if number <= data["agents"] else self._hands.free())
+        self.book.update(story["id"], built="", stage="", **what, hand=number if number <= data["agents"] else self._hands.free())
         return True
 
     def _too_many_wait(self, story: Story) -> bool:
@@ -847,7 +848,7 @@ class StoryLoop:
                 self.book.update(story["id"], hand=0)
             elif story["built"] and story["stage"] == "later":
                 hand.failed = self._aside = 0
-                self.book.update(story["id"], hand=0, beside=True)
+                self.book.update(story["id"], hand=0, beside=not self._holds_up(story))  # what is on top of it comes after it, and is no news for it
             elif not (self._asked_to_end() or self._ends):
                 self._fell(hand, story)
         if done:
@@ -987,6 +988,7 @@ class StoryLoop:
             o._goes_into = self._there if self.by_pull else ""
             both: List[str] = []
             title = ""  # of the story that it has conflicts with, when that is not merged yet
+            fixes = max(fixes, story["mends"]["times"] if story["mends"] else 0)
             while True:
                 failed = back.check if back else None
                 if back and back.result == COMMENTS:
@@ -994,14 +996,22 @@ class StoryLoop:
                         return "stopped"
                     self._tell(f"You commented on “{story['title']}”, so an agent reads that first", about="story")
                     self.book.update(story["id"], built="", stage="")
+                elif back and back.said is not None and story["mends"] and story["mends"]["nothing"]:
+                    result, back = self._once_more_here(story), None
+                    if result:
+                        return result
                 elif back and back.result != CHANGED:
-                    if fixes == MAX_CI_FIXES:
+                    if fixes >= MAX_CI_FIXES:
+                        self.book.update(story["id"], mends=None)
                         why = "The checks still fail" if back.said is not None else "CI still fails" if failed else f"It still has conflicts with {self._base}"
                         return "aside" if self._set_aside(story, f"{why} after {plural(MAX_CI_FIXES, 'fix', 'fixes')}", []) else "stopped"
                     fixes += 1
                     if back.said is not None:
                         turns.extra = checks_problem(o.config.verify_command, back.said, *back.left)
                         self._tell("The checks do not pass. It goes back to an agent", "warn", about="back")
+                        mends = {"built": o.head_sha(), "said": back.said, "printed": back.left[0], "copy": back.left[1], "times": fixes, "nothing": False}
+                        if not (story["upon"] or story["pr"]) and self._back_to_a_hand(story, mends=mends):
+                            return "later" if self._home() else "stopped"
                     elif failed:
                         self._room = IN_CI_AFTER_A_FIX
                         log = self._github.log_of(failed) if self._github else ""
@@ -1015,6 +1025,8 @@ class StoryLoop:
                     title, both = story["joins"]["title"], story["joins"]["files"]
                     turns.only_joins = True
                     turns.brings_together(self._clash(title, both), both, story["joins"]["approved"])
+                elif story["mends"] and story["mends"]["built"]:
+                    turns.extra = checks_problem(o.config.verify_command, story["mends"]["said"], *(path if path and pathlib.Path(path).exists() else "" for path in (story["mends"]["printed"], story["mends"]["copy"])))
                 elif self.by_pull and story["upon"]:
                     if not self.book.goes_before(story["id"]) and not o._dirty_agent_paths():
                         result, both = self._leave_what_is_under(story, turns)
@@ -1033,7 +1045,7 @@ class StoryLoop:
                 opened |= self._there_before()  # what came in with the work of others is not asked by this one
                 in_copy = bool(back and back.said is not None)
                 back = None
-                if both and turns.only_joins and turns.extra and self._joined_by_a_hand(story, title, turns):
+                if both and turns.only_joins and turns.extra and self._back_to_a_hand(story, leaves=[], joins={"title": title, "files": turns.both, "approved": turns.approved}):
                     return "later" if self._home() else "stopped"
                 if not (story["built"] and story["built"] == o.head_sha() and not o._dirty_agent_paths() and not turns.extra):
                     self.book.update(story["id"], built="", stage="", leaves=[])
@@ -1051,13 +1063,12 @@ class StoryLoop:
                         return "later" if self._read(story["id"])["status"] != "waiting" else "asks" if turns.result == "asks" else "aside"
                     if turns.result != "built":
                         return "stopped"
-                    if turns.extra and o.head_sha() == story["built"] and in_copy:
-                        # It may be the copy, or too much at the same time. Here nothing else runs now.
-                        self._tell("The agent found nothing to fix, so the checks run once more, here", about="checks")
-                        state, _ = o._check_here(color=supports_color(o.out))
-                        if state != "PASSED":
-                            return "aside" if state == "FAILED" and self._set_aside(story, "The checks do not pass, and the agent found nothing to fix", []) else "stopped"
-                        self._drop_checks(story["id"])
+                    if story["mends"] and story["mends"]["built"]:
+                        story = self.book.update(story["id"], mends={**story["mends"], "built": "", "said": "", "nothing": o.head_sha() == story["mends"]["built"]})
+                    elif turns.extra and o.head_sha() == story["built"] and in_copy:
+                        result = self._once_more_here(story)
+                        if result:
+                            return result
                     elif turns.extra and o.head_sha() == story["built"]:
                         return "aside" if self._set_aside(story, f"CI does not pass ({failed.name if failed else ''}), and the agent found nothing to fix", []) else "stopped"
                     left = self._still_marked(both)
@@ -1511,7 +1522,7 @@ class StoryLoop:
     def _done(self, story: Story, pull: Optional[Pull]) -> None:
         joined = together_with(self.book.read(), story["id"])
         end = {"status": "done", "ended": time.time(), "sha": (pull.merged_as if pull else "") or story["built"]}
-        self.book.update(story["id"], **end, stage="", why="", upon=None, beside=False, joins=None, unchecked="", built=story["built"])
+        self.book.update(story["id"], **end, stage="", why="", upon=None, beside=False, joins=None, mends=None, unchecked="", built=story["built"])
         for other in joined:
             self.book.update(other["id"], **end, began=story["began"], **{name: self._read(story["id"])[name] for name in ("pr", "built_by", "reviewed_by")})
             self._tell(f"“{other['title']}” is done with it", "ok", about="story")
@@ -1839,6 +1850,17 @@ class StoryLoop:
             return False
         self.o.loop_failed = False
         return self.o._wait_for_next_round(REST_SECONDS, why, "network")
+
+    def _once_more_here(self, story: Story) -> str:
+        """The agent found nothing to fix. It may be the copy, or too much at the same time. Returns what becomes of the story when
+        its checks fail here too."""
+        self._tell("The agent found nothing to fix, so the checks run once more, here", about="checks")
+        state, _ = self.o._check_here(color=supports_color(self.o.out))
+        if state == "PASSED":
+            self._drop_checks(story["id"])
+            return ""
+        self.book.update(story["id"], mends=None)
+        return "aside" if state == "FAILED" and self._set_aside(story, "The checks do not pass, and the agent found nothing to fix", []) else "stopped"
 
     def _deliver(self, story: Story, comments: Comments, fixes: int) -> Tuple[str, Optional[Verdict]]:
         """Pushes the story, opens its pull request, waits for CI, and merges it or leaves that to the user. When there is

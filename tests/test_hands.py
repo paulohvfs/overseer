@@ -22,7 +22,7 @@ from overseer.state import _pid_alive
 from overseer.stories import questions_of, slug
 from overseer.team import Team, save_team
 
-from .helpers import Harness, git, system_path, wait_for
+from .helpers import Harness, git, reply, system_path, wait_for
 from .test_story_run import StoryCase, a_plan, title_in
 
 PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
@@ -154,6 +154,90 @@ class TestHands(HandCase):
         self.assertEqual(goes_to({"codex": 2, "claude": 1, "antigravity": 1}), "antigravity")
         self.assertEqual(goes_to({"codex": 2}, "codex"), "codex")
         self.assertEqual(goes_to({"codex": 2}, role="review"), "codex")  # a review is no story that it writes
+
+    def fixes(self, meets: Callable[[Harness, str], object], *, checks: str = "[ ! -e light-the-pier.txt ] || [ -e mended.txt ]") -> List[str]:
+        """The checks of the pier fail. `meets` is what happens in each turn that fixes that. Returns the worktrees of these turns."""
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks(checks)
+        places: List[str] = []
+
+        def pier(h: Harness, prompt: str) -> None:
+            if "the checks do not pass" in prompt:
+                places.append(str(h.repo))
+                meets(h, prompt)
+
+        self.when = {PIER: pier, BELL: lambda _h, _p: self.assertTrue(wait_for(lambda: bool(places), 30))}
+        return places
+
+    def mend(self, h: Harness, text: str = "1") -> None:
+        (h.repo / "mended.txt").write_text(f"{text}\n", encoding="utf-8")
+
+    def test_what_is_built_is_merged_while_an_agent_fixes_failed_checks(self) -> None:
+        merged: List[bool] = []
+
+        def meets(h: Harness, prompt: str) -> None:
+            merged.append(wait_for(lambda: self.status()[BELL] == "done", 30))
+            merged.extend(pathlib.Path(path).exists() for path in re.findall(r"`(/[^`]*/copies/[^`]*)`", prompt))
+            self.mend(h)
+
+        places = self.fixes(meets)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((merged, len(places), str(self.h.repo) in places), ([True, True, True], 1, False))
+        self.assertIn("mended.txt", self.h.origin_files())
+
+    def test_failed_checks_of_a_story_with_another_one_on_top_of_it(self) -> None:
+        go_on = self.h.root / "go-on"
+        wait = f"if [ -e light-the-pier.txt ] && [ ! -e ring-the-bell.txt ]; then until [ -e {go_on} ]; do sleep 0.05; done; fi"
+        places = self.fixes(lambda h, _p: self.mend(h), checks=f"{wait}; [ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
+        self.when.pop(BELL)
+        on_top = lambda: any(s["title"] == BELL and s["upon"] for s in self.book.read()["stories"])  # noqa: E731
+        met: List[bool] = []
+        thread = threading.Thread(target=lambda: (met.append(wait_for(on_top, 60)), go_on.touch()))
+        thread.start()
+        self.go(always=True)
+        thread.join()
+        self.all_done(PIER, BELL)
+        self.assertEqual((met, len(places), str(self.h.repo) in places), ([True], 1, False))
+
+    def test_when_the_agent_finds_nothing_to_fix_the_checks_run_in_the_project(self) -> None:
+        places, builds = [], self.builds
+
+        def finds_nothing(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement") and "the checks do not pass" in prompt:
+                places.append(str(h.repo))
+                return reply(provider, role, out, "Nothing is wrong with it.\nOVERSEER_NEXT: DONE\n")
+            return builds(h, provider, role, prompt, out)
+
+        self.builds, self.plans = finds_nothing, [a_plan(PIER, BELL)]
+        self.checks(f"[ ! -e light-the-pier.txt ] || [ \"$(pwd -P)\" = '{self.h.repo.resolve()}' ]")
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((len(places), str(self.h.repo) in places), (1, False))
+        self.assertIn("The agent found nothing to fix, so the checks run once more, here", self.h.notices())
+
+    def test_checks_that_go_on_failing_leave_the_story_to_the_user(self) -> None:
+        places = self.fixes(lambda h, _p: self.mend(h, str(len(places))), checks="[ ! -e light-the-pier.txt ]")
+        with mock.patch.object(story_loop, "MAX_CI_FIXES", 2):
+            self.in_background()
+            self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "done"}, 80), self.h.notices())
+        [pier] = [s for s in self.book.read()["stories"] if s["title"] == PIER]
+        self.assertEqual((pier["why"], pier["mends"], len(places)), ("The checks still fail after 2 fixes", None, 2), self.h.notices())
+
+    def test_after_a_stop_failed_checks_are_fixed_where_that_was_begun(self) -> None:
+        def meets(h: Harness, prompt: str) -> None:
+            if len(places) == 1:
+                self.h.ov.handle_live_line("/stop")
+                self.assertTrue(wait_for(h.ov._stop_is_requested))
+            else:
+                self.mend(h)
+                self.assertNotIn("/copies/", prompt)  # they are gone with the run before
+
+        places = self.fixes(meets)
+        self.go(always=True)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((len(places), len(set(places)), str(self.h.repo) in places), (2, 1, False))
 
     def test_an_agent_brings_together_what_both_changed(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
