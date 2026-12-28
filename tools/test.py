@@ -3,8 +3,8 @@
     python3 tools/test.py [WORDS ...] [--jobs N]
 
 With words, only the tests that have one of them in their name: `hands`, `test_panel.TestPanel`, `quota`. Without, all of
-them, and those of the test files that you changed last come first. It prints what fails as soon as it fails, and how many
-tests ran at the end. It ends with 1 if something failed."""
+them, and those of the test files that you changed last come first. It prints what fails as soon as it fails, how far it is
+each minute, and how many tests ran at the end. It ends with 1 if something failed."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LEFT_OUT = shutil.ignore_patterns(".git", "__pycache__", ".venv", "build", "dist", ".overseer")
 MAX_SECONDS = 900  # for one test
 MAX_LINES = 60  # of what a test that failed says
+TELL_SECONDS = 60.0  # how often it says how far it is
 
 
 def _names(suite: Any) -> Iterator[str]:
@@ -146,8 +147,12 @@ def main() -> int:
         workers = [threading.Thread(target=run.work, daemon=True) for _ in range(jobs)]
         for worker in workers:
             worker.start()
-        for worker in workers:
-            worker.join()
+        told = began
+        while any(worker.is_alive() for worker in workers):
+            time.sleep(0.1)
+            if time.monotonic() - told > TELL_SECONDS:
+                told = time.monotonic()
+                print(f"{run.ran} of {len(names)} after {(told - began) / 60:.0f} min, {len(run.failed) or 'none'} failed", flush=True)
     print(f"\n{run.ran} tests ran in {time.monotonic() - began:.0f} seconds. {len(run.failed) or 'None'} failed, {run.skipped} skipped.")
     for name in run.failed:
         print(f"- {name.removeprefix('tests.')}")
