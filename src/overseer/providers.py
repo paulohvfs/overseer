@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Set, TextIO, Tuple, Type, Union
 
 from .acp import AcpEvents
+from .environment import hidden
 from .events import SAID_MARK, STEP_MARK, TOOL_MARK, CodexEvents, EventStream, Hooks, OpenCodeEvents, append_private as _append_private
 from .specialists import ROLE_ALIASES, SpecialistProfile, get_specialist
 from .state import atomic_write_text
@@ -1013,6 +1014,12 @@ class ClaudeAdapter(ProviderAdapter):
         return cmd
 
 
+_TOML_STRING = r"""(?:"(?:\\.|[^"\\\n])*"|'[^'\n]*')"""
+_TOML_COMMENT_RE = re.compile(rf"({_TOML_STRING})|#[^\n]*")
+# In a table of its own, or in one line.
+_CODEX_LEAVES_OUT_RE = re.compile(rf"shell_environment_policy(?:(?!^\s*\[)[\s\S])*?\bexclude\s*=\s*\[((?:[\s,]|{_TOML_STRING})*)\]", re.M)
+
+
 class CodexAdapter(ProviderAdapter):
     """With `codex exec` it takes no message before its turn ends. So the turn runs in its app server when that works here."""
 
@@ -1049,6 +1056,18 @@ class CodexAdapter(ProviderAdapter):
             self._by_exec = False
             self.prints_events = True
 
+    def _leaves_out(self) -> List[str]:
+        """Codex gives its commands a copy of the user's shell, made with the files that every terminal reads: what is hidden would come
+        back from there. This setting takes the place of the user's own, so what that one leaves out goes along."""
+        names = [json.dumps(name) for name in hidden()]
+        if not names:
+            return []
+        account = self.env.get("CODEX_HOME") or os.path.join(self.env.get("HOME") or os.path.expanduser("~"), ".codex")
+        for folder in (pathlib.Path(account), self.repo_root / ".codex"):
+            text = _TOML_COMMENT_RE.sub(lambda found: found[1] or "", _read_text(folder / "config.toml"))
+            names += [name for listed in _CODEX_LEAVES_OUT_RE.findall(text) for name in re.findall(_TOML_STRING, listed)]
+        return ["-c", f"shell_environment_policy.exclude=[{', '.join(dict.fromkeys(names))}]"]
+
     def build_command(
         self,
         role: str,
@@ -1058,12 +1077,13 @@ class CodexAdapter(ProviderAdapter):
         resume_id: Optional[str] = None,
     ) -> List[str]:
         if self.listens and not resume_id:
-            return [self.binary, "app-server"]
+            return [self.binary, "app-server", *self._leaves_out()]
         prompt_text = prompt_path.read_text(encoding="utf-8")
         model, effort, sandbox = self._settings(role)
         cmd = [
             self.binary,
             "exec",
+            *self._leaves_out(),
             "-C",
             str(self.repo_root),
             "-s",
@@ -1076,7 +1096,7 @@ class CodexAdapter(ProviderAdapter):
             prompt_text,
         ]
         if resume_id:
-            cmd = [self.binary, "exec", "resume", resume_id, "-o", str(out_path), prompt_text]
+            cmd = [self.binary, "exec", "resume", *self._leaves_out(), resume_id, "-o", str(out_path), prompt_text]
         return cmd
 
 

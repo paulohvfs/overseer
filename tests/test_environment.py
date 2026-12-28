@@ -7,12 +7,13 @@ import os
 import pathlib
 import tempfile
 import unittest
-from typing import Dict, List
+from typing import Dict, List, Optional
 from unittest import mock
 
 from overseer import cli, environment, tell
 from overseer.config import load_config
 from overseer.preflight import build_provider_env
+from overseer.providers import CodexAdapter
 
 from tests.helpers import CliCase
 
@@ -63,6 +64,40 @@ class TestWhatAnAgentGets(unittest.TestCase):
             with self.subTest(text):
                 path.write_text(text, encoding="utf-8")
                 self.assertRaisesRegex(OSError, "does not say which variables are hidden", self.missing)
+
+    def test_codex_does_not_get_it_back_from_its_copy_of_the_shell(self) -> None:
+        account, mine = self.root / "account", self.root / ".codex"
+        account.mkdir()
+        mine.mkdir()
+
+        def left_out(resume: Optional[str] = None, **env: str) -> List[str]:
+            adapter = CodexAdapter(self.root, {"CODEX_HOME": str(account), **env})
+            command = adapter.build_command("implement", self.root / "prompt.md", self.root / "out.md", self.root / "log", resume_id=resume)
+            self.assertEqual(command[1], "exec" if resume or env else "app-server")
+            return [option.partition("=")[2] for flag, option in zip(command, command[1:]) if flag == "-c" and option.startswith("shell_environment_policy.exclude=")]
+
+        (self.root / "prompt.md").write_text("hi", encoding="utf-8")
+        self.assertEqual(left_out(), [])
+        environment.hide(["WORK_*", "OTHER"])
+        for how in ({}, {"resume": "x"}, {"OVERSEER_LIVE_MESSAGES": "off"}):
+            self.assertEqual(left_out(**how), ['["WORK_*", "OTHER"]'])
+        table = """model = "x" # exclude = ["NOT_THIS"]
+[shell_environment_policy]
+include_only = ["PATH"]
+# exclude = ["NOR_THIS"]
+exclude = [
+    "AWS_*", # not "THAT"
+    'KEY[0-9]', "OTHER",
+]
+[other]
+exclude = ["NOR_THAT"]
+"""
+        for text in (table, """shell_environment_policy = { inherit = "core", exclude = ["AWS_*", 'KEY[0-9]'] }""", """shell_environment_policy.exclude = ["AWS_*",'KEY[0-9]',]"""):
+            with self.subTest(text):
+                (account / "config.toml").write_text(text, encoding="utf-8")
+                self.assertEqual(left_out(), ["""["WORK_*", "OTHER", "AWS_*", 'KEY[0-9]']"""])
+        (mine / "config.toml").write_text("""[shell_environment_policy]\nexclude = ["OF_THE_PROJECT"]""", encoding="utf-8")
+        self.assertEqual(left_out(), ["""["WORK_*", "OTHER", "AWS_*", 'KEY[0-9]', "OF_THE_PROJECT"]"""])
 
 
 class TestTheCommand(CliCase):

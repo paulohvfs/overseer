@@ -30,7 +30,7 @@ overseer variables hide 'WORK_*' OTHER_TOKEN
 
 What you hide counts for every project: for an agent from its next turn on, and for what else Overseer starts, such as the checks and `gh`, from its own next start on. An agent gets one of them all the same where the `extra_env` of a project names it.
 
-This is no lock. An agent runs as you, and can read the files that such keys come from.
+This is no lock. An agent runs as you, and can read the files that such keys come from. What a file sets for every shell, as `~/.zshenv` does, also comes back in the commands of an agent: keep keys in the file for terminals, such as `~/.zshrc`.
 
 What belongs to a Claude Code session that you start Overseer in stays there.
 
