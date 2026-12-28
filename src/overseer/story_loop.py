@@ -29,7 +29,7 @@ from .decisions import _question_digest, items_in
 from .elsewhere import ALL, Chosen, computer_named, computers, this_computer
 from .forge import ForgeError, GitHub, Pull, has_workflows, link_in, place_of
 from .guide import NEW_GUIDE, find_guide, says_what_to_build
-from .hands import MAX_FAILED, Hand, Hands
+from .hands import MAX_FAILED, Hand, Hands, at_work
 from .history import closing_of
 from .live import project_dir
 from .media import Gallery, has_media
@@ -275,6 +275,7 @@ class StoryLoop:
                 o._draw_header(pf)
         pushes = o.config.auto_push
         o.config.auto_push = pushes and not self.by_pull  # a pull request gets the story once, when it is approved
+        o.others = lambda: at_work(o.repo_root, o.repo_root)
         went = False
         self._show_hands()
         try:

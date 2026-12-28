@@ -4,7 +4,7 @@
 
 Overseer reads live usage from Claude Code, Codex, Antigravity and OpenCode, computes a composite `balance_score` combining 5-hour headroom and weekly headroom, and works out for how many turns of the kind that comes next each provider has room.
 
-Each one gets a part of the work as large as that: with room for three reviews in one and for one in another, the second does one of four. The last 20 turns of each kind count, in every repository that uses the account. One that never worked gets a turn soon, and its cost is known from then on. A second review of the same work stays with the agent that sent it back, and a fix with the one that wrote it.
+Each one gets a part of the work as large as that: with room for three reviews in one and for one in another, the second does one of four. The last 20 turns of each kind count, in every repository that uses the account. One that never worked gets a turn soon, and its cost is known from then on. A second review of the same work stays with the agent that sent it back, and a fix with the one that wrote it. When that one writes two other stories at that moment, another agent takes it, if one can.
 
 A built story that has a conflict with another one is little work, and the stories after it wait. So an agent whose builds usually take more than twice as long as those of the quickest gets that only when nobody else can. With more than one agent at the same time it is done in a worktree, and the others are checked and merged meanwhile.
 

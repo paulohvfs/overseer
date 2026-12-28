@@ -10,6 +10,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- With 3 agents at the same time, one agent writes at most two stories at once while another one can write the third. A story that somebody began went back to the same agent however much that one had to do, so one could have all three while the others did nothing. What the run itself has to fix goes to somebody who is free too. [How it chooses](docs/how-it-works.md)
 - When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait in Backlog. One that names a fault in what you are about to see sends the work back first.
 - An agent may work on one turn for an hour before it is stopped. It was half an hour, which is short for a slow model. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
 - A review that takes longer than 20 minutes goes to another agent, because other stories wait for it. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
@@ -34,6 +35,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- "The review sent this work back 3 times in a row" is about the story that is worked on now. With more agents at the same time it counted the reviews of the story before.
 - An agent that fixes failed checks can read all that they said. The copy that they ran in stays until the story is checked again, with the logs and pictures that they wrote into it, and all that they printed is in a file beside it. The agent got only the last lines, and everything else was deleted, so it had to run the checks again to see what failed.
 - A file that is not committed, and that the branch of a story has too, no longer ends the run. When both are the same, such as one that a tool of an agent wrote into the wrong folder, the run goes on. When they differ, only that story waits for you, and it names the file.
 - When a run ends or pauses while other agents work, such as for an update, each one ends its turn, however long that takes. After 30 minutes it was stopped, and its turn was lost.

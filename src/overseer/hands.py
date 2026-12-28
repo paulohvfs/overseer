@@ -22,6 +22,7 @@ from .copy_checks import CopyProblem, Git, make_copy, without_hooks
 from .live import LIVE_NAME, project_dir, read_json, send_request, take_requests, works_for
 from .providers import start_process, stop_process_tree
 from .state import STATE_DIR_NAME, atomic_write_json, owner_is_running, private_dir
+from .team import job_of
 from .ui import plain_line
 
 HANDS_DIR = "hands"
@@ -31,6 +32,7 @@ SETTINGS_NAME = "settings.json"  # those of the run, which may have keys of the 
 DID_NAME = "did.json"  # how many turns each agent had there, for what the run says at its end
 STARTS_SECONDS = 60.0  # until it is known which agent works there: the next hand takes another one
 STOPS_SECONDS = 30.0  # after a /stop
+WRITES_AT_ONCE = 2  # stories of one agent, while another one can write the next
 MAX_FAILED = 2  # times in a row that a hand ended without an end for its story
 _BEGIN = "import sys; sys.path.insert(0, sys.argv.pop(1)); from overseer.hand_loop import main; raise SystemExit(main())"
 
@@ -106,10 +108,14 @@ def told_by(project: pathlib.Path, live: Mapping[str, Any]) -> List[Dict[str, An
     return found
 
 
-def at_work(project: pathlib.Path, but: pathlib.Path) -> Set[str]:
-    """The agents that work now for the run or one of its hands, except for those `but` there."""
-    lives = [live_of(root) for root in (project, *hand_roots(project).values()) if root.resolve() != but.resolve()]
-    return {str(live["provider"]) for live in lives if live.get("phase") == "turn" and live.get("provider")}
+def at_work(project: pathlib.Path, but: pathlib.Path) -> Dict[str, int]:
+    """The agents that work now for the run or one of its hands, except for those `but` there, and in how many places each one writes."""
+    found: Dict[str, int] = {}
+    for root in (project, *hand_roots(project).values()):
+        told = live_of(root) if root.resolve() != but.resolve() else {}
+        if told.get("phase") == "turn" and told.get("provider"):
+            found[told["provider"]] = found.get(told["provider"], 0) + (job_of(str(told.get("role") or "")) == "build")
+    return found
 
 
 class Hand:

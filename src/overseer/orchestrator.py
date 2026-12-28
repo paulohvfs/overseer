@@ -32,7 +32,7 @@ from .comments import to_answer, without_findings
 from .config import OverseerConfig
 from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
-from .hands import hand_roots, told_by
+from .hands import WRITES_AT_ONCE, hand_roots, told_by
 from .history import Presence, done_since
 from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, take_requests
 from .messages import HOW_TO_REPLY, MessageGone, Messages, as_instruction, replies_in
@@ -391,7 +391,7 @@ class Overseer:
         self._story_loop: Optional[StoryLoop] = None
         self.story_loop: Callable[["Overseer"], StoryLoop] = StoryLoop
         self.hand = 0  # the number of this one, when it builds a story for a run in a worktree of its own
-        self.others: Callable[[], Set[str]] = set  # the agents that work now next to this one, for the same run
+        self.others: Callable[[], Mapping[str, int]] = dict  # the agents that work now next to this one, for the same run: see `at_work`
         self._broke: Dict[str, float] = {}  # agents whose program ended without an answer, and when
         self._slow: Set[str] = set()  # those whose last review took longer than it may
         self._waiting = False  # between two rounds
@@ -2600,14 +2600,15 @@ class Overseer:
             else:
                 why = "this turn needs to look at pictures, and it cannot"
             self._emit(format_notice(f"You pinned {name_of(pinned)}, but it cannot take this turn: {plain_line(why)}", kind="warn", color=supports_color(self.out)))
-        broken = self._broken()
-        first = {name: quotas[name] for name in preferred if name in quotas and name not in broken | slow}
+        broken, others = self._broken(), self.others()
+        full = {name for name, writes in others.items() if writes >= WRITES_AT_ONCE} if job_of(role) == "build" else set()
+        first = {name: quotas[name] for name in preferred if name in quotas and name not in broken | slow | full}
         if first:
             decision = select_provider(role, first, exclude=excluded, now=now)
             if decision.provider:
                 return decision.provider, f"author of the work that waits for approval, {decision.reason}"
-        for others in (self.others() | broken | slow, broken | slow, broken, set()):  # one agent can work in two places, when nobody else can
-            decision = select_provider(role, quotas, exclude={*excluded, *others}, now=now)
+        for last in ({*others} | broken | slow, full | broken | slow, broken | slow, broken, set()):  # one agent can work in more places, when nobody else can
+            decision = select_provider(role, quotas, exclude={*excluded, *last}, now=now)
             if decision.provider:
                 break
         return decision.provider, decision.reason

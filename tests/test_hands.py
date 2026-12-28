@@ -17,6 +17,7 @@ from overseer import costs, hand_loop, hands, history, live, panel, story_loop
 from overseer.config import told_of
 from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
+from overseer.quotas import ProviderQuota, WindowQuota
 from overseer.state import _pid_alive
 from overseer.stories import questions_of, slug
 from overseer.team import Team, save_team
@@ -124,6 +125,35 @@ class TestHands(HandCase):
         ended = self.h.out.getvalue().split("── Done ")[1]
         self.assertIn("  2 steps, 2 commits, all approved and pushed.", ended)
         self.assertEqual((ended.count("built 1"), ended.count("reviewed 1"), ended.count("planned")), (2, 2, 1), ended)
+
+    def test_the_run_takes_another_agent_than_one_that_writes_beside_it(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.checks("[ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
+        again = lambda: len(self.who.get(PIER, [])) > 1  # noqa: E731
+        self.when = {BELL: lambda _h, _p: self.assertTrue(wait_for(again, 30)), PIER: lambda h, _p: again() and (h.repo / "mended.txt").write_text("1\n", encoding="utf-8")}
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((len(self.who[PIER]), len(self.who[BELL])), (2, 1))
+        self.assertNotEqual(self.who[PIER][1], self.who[BELL][0])
+
+    def test_one_agent_writes_two_stories_at_once_and_the_third_only_when_nobody_else_can(self) -> None:
+        roots = [self.h.repo, *(hands.hand_root(self.h.repo, n) or self.h.repo for n in (1, 2, 3))]
+        for root, who, role in zip(roots, ("claude", "codex", "codex", "claude"), ("review", "implement", "implement", "implement")):
+            (root / ".overseer").mkdir(parents=True, exist_ok=True)
+            (root / ".overseer" / live.LIVE_NAME).write_text(json.dumps({"phase": "turn", "provider": who, "role": role, "pid": os.getpid()}), encoding="utf-8")
+        self.assertEqual(hands.at_work(self.h.repo, roots[3]), {"claude": 0, "codex": 2})
+        room = {name: ProviderQuota(name, "available", WindowQuota(used, time.time() + 3600), WindowQuota(used, time.time() + 86400)) for name, used in (("claude", 80.0), ("codex", 10.0), ("antigravity", 60.0))}
+
+        def goes_to(others: Dict[str, int], *names: str, role: str = "implement") -> Optional[str]:
+            self.h.ov.others = lambda: others
+            return self.h.ov._pick_provider(role=role, quotas={name: room[name] for name in names or room}, excluded=set(), pinned="", preferred=["codex"], now=time.time())[0]
+
+        self.assertEqual(goes_to({"codex": 1}), "codex")  # it goes on with its own work
+        self.assertEqual(goes_to({"codex": 2}), "antigravity")
+        self.assertEqual(goes_to({"codex": 2, "antigravity": 1}), "claude")
+        self.assertEqual(goes_to({"codex": 2, "claude": 1, "antigravity": 1}), "antigravity")
+        self.assertEqual(goes_to({"codex": 2}, "codex"), "codex")
+        self.assertEqual(goes_to({"codex": 2}, role="review"), "codex")  # a review is no story that it writes
 
     def test_an_agent_brings_together_what_both_changed(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
