@@ -227,6 +227,7 @@ class StoryLoop:
         self._guide_done = False  # so the planner looks for what comes next by itself
         self._line = Line(self._look_at)  # the stories that CI has while the next one is built
         self._behind = False  # something was merged that the local base does not have
+        self._in_the_way: List[str] = []  # files that keep the checkout from the branch of the story
         self._room = MAX_IN_CI
         self.ci_is_there = False  # and Overseer sees what it says
         self._told_checks = "here"  # where they run, as this run last said
@@ -969,7 +970,7 @@ class StoryLoop:
         o.live.tell(story=story["id"], goal=story["title"])
         try:
             if self.by_pull and not self._on_branch(story):
-                return "stopped"
+                return "aside" if self._in_the_way and self._leave_to_user(story, self._what_is_in_the_way(), []) else "stopped"
             if story["aside"]:
                 o.take_apart(story["aside"])
                 story = self.book.update(story["id"], aside="")
@@ -1740,14 +1741,22 @@ class StoryLoop:
 
     # --- Its branch and its pull request
 
-    def _switch(self, *args: str) -> bool:
-        rc, _, err = self.o._git("switch", *args)
-        if rc != 0:
+    def _switch(self, *args: str, for_story: bool = False) -> bool:
+        """With `for_story`, files in the way keep only that story from going on. Without it the run cannot go on either."""
+        problem, others = self.o._go_to(args[-1], "switch", *args)
+        self._in_the_way = others if for_story else []
+        if problem and not self._in_the_way:
             self.o.loop_failed = True
-            self._tell(f"The branch was not changed: {plain_line(err)}", "error", more="The run stops, and everything stays as it is")
+            self._tell(f"The branch was not changed: {problem}", "error", more="The run stops, and everything stays as it is")
+        if problem:
             return False
         self._moved()
         return True
+
+    def _what_is_in_the_way(self) -> str:
+        names, where = self._in_the_way, str(self.o.repo_root) if self.o.hand else "the folder of the project"
+        one = len(names) == 1
+        return f"{listed(names, len(names))} in {where} {'is' if one else 'are'} not committed, and the branch of the story has {'another version of it' if one else 'other versions of them'}. Commit {'it' if one else 'them'} or move {'it' if one else 'them'} away, then try again"
 
     def _moved(self) -> None:
         """What the agents left in the tree is the same as before, on another commit."""
@@ -1784,18 +1793,18 @@ class StoryLoop:
             o.loop_failed = True
             return False
         if not o._is_settled(there, head):
-            rc, _, err = o._git("merge", "--ff-only", "--quiet", there)
-            if rc != 0:
-                self._tell(f"{self._base} does not follow {self._remote}/{self._base}: {plain_line(err)}", "error", more="Bring them together, and run it again")
+            problem, _ = o._go_to(there, "merge", "--ff-only", "--quiet", there)
+            if problem:
+                self._tell(f"{self._base} does not follow {self._remote}/{self._base}: {problem}", "error", more="Bring them together, and run it again")
                 o.loop_failed = True
                 return False
             o.store.set_agent_paths(o._dirty_agent_paths(), o.head_sha(), o.store.get_agent_signatures())
         return True
 
     def _on_branch(self, story: Story) -> bool:
-        o = self.o
+        o, self._in_the_way = self.o, []
         if story["branch"] and o._git("rev-parse", "--verify", "--quiet", f"refs/heads/{story['branch']}^{{commit}}")[0] == 0:
-            return o.current_branch() == story["branch"] or self._switch("--no-guess", story["branch"])
+            return o.current_branch() == story["branch"] or self._switch("--no-guess", story["branch"], for_story=True)
         if not self._home():
             return False
         line = self._line.open if self._on_top() else []
@@ -1812,7 +1821,7 @@ class StoryLoop:
             return False
         taken = {line.split("\t")[-1] for line in listing.splitlines()} | set(o._git("for-each-ref", "--format=%(refname)", f"refs/heads/{BRANCH_FOLDER}")[1].splitlines())
         name = next(n for n in (wanted, *(f"{wanted}-{i}" for i in range(2, 1000))) if f"refs/heads/{n}" not in taken)
-        if not self._switch("--no-track", "-c", name, *([ahead[1]] if ahead else [])):
+        if not self._switch("--no-track", "-c", name, *([ahead[1]] if ahead else []), for_story=True):
             return False
         self.book.update(story["id"], branch=name, base=self._base, upon={"story": ahead[0], "sha": ahead[1], "made": ""} if ahead else None)
         return True

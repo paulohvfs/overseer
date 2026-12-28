@@ -19,7 +19,7 @@ from overseer.media import Gallery
 from overseer.stories import StoryBook, pass_on, questions_of
 from overseer.team import Team, save_team
 
-from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
+from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, install_hook, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
 
 
 
@@ -635,6 +635,46 @@ class TestPullRequests(StoryCase):
         self.book.reply(1, "Amber")
         self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
         self.assertIn("light-the-pier.txt", self.h.origin_files())
+
+    def waits_with_a_file(self) -> str:
+        """The first story waits for the user, with a file on its branch. Returns what is in that."""
+        self.plans = [a_plan("Light the pier")]
+        self.answers["Light the pier"] = ["OVERSEER_NEXT: PAUSE_FOR_USER: White or amber?"]
+        self.in_background()
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting"} and self.phase() == "waiting"), self.h.notices())
+        return git(self.h.repo, "show", "overseer/light-the-pier:light-the-pier.txt") + "\n"
+
+    def test_a_file_that_the_branch_has_just_like_that_does_not_end_the_run(self) -> None:
+        there = self.waits_with_a_file()
+        (self.h.repo / "light-the-pier.txt").write_text(there, encoding="utf-8")  # such as a tool that writes from a copy of the project
+        self.book.reply(1, "Amber")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+        self.assertNotIn("The branch was not changed", self.h.notices())
+        self.assertFalse(self.h.ov.loop_failed)
+
+    def test_a_file_of_the_user_that_the_branch_has_too_sets_only_that_story_aside(self) -> None:
+        self.waits_with_a_file()
+        mine = self.h.repo / "light-the-pier.txt"
+        mine.write_text("mine\n", encoding="utf-8")
+        self.book.reply(1, "Amber")
+        why = "light-the-pier.txt in the folder of the project is not committed, and the branch of the story has another version of it. Commit it or move it away, then try again"
+        self.assertTrue(wait_for(lambda: self.book.read()["stories"][0]["why"] == why), self.h.notices())
+        self.book.add("Ring the bell", "It rings")
+        self.assertTrue(wait_for(lambda: self.status() == {"Light the pier": "waiting", "Ring the bell": "done"}), self.h.notices())
+        self.assertEqual((mine.read_text(encoding="utf-8"), git(self.h.repo, "status", "--porcelain", "light-the-pier.txt")), ("mine\n", "?? light-the-pier.txt"))
+        self.assertNotIn("The run stops", self.h.notices())
+
+        mine.unlink()
+        self.book.reply(1, "")
+        self.assertTrue(wait_for(lambda: self.status()["Light the pier"] == "done"), self.h.notices())
+
+    def test_a_file_that_was_merged_just_like_that_does_not_keep_the_base_behind(self) -> None:
+        self.plans = [a_plan("Light the pier", "Ring the bell")]
+        there = "overseer/light-the-pier:light-the-pier.txt"
+        install_hook(self.h.repo, "post-checkout", f'if [ "$(git branch --show-current)" = main ] && git cat-file -e {there} 2> /dev/null; then git show {there} > light-the-pier.txt; fi')
+        self.go(always=True)
+        self.assertEqual((self.status(), self.h.ov.loop_failed), ({"Light the pier": "done", "Ring the bell": "done"}, False), self.h.notices())
+        self.assertEqual((self.h.head(), git(self.h.repo, "status", "--porcelain")), (self.h.origin_ref(), ""))
 
     def asks_with_a_picture(self, decisions_dir: str, rounds: int = 1) -> DecisionStore:
         """The first story draws a beam and asks about it, as often as `rounds` says, before it is built."""

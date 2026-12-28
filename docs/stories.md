@@ -209,6 +209,8 @@ overseer stories agents 2
 
 A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once.
 
+A file that is not committed and that the branch of the story has too, with something else in it, also sets the story aside, because git would have to overwrite yours. The reason names the file. When both are the same, the run goes on by itself.
+
 Until something new comes, no agent begins it again. A question may get lost, such as when somebody takes it out of the file of the decisions. Then an agent looks once more, and if it stops for the same, the question stays with the story until you answer it.
 
 A story that asks nothing, and only could not be finished, is tried again when you comment on it or change its text, because an agent has something new to go by. Without anything new, "Try again" does it. A comment on a story that has a question goes along with your answer.

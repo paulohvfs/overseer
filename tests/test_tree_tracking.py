@@ -18,7 +18,7 @@ from overseer.orchestrator import GitDidNotAnswer
 from overseer.providers import ProviderResult
 from overseer.state import OverseerStore
 
-from tests.helpers import LoopCase, LoopHarness, git, init_repo, install_hook, result
+from tests.helpers import Harness, LoopCase, LoopHarness, git, init_repo, install_hook, result
 
 Turn = Callable[[LoopHarness, int], Optional[str]]
 
@@ -33,6 +33,59 @@ def commit_file(repo: pathlib.Path, name: str, text: str = "x\n") -> None:
     git(repo, "add", name)
     git(repo, "commit", "-q", "-m", f"add {name}")
     git(repo, "push", "-q", "origin", "HEAD")
+
+
+class TestGoingToAnotherCommit(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.h = Harness(pathlib.Path(folder.name), lambda *_: None)
+        self.repo = self.h.repo
+        for name in ("pier.txt", "quay.txt"):
+            commit_file(self.repo, name, "old\n")
+        git(self.repo, "switch", "-q", "-c", "side")
+        for name in ("lamp é.txt", "bell.txt", "pier.txt"):
+            commit_file(self.repo, name, "new\n")
+        git(self.repo, "switch", "-q", "main")
+
+    def put(self, name: str, text: str) -> None:
+        (self.repo / name).write_text(text, encoding="utf-8")
+
+    def status(self) -> str:
+        return git(self.repo, "-c", "core.quotePath=false", "status", "--porcelain")
+
+    def test_files_that_are_the_same_there_are_not_in_the_way(self) -> None:
+        for command in (("switch", "--no-guess", "side"), ("merge", "--ff-only", "--quiet", "side")):
+            with self.subTest(command[0]):
+                for name in ("lamp é.txt", "bell.txt", "pier.txt"):
+                    self.put(name, "new\n")
+                self.put("quay.txt", "mine\n")  # the same at both, so git leaves it alone
+                self.put("own.txt", "mine\n")
+                self.assertEqual(self.h.ov._go_to("side", *command), ("", []))
+                self.assertEqual((self.h.head(), self.status()), (git(self.repo, "rev-parse", "side"), "M quay.txt\n?? own.txt"))
+                git(self.repo, "switch", "-q", "main")
+
+    def test_one_that_differs_is_named_and_everything_stays_as_it_is(self) -> None:
+        self.put("lamp é.txt", "new\n")
+        self.put("bell.txt", "mine\n")
+        self.put("pier.txt", "mine\n")
+        before = self.h.head(), self.status()
+        problem, others = self.h.ov._go_to("side", "switch", "--no-guess", "side")
+        self.assertIn("would be overwritten", problem)
+        self.assertEqual((others, self.h.head(), self.status()), (["bell.txt", "pier.txt"], *before))
+        self.assertEqual((self.repo / "bell.txt").read_text(encoding="utf-8"), "mine\n")
+
+    @unittest.skipIf(os.name == "nt", "there is no such permission")
+    def test_one_that_only_may_run_differs(self) -> None:
+        self.put("bell.txt", "new\n")
+        (self.repo / "bell.txt").chmod(0o755)
+        self.assertEqual(self.h.ov._go_to("side", "switch", "--no-guess", "side")[1], ["bell.txt"])
+
+    def test_nothing_stays_in_the_index_when_git_does_not_go_for_another_reason(self) -> None:
+        self.put("bell.txt", "new\n")
+        problem, others = self.h.ov._go_to("side", "switch", "--no-guess", "nowhere")
+        self.assertIn("nowhere", problem)
+        self.assertEqual((others, self.status()), ([], "?? bell.txt"))
 
 
 class TrackingCase(LoopCase):

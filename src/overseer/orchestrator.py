@@ -541,6 +541,39 @@ class Overseer:
         proc = self._git_bytes(*listing, tip)
         return set(os.fsdecode(proc.stdout).split("\0")) - {""} if proc.returncode == 0 else None
 
+    def _go_to(self, tip: str, *args: str) -> Tuple[str, List[str]]:
+        """Takes the checkout to `tip` with this git command. Returns why git did not go there, and the files that are in the way.
+
+        Git stops at a file that is not committed here and is at `tip` too, also when both are the same, such as one that a
+        tool of an agent wrote into this folder from another copy of the project. Those go into the index: git takes them for
+        the ones that it wants, and they never leave the disk."""
+        rc, _, err = self._git(*args)
+        same, others = self._in_the_way(tip) if rc != 0 else ([], [])
+        if same and not others and self._git_on_paths(same, "add").returncode == 0:
+            rc, _, err = self._git(*args)
+            if rc != 0:
+                self._git_on_paths(same, "reset", "--quiet")
+        return "" if rc == 0 else plain_line(err) or f"git ended with exit code {rc}", others
+
+    def _in_the_way(self, tip: str) -> Tuple[List[str], List[str]]:
+        """What is not committed here and differs between this commit and `tip`: the files that are already as they are at
+        `tip`, and the others."""
+        names = sorted(set(self._tree_status() or {}) & (self._changed_paths("HEAD", tip) or set()))
+        if not names:
+            return [], []
+        with tempfile.TemporaryDirectory() as td:
+            index = pathlib.Path(td) / "index"
+            for run in (
+                lambda: self._git_bytes("read-tree", tip, index=index),
+                lambda: self._git_bytes("update-index", "--add", "--remove", "--replace", "-z", "--stdin", stdin=self._path_list(names), index=index),
+                lambda: self._git_bytes("diff-index", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", tip, index=index),
+            ):
+                done = run()
+                if done.returncode != 0:
+                    return [], names
+        differ = set(os.fsdecode(done.stdout).split("\0"))
+        return [name for name in names if name not in differ], [name for name in names if name in differ]
+
     def _path_signature(self, path: str) -> str:
         """Identifies what is at `path` now, so that two snapshots tell whether a turn touched it."""
         full = self.repo_root / path
