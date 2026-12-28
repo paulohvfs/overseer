@@ -19,7 +19,7 @@ from overseer.media import Gallery
 from overseer.stories import StoryBook, pass_on, questions_of
 from overseer.team import Team, save_team
 
-from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, install_hook, reply, reply_approved, reply_rejected, wait_for as wait_for_, write_codex_quota
+from .helpers import REVIEW_ROLES, Harness, ProviderResult, git, install_hook, reply, reply_approved, reply_rejected, result, wait_for as wait_for_, write_claude_quota, write_codex_quota
 
 
 
@@ -252,6 +252,27 @@ class TestStoryRun(StoryCase):
         self.assertIn("light-the-pier.txt", self.h.origin_files())
         story = self.book.read()["stories"][0]
         self.assertEqual((story["built_by"], story["reviewed_by"], story["sha"]), (["codex"], ["antigravity"], self.h.head()))
+
+    def test_a_story_does_not_go_back_to_an_agent_whose_review_of_it_was_late(self) -> None:
+        turn, asked = self.turn, []
+        write_claude_quota(self.h.home, 70.0, 82.0)  # it has less left than the other, so it is asked after that one
+
+        def slow(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role in REVIEW_ROLES:
+                asked.append((provider, "At " in prompt.partition("## The time that you have")[2]))
+                if provider == "antigravity":
+                    return result(provider, role, out, status="TIMEOUT", code=124, reason="it took too long")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(slow)
+        self.go()
+        self.book.approve()
+        self.go()
+        self.assertEqual((asked, self.book.read()["stories"][0]["late"]), ([("antigravity", True), ("claude", True)], ["antigravity"]), self.h.notices())
+        self.book.update(2, late=["antigravity"])  # as it is when the run begins again in the middle of the story
+        self.h.new_overseer(slow)
+        self.go()
+        self.assertEqual((asked[2:], set(self.status().values())), ([("claude", True)], {"done"}), self.h.notices())
 
     def test_nonstop_builds_all_of_them_and_goes_on_with_the_next_epic(self) -> None:
         self.plans = [a_plan("Light the pier", "Ring the bell", later=["The winter fair"]), a_plan("Build a stage")]

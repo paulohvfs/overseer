@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .state import SetAsideHandler, atomic_write_json, guard_for, make_state_dir, private_dir, read_json_or_set_aside
+from .words import clock
 
 SESSION_SCHEMA_VERSION = 1
 MAX_RECENT_TURNS = 12
@@ -422,8 +423,18 @@ def build_review_request(
     return "\n".join(parts)
 
 
-def build_review_prompt(*, project_name: str, provider: str, head_sha: str, request: str, state_excerpt: str = "") -> str:
-    """Prompt of a cross-review turn of the autonomous loop.
+def _time_for(seconds: float) -> List[str]:
+    """An agent does not feel the time. One that was stopped in the middle of its review has said nothing of what it found."""
+    now = time.time()
+    return [
+        "", "## The time that you have",
+        f"It is {clock(now)} on the clock of this computer. At {clock(now + seconds)} this review is stopped, and without a verdict nothing of it counts. "
+        f"Begin with what matters most, look at the clock now and then with `date`, and give your verdict before {clock(now + 0.8 * seconds)}. Name what you did not get to.",
+    ]
+
+
+def build_review_prompt(*, project_name: str, provider: str, head_sha: str, request: str, state_excerpt: str = "", seconds: float = 0.0) -> str:
+    """Prompt of a cross-review turn of the autonomous loop, which may take that many seconds.
 
     The review is blind: the conversation memory stays out because it holds the author's own account of
     the work. So do the rules, handover and pending decisions of a turn that writes.
@@ -438,5 +449,6 @@ def build_review_prompt(*, project_name: str, provider: str, head_sha: str, requ
     ]
     if state_excerpt.strip():
         parts.extend(["", "## Project state excerpt (kept by the agents: context, not evidence)", state_excerpt.strip()])
+    parts.extend(_time_for(seconds) if seconds else [])
     parts.extend(["", "## Current instruction", request.strip(), ""])
     return _without_nul("\n".join(parts))

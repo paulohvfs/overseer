@@ -311,7 +311,7 @@ def _story(raw: Any) -> Optional[Story]:
     story["id"] = raw["id"]
     story["epic"] = raw["epic"] if type(raw.get("epic")) is int else None
     story["after"] = [n for n in raw.get("after") or [] if type(n) is int] if isinstance(raw.get("after"), list) else []
-    for name in ("built_by", "reviewed_by", "decisions", "meets"):  # meets: what of the epic is true once it is done
+    for name in ("built_by", "reviewed_by", "decisions", "meets", "late"):  # meets: what of the epic is true once it is done, and late: whose review of it did not end in time
         story[name] = [str(n) for n in raw[name] if isinstance(n, str)] if isinstance(raw.get(name), list) else []
     story["questions"] = [item for item in raw["questions"] if isinstance(item, dict)] if isinstance(raw.get("questions"), list) else []
     story["leaves"] = [item for item in raw["leaves"] if isinstance(item, dict)] if isinstance(raw.get("leaves"), list) else []  # see `left_on_branches`

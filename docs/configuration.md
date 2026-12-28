@@ -91,7 +91,7 @@ Three stories that SWE-2.1 wrote in the same project were approved by others, on
 
 An agent that works on one turn for more than an hour is stopped. `provider_timeout_seconds` (default 3600) gives it another limit.
 
-A review may take 20 minutes, because others wait for it. After that another agent reviews, and one that wrote in it does so in a new session when nobody else can. `review_timeout_seconds` (default 1200) gives it another limit.
+A review may take 20 minutes, because others wait for it, and the reviewer is told when they are over. After that another agent reviews, and one that wrote in it does so in a new session when nobody else can. A story does not go back to an agent whose review of it was late while somebody else can take it. `review_timeout_seconds` (default 1200) gives it another limit.
 
 The program of an agent may stay open after the whole answer, such as for a command that the agent left running. Overseer waits a minute for it, ends it with that command, and goes on with the answer.
 

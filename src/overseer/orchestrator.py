@@ -2592,6 +2592,10 @@ class Overseer:
         """The agents that go last for a while. It is no limit: when nobody else can work, one of them is tried again."""
         return {name for name, at in self._broke.items() if self._now() - at < BROKEN_SECONDS}
 
+    def _late(self) -> Set[str]:
+        """Those whose last review did not end in time, and those whose review of this story did not, whichever run that was in."""
+        return self._slow | set(self._story.late() if self._story else ())
+
     def _too_slow_now(self, role: str, quotas: Dict[str, ProviderQuota], told: Dict[str, ProviderQuota], authors: Iterable[str]) -> Set[str]:
         """Who goes last because the turn is only to bring two stories together: that is little work, and the stories after it
         wait. An author that is slow goes last too, as long as somebody is left to review what another one writes in it."""
@@ -2778,18 +2782,22 @@ class Overseer:
                 if forced_provider and forced_provider not in tried:
                     prov, reason = forced_provider, forced_reason or f"forced provider ({forced_provider})"
                 else:
-                    prov, reason = self._pick_provider(
+                    late = self._late() if gate_turn == "review" else set()
+                    pick = functools.partial(
+                        self._pick_provider,
                         role=effective_role,
                         quotas=quotas,
-                        excluded=tried | set(authors),
                         pinned=pinned,
                         preferred=prefer_providers,
                         now=self._now(),
                         slow=self._too_slow_now(effective_role, quotas, told, prefer_providers),
                     )
+                    prov, reason = pick(excluded=tried | late | set(authors))
                     if authors and not prov:
-                        decision = self._pick_author(effective_role, quotas, authors, tried=tried, now=self._now())
+                        decision = self._pick_author(effective_role, quotas, authors, tried=tried | late, now=self._now())
                         prov, reason = decision.provider, decision.reason
+                    if late and not prov:
+                        prov, reason = pick(excluded=tried | set(authors))
                 if left:
                     self._tell_left(switched_from, left, told, prov if prov in adapters else "", color=color)
                     left = ""
@@ -2817,6 +2825,7 @@ class Overseer:
                         head_sha=self.head_sha(),
                         request=active_message,
                         state_excerpt=state_excerpt,
+                        seconds=min(self.config.provider_timeout_seconds, self.config.review_timeout_seconds),
                     )
                 else:
                     decisions_excerpt = self.decisions.summary_for_prompt(self._story.settles() if self._story else () if gate_turn == "plan" else None)
@@ -3008,12 +3017,16 @@ class Overseer:
                     last_patch = self._save_recovery_patch(turn_num, f"error {prov} ({result.status})")
                     self._broke[prov] = self._now()
                     slow = result.status == "TIMEOUT" and gate_turn == "review"
-                    self._slow.update({prov} if slow else ())
+                    if slow:
+                        self._slow.add(prov)
+                        if self._story:
+                            self._story.was_late(prov)
                     others = {*tried, *authors, *self._broken()}  # and never one that wrote what it would review
                     quotas = load_team(self.repo_root).quotas_for(effective_role, self.quotas(pf))
-                    after = select_provider(effective_role, quotas, exclude=others, now=self._now()).provider
+                    after = select_provider(effective_role, quotas, exclude={*others, *(self._late() if gate_turn == "review" else ())}, now=self._now()).provider
                     if slow and authors and not after:  # it would take as long again
                         after = self._pick_author(effective_role, quotas, authors, tried={*tried, *self._broken()}, now=self._now()).provider
+                    after = after or select_provider(effective_role, quotas, exclude=others, now=self._now()).provider
                     if (gate_turn or autonomous_step is not None) and after:
                         tried.add(prov)
                         failovers += 1
@@ -3596,9 +3609,10 @@ class Overseer:
     def _pick_reviewer(self, role: str, authors: List[str], sent_back_by: str) -> RouteDecision:
         """Who sent it back knows what it asked for, so it goes first. Those that wrote in it go last, and after them only one that
         did not come to an end with a review. When there is nobody, the CLIs are asked for what they have left now."""
+        late = self._late()
         for wait in (False, True):
             quotas = load_team(self.repo_root).quotas_for(role, self.quotas(wait=wait))
-            for others in ({*authors, *self._broken()}, {*authors, *self._slow}):
+            for others in ({*authors, *late, *self._broken()}, {*authors, *late}):
                 same = {name: quota for name, quota in quotas.items() if name == sent_back_by}
                 decision = select_provider(role, same, exclude=others, now=self._now())
                 if not decision.provider:
@@ -3606,8 +3620,8 @@ class Overseer:
                 if decision.provider:
                     break
             if not decision.provider:
-                decision = self._pick_author(role, quotas, authors, tried=self._slow, now=self._now())
-            if not decision.provider and self._slow:
+                decision = self._pick_author(role, quotas, authors, tried=late, now=self._now())
+            if not decision.provider and late:
                 decision = select_provider(role, quotas, exclude=authors, now=self._now())
             if decision.provider:
                 break

@@ -181,6 +181,13 @@ class StoryTurns:
         """From here on only its review is missing, until there is a verdict."""
         self._book.misses_only_review(self.number, sha)
 
+    def late(self) -> List[str]:
+        """Those whose review of it did not come to an end in time."""
+        return list(self._story()[1]["late"])
+
+    def was_late(self, provider: str) -> None:
+        self._book.update(self.number, late=[*(name for name in self.late() if name != provider), provider])
+
     def is_built(self, head: str) -> bool:
         """Whether nothing but the review of this commit is missing. Not when somebody asked for something since."""
         return not self.extra and only_its_review(self._story()[1], head) and not self.comments.waiting()
