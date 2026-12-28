@@ -38,7 +38,7 @@ from overseer.quotas import collect_all_quotas
 from overseer.state import LockHeldError, OverseerStore
 
 from tests import helpers
-from tests.helpers import NOW, agy_json, free_ports, git, reply_rejected, result, setup_repo
+from tests.helpers import NOW, agy_json, free_ports, git, reply_rejected, result, setup_repo, wait_for
 
 
 class LoopHarness(helpers.LoopHarness):
@@ -394,16 +394,21 @@ class TestRealProcessControl(_Base):
         self.assertIn("stopped", outcome.pause_reason)
 
     def test_live_steer_terminates_the_running_provider_and_restarts(self) -> None:
-        ov, adapter = self._overseer([self.SLEEP, "print('pivoted to sqlite')"])
-        timer = threading.Timer(0.4, ov.handle_live_line, args=("/steer use sqlite",))
-        timer.start()
-        started = time.monotonic()
+        began, took = self.root / "began", []  # type: Tuple[pathlib.Path, List[float]]
+        ov, adapter = self._overseer([f"open({str(began)!r}, 'w').close(); {self.SLEEP}", "print('pivoted to sqlite')"])
+
+        def steer() -> None:
+            wait_for(began.exists)
+            took.append(time.monotonic())
+            ov.handle_live_line("/steer use sqlite")
+
+        user = threading.Thread(target=steer)
+        user.start()
         try:
             outcome = ov.ask("Build storage")
         finally:
-            timer.cancel()
-            timer.join()
-        self.assertLess(time.monotonic() - started, 4.5)
+            user.join()
+        self.assertLess(time.monotonic() - took[0], 4.5)
         self.assertEqual(outcome.response_text, "pivoted to sqlite")
         self.assertEqual(len(adapter.prompts), 2)
         self.assertIn("use sqlite", adapter.prompts[1])
