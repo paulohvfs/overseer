@@ -2202,6 +2202,11 @@ class Overseer:
             self._emit(format_notice(f"Queued{to}, from the panel: {plain_line(text)}", kind="ok", color=color))
             self._redraw_spinner()
 
+    @property
+    def _asked(self) -> str:
+        """Who has it end. One that builds beside a run ends with that, which the user may not have asked for."""
+        return " with the run" if self.hand else ", as you asked"
+
     def _stop_is_requested(self) -> bool:
         with self._live_lock:
             return self._stop_requested
@@ -2728,7 +2733,7 @@ class Overseer:
 
             while failovers < max_attempts:
                 if self._stop_is_requested():
-                    return interrupted("", "stopped, as you asked")
+                    return interrupted("", f"stopped{self._asked}")
                 told = self.quotas(pf)
                 quotas = load_team(self.repo_root).quotas_for(effective_role, told)
                 if forced_provider in quotas and quotas[forced_provider].status == "unpaid" and forced_provider not in tried:
@@ -2834,7 +2839,7 @@ class Overseer:
                 nested = self._nested_repositories() if profile.write_access else set()
                 turn = self._new_turn([*self._uncommitted_authors(tree), prov], tree=tree, writes=profile.write_access)
                 if not self._begin_turn():
-                    return interrupted(prov, "stopped, as you asked")
+                    return interrupted(prov, f"stopped{self._asked}")
                 # With the turn before this one still to be read, nobody can tell what each of them took.
                 before = told[prov].windows() if self._unmeasured.pop(prov, None) is None and prov in told else {}
                 open_before = set(map(_question_digest, self.decisions.load_items()))
@@ -2914,7 +2919,7 @@ class Overseer:
                 applied_steers += [f"- {one}" for one in heard]
                 if result.status == "STEERED":
                     if self._stop_is_requested():
-                        return interrupted(prov, "stopped, as you asked")
+                        return interrupted(prov, f"stopped{self._asked}")
                     if steers and steer_restarts < MAX_STEER_RESTARTS:
                         steer_restarts += 1
                         steer_text = "\n".join(f"- {s}" for s in steers)
@@ -3271,7 +3276,7 @@ class Overseer:
         if how == "goes on":
             return "PASSED", ""
         if how == "stopped":
-            self._emit(format_notice("The checks stopped, as you asked, so nothing is approved", kind="warn", color=color))
+            self._emit(format_notice(f"The checks stopped{self._asked}, so nothing is approved", kind="warn", color=color))
             return "NO_RESULT", ""
         state, tail = self._check_here(plan_file=plan_file, task_id=task_id, color=color)
         if stories:
@@ -3333,7 +3338,7 @@ class Overseer:
         if not (timed_out or self._stop_is_requested()):
             self.live.checks_took(took)
         if self._stop_is_requested():
-            self._emit(format_notice("The checks stopped, as you asked, so nothing is approved", kind="warn", color=color))
+            self._emit(format_notice(f"The checks stopped{self._asked}, so nothing is approved", kind="warn", color=color))
             return "NO_RESULT", tail[-2000:]
         if timed_out:
             failure = f"timed out after {limit} s and was ended"
@@ -3369,7 +3374,7 @@ class Overseer:
                 self._tell_pause(outcome.pause_reason, nobody=True, color=color)
             return None
         if not outcome.ok or outcome.status != "DONE" or self._stop_is_requested():
-            self._emit(format_notice(f"The fix was not finished ({outcome.pause_reason or 'stopped, as you asked'}), so the run stops here", kind="warn", color=color))
+            self._emit(format_notice(f"The fix was not finished ({outcome.pause_reason or 'stopped' + self._asked}), so the run stops here", kind="warn", color=color))
             return None
         self._emit("")
         message = extract_suggested_commit(outcome.response_text) or message
@@ -3662,7 +3667,7 @@ class Overseer:
                         while not (self._story_loop and self._story_loop.may_send()):
                             self._wake.clear()
                             if not goes_on():
-                                self._emit(format_notice("The run ends here, as you asked", kind="warn", color=color))
+                                self._emit(format_notice(f"{'It' if self.hand else 'The run'} ends here{self._asked}", kind="warn", color=color))
                                 return False
                             left = deadline - time.monotonic()
                             if helped:
@@ -3749,7 +3754,7 @@ class Overseer:
                 for step in itertools.count(1) if max_steps is None else range(1, max_steps + 1):
                     with self._live_lock:
                         if self._stop_requested or self._pause_requested:
-                            self._emit(format_notice("Stopped, as you asked" if self._stop_requested else "Paused, as you asked", kind="warn", color=color))
+                            self._emit(format_notice(f"{'Stopped' if self._stop_requested else 'Paused'}{self._asked}", kind="warn", color=color))
                             break
 
                     if self._story:
@@ -3871,7 +3876,7 @@ class Overseer:
                             for review_round in range(1, rounds + 1):
                                 judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
                                 if self._stop_is_requested():
-                                    self._emit(format_notice("Stopped before the checks and the review, as you asked, so nothing is approved", kind="warn", color=color))
+                                    self._emit(format_notice(f"Stopped{self._asked}, before the checks and the review, so nothing is approved", kind="warn", color=color))
                                     break
                                 ver_state, ver_tail = self._run_verify(plan_file=plan_file, task_id=task_id, color=color)
                                 if ver_state == "NO_RESULT":
@@ -4006,7 +4011,7 @@ class Overseer:
                             self._emit(format_notice(f"Not pushed: HEAD is detached, so there is no branch to push to", kind="error", more=f"{committed_sha[:7]} stays here, and the run stops. `git switch -c <name>` makes one", color=color))
                             break
                         elif self._stop_is_requested():
-                            self._emit(format_notice("Not pushed: stopped, as you asked", kind="warn", more=f"{committed_sha[:7]} stays here, and goes with the next push", color=color))
+                            self._emit(format_notice(f"Not pushed: stopped{self._asked}", kind="warn", more=f"{committed_sha[:7]} stays here, and goes with the next push", color=color))
                         elif not self._push(committed_sha, branch, color=color):
                             self.loop_failed = True
                             break
@@ -4014,7 +4019,7 @@ class Overseer:
                     with self._live_lock:
                         should_pause = self._pause_requested or self._stop_requested
                     if should_pause:
-                        self._emit(format_notice("Stopped, as you asked" if self._stop_requested else "Paused, as you asked", kind="warn", color=color))
+                        self._emit(format_notice(f"{'Stopped' if self._stop_requested else 'Paused'}{self._asked}", kind="warn", color=color))
                         break
 
                     if self.queued_prompt_count() > 0:

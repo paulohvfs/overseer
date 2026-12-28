@@ -35,6 +35,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 ### Fixed
 
 - A file that is not committed, and that the branch of a story has too, no longer ends the run. When both are the same, such as one that a tool of an agent wrote into the wrong folder, the run goes on. When they differ, only that story waits for you, and it names the file.
+- When a run ends or pauses while other agents work, such as for an update, each one ends its turn, however long that takes. After 30 minutes it was stopped, and its turn was lost.
+- When a run ends by itself while other agents work, you get the alert, with the reason. It came out as "Paused, as you asked", so no alert was sent.
 - An answer counts as soon as it is complete. When an agent had left a command running, its program could stay open after the answer, and Overseer waited for it until the time of the turn was over. Then it threw the answer away and gave the turn to another agent. Now it waits one minute, ends the program and what it left running, and goes on with the answer. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
 - A pause ends the run once the agents are through, also when a story passed its checks meanwhile. With more agents at the same time, the run could stay at "Pausing" without end, keep a core of the computer busy, and not hear Stop either. An update waits for a pause, so it was stuck too. That story is merged first when the run begins again.
 - The forecast of when an agent reaches its limit does not start over because of an older reading of its quota. Each copy of a project keeps its own for some minutes, and one that was behind looked as if quota had been given back.

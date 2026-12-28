@@ -228,6 +228,7 @@ class StoryLoop:
         self._line = Line(self._look_at)  # the stories that CI has while the next one is built
         self._behind = False  # something was merged that the local base does not have
         self._in_the_way: List[str] = []  # files that keep the checkout from the branch of the story
+        self._ends = False  # what the others have not finished waits for the next run
         self._room = MAX_IN_CI
         self.ci_is_there = False  # and Overseer sees what it says
         self._told_checks = "here"  # where they run, as this run last said
@@ -280,6 +281,8 @@ class StoryLoop:
             self._go_on()
             went = True
         finally:
+            self._ends = True
+            o.live.ends(f"{'Stopped' if o._stop_requested else 'Paused'}{o._asked}" if self._asked_to_end() else "")
             self._end_hands(at_once=not went)
             o.config.auto_push = pushes
             o._story = None
@@ -844,7 +847,7 @@ class StoryLoop:
             elif story["built"] and story["stage"] == "later":
                 hand.failed = self._aside = 0
                 self.book.update(story["id"], hand=0, beside=True)
-            elif not self._asked_to_end():
+            elif not (self._asked_to_end() or self._ends):
                 self._fell(hand, story)
         if done:
             self._show_hands()
@@ -880,13 +883,15 @@ class StoryLoop:
         return o._wait_for_next_round(REST_SECONDS, "", "agents", "", helped=helped, goes_on=lambda: not self._asked_to_end(), phase="agents", tick=HANDS_LOOK_SECONDS)
 
     def _end_hands(self, *, at_once: bool) -> None:
-        """After a /pause each agent ends its turn first, as the only one does. A /stop does not wait for that."""
+        """After a /pause each agent ends its turn first, as the only one does, and also when the run ends by itself. A /stop
+        does not wait for that. How long a turn may take is up to the one that it is in."""
         o = self.o
         if self._hands.busy and not at_once and not o._stop_requested:
             self._hands.ask("pause")
             over = lambda: all(hand.is_over for hand in self._hands.busy)  # noqa: E731
             if not over():
                 self._tell(f"{plural(len(self._hands.busy), 'agent ends its turn', 'agents end their turns')} first", about="wait", more="/stop does not wait for that")
+            while not (over() or o._stop_requested):
                 o._wait_for_next_round(REST_SECONDS, "", "agents", "", helped=over, goes_on=lambda: not o._stop_requested, phase="agents", tick=HANDS_LOOK_SECONDS)
         self._hands.stop()
         self._take_from_hands()

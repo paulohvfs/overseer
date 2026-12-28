@@ -198,6 +198,7 @@ class LiveStatus:
         self._path = state_dir / LIVE_NAME
         self._lock = threading.Lock()
         self._events: Deque[Dict[str, Any]] = collections.deque(maxlen=MAX_EVENTS)
+        self._cause: Optional[Dict[str, Any]] = None  # why it ends, once that is known
         self._told: Dict[str, Any] = {"schema": LIVE_SCHEMA, "version": version, "phase": "idle", "comments": True}  # one without `comments` drops those of a story when it writes the list
         self._on = False
         before = read_json(self._path)
@@ -209,6 +210,7 @@ class LiveStatus:
         with self._lock:
             self._on = True
             self._events.clear()
+            self._cause = None
             self._told.update(pid=os.getpid(), process_start=process_start(os.getpid()), phase="starting", since=time.time(), began=time.time())
             for name in ("provider", "role", "detail", "gate", "turn", "log", "why", "step", "max_steps", "goal", "loop", "command", "ended", "pausing", "always", "until", "cause", "stories", "story", "ahead", "copies", "place", "away", "moves", "ci", "hands", "asked"):
                 self._told.pop(name, None)
@@ -231,10 +233,17 @@ class LiveStatus:
             self._events.append({"at": time.time(), "kind": kind, "about": about, "text": text[:600]})
             self._write()
 
+    def ends(self, why: str = "") -> None:
+        """It ends for this, or for what was told last. What is told from here on only says how."""
+        with self._lock:
+            self._cause = {"at": time.time(), "kind": "warn", "about": "", "text": why} if why else self._last()
+
+    def _last(self) -> Optional[Dict[str, Any]]:
+        return next((event for event in reversed(self._events) if event["about"] not in ("agent", "step")), None)
+
     def end(self) -> None:
         with self._lock:
-            last = next((event for event in reversed(self._events) if event["about"] not in ("agent", "step")), None)
-            self._told.update(phase="idle", since=time.time(), ended=last)
+            self._told.update(phase="idle", since=time.time(), ended=self._cause or self._last())
             self._write()
             self._on = False
 

@@ -557,7 +557,46 @@ class TestHands(HandCase):
         self.go(always=True)
         self.assertEqual(sorted(self.built()), [PIER, BELL])
         self.assertIn("2 agents end their turns first", self.h.notices())
+        self.assertEqual(self.ended(), "Paused, as you asked")
         self.assertEqual(self.h.ov.store.read_lock(), None)
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(sorted(self.built()), [PIER, BELL])  # nothing was written twice
+
+    def ended(self) -> object:
+        told = live.read_json(self.h.repo / ".overseer" / live.LIVE_NAME)
+        return told["ended"]["text"] if told and told["phase"] == "idle" else None
+
+    def test_a_run_that_ends_by_itself_lets_each_agent_end_its_turn_and_says_why(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        met = self.together(PIER, BELL)
+        meets, slow = dict(self.when), []
+
+        def takes_longer(title: str) -> Callable[[Harness, str], None]:
+            def works(h: Harness, prompt: str) -> None:
+                meets[title](h, prompt)
+                slow.append(wait_for(lambda: "2 agents end their turns first" in self.h.notices(), 30))
+                time.sleep(1.0)  # more than twice the time that they had
+
+            return works
+
+        self.when.update({title: takes_longer(title) for title in (PIER, BELL)})
+
+        waits = story_loop.StoryLoop._wait_for_hands
+
+        def breaks(run: story_loop.StoryLoop) -> bool:
+            if len(met) < 2:
+                return waits(run)
+            run.o.loop_failed = True
+            run._tell("The disk is full", "error", more="The run stops")
+            return False
+
+        with mock.patch.object(story_loop.StoryLoop, "_wait_for_hands", breaks), mock.patch.object(story_loop, "REST_SECONDS", 0.4):
+            self.go(always=True)
+        self.assertEqual((sorted(self.built()), slow), ([PIER, BELL], [True, True]))
+        self.assertEqual(self.ended(), "The disk is full · The run stops")
+        for wrong in ("as you asked", "not finished", "stopped with the run"):
+            self.assertNotIn(wrong, self.h.notices())
         self.go(always=True)
         self.all_done(PIER, BELL)
         self.assertEqual(sorted(self.built()), [PIER, BELL])  # nothing was written twice

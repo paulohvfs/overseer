@@ -101,6 +101,22 @@ class TestLiveStatus(StateCase):
         status.end()
         self.assertEqual((live.read_json(path)["phase"], live.read_json(path)["ended"]["text"]), ("idle", "hello"))
 
+    def test_why_it_ends_is_not_what_is_told_after_that(self) -> None:
+        path = self.repo / ".overseer" / live.LIVE_NAME
+        status = live.LiveStatus(path.parent, "9")
+        for why, told in (("", "The disk is full"), ("Paused, as you asked", "Paused, as you asked")):
+            status.start()
+            status.note("The disk is full", "error")
+            status.note("Codex works", "info", "agent")
+            status.ends(why)
+            status.note("Two agents end their turns first", "info")
+            status.end()
+            self.assertEqual(live.read_json(path)["ended"]["text"], told)
+        status.start()
+        status.note("Done", "ok")
+        status.end()
+        self.assertEqual(live.read_json(path)["ended"]["text"], "Done")
+
     def test_no_error_when_an_agent_deleted_the_directory(self) -> None:
         status = live.LiveStatus(self.repo / ".overseer", "9")
         status.start()
