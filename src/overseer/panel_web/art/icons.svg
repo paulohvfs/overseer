@@ -64,6 +64,7 @@
     <symbol id="i-camera" viewBox="0 0 20 20"><path d="M2.500 6.500H6L7.500 4H12.500L14 6.500H17.500V16H2.500Z"/><circle cx="10" cy="11" r="2.800"/></symbol>
     <symbol id="i-compass" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.500"/><path d="M13.300 6.700L11.300 11.300L6.700 13.300L8.700 8.700Z"/></symbol>
     <symbol id="i-bug" viewBox="0 0 20 20"><path d="M6.500 9C6.500 6.800 8 5.500 10 5.500S13.500 6.800 13.500 9V12.500C13.500 15 12 16.800 10 16.800S6.500 15 6.500 12.500ZM7.800 5.900L6 3.500M12.200 5.900L14 3.500M6.500 11H2.800M13.500 11H17.200M6.800 8L3.800 6.300M13.200 8L16.200 6.300M6.900 14L4 16M13.100 14L16 16"/></symbol>
+    <symbol id="i-scales" viewBox="0 0 20 20"><path d="M10 3V17M6 17H14M4.500 5.500H15.500M4.500 5.500L1.800 12.500H7.200ZM15.500 5.500L12.800 12.500H18.200Z"/></symbol>
     <symbol id="i-key" viewBox="0 0 20 20"><circle cx="6.500" cy="13.500" r="3.500"/><path d="M9 11L16.500 3.500M13.500 6.500L16 9"/></symbol>
     <symbol id="i-minus" viewBox="0 0 20 20"><path d="M5 10H15"/></symbol>
     <symbol id="i-off" viewBox="0 0 20 20"><path d="M10 2.500V9.500M6 5.200A6.800 6.800 0 1 0 14 5.200"/></symbol>

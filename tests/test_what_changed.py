@@ -232,11 +232,15 @@ class TestStuck(PanelCase):
         def sign(*of: Dict[str, Any]) -> str:
             return self.sign("between", turns=of, since=now - 60)
 
-        self.assertEqual(sign(*turns("REJECTED", "", "REJECTED", "REJECTED")), "rejected")
+        self.assertEqual(sign(*turns("REJECTED", "", "REJECTED", "REJECTED")), "")  # an agent looks at why first
+        self.assertEqual(sign(*turns("REJECTED", "", "REJECTED", "REJECTED", "REJECTED")), "rejected")  # nobody could
+        look = {"verdict": "", "role": "mediate", "began": now - 600, "story": "Light the pier"}
+        self.assertEqual((sign(look, *turns(*["REJECTED"] * 4)), sign(*turns("REJECTED"), look, *turns(*["REJECTED"] * 3))), ("", ""))
+        self.assertEqual(sign(*({**turn, "story": ""} for turn in turns("REJECTED", "REJECTED", "REJECTED"))), "rejected")  # without stories nobody does
         self.assertEqual(sign(*turns("REJECTED", "REJECTED", "APPROVED", "REJECTED")), "")
-        self.assertEqual(sign(*turns("REJECTED", "REJECTED", "REJECTED", ago=9000)), "")  # of another run
+        self.assertEqual(sign(*turns(*["REJECTED"] * 4, ago=9000)), "")  # of another run
         other = {"verdict": "", "began": now - 60, "story": "Ring the bell"}
-        self.assertEqual(sign(other, *turns("REJECTED", "REJECTED", "REJECTED")), "")  # of the story before
+        self.assertEqual(sign(other, *turns(*["REJECTED"] * 4)), "")  # of the story before
 
     def test_it_reaches_the_page(self) -> None:
         self.in_this_process()

@@ -40,7 +40,7 @@ Overseer commits locally, runs your configured `verify_command` (e.g., `pytest`,
 
 When the work changes what people see, the reviewer looks at its pictures before the code, all of a picture before its parts. It sends back what is covered, what cannot be told apart, and pieces that belong to nothing, also when the task does not name them.
 
-When the author leaves something as it is that a reviewer of a [story](stories.md#comments) sent back, the next reviewer gets the reason.
+When the author leaves something as it is that a reviewer of a [story](stories.md#comments) sent back, the next reviewer gets the reason. A story that is sent back three times in a row goes to [an agent that had no part in it](stories.md#comments), which finds out why and says how it goes on.
 
 The loop has no step limit unless you pass `--max-steps`. See also [when no other provider is left](#when-no-other-provider-is-left).
 

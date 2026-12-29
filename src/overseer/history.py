@@ -130,7 +130,7 @@ def done_since(at: float, state_dir: pathlib.Path, git: Callable[..., "subproces
     reviews = [t["verdict"] for t in turns if t["role"] in REVIEWS]
     commits = [c for c in commits_of(git, MOST_MISSED) if c["at"] > at]
     return {
-        "at": at, "built": sum(t["role"] not in REVIEWS for t in turns), "approved": reviews.count("APPROVED"), "rejected": reviews.count("REJECTED"),
+        "at": at, "built": sum(t["role"] not in (*REVIEWS, "mediate") for t in turns), "approved": reviews.count("APPROVED"), "rejected": reviews.count("REJECTED"),
         "agents": {name: sum(t["provider"] == name for t in turns) for name in dict.fromkeys(t["provider"] for t in turns)},
         "seconds": sum(max(0.0, (t["ended"] or t["began"]) - max(at, t["began"])) for t in turns), "commits": commits, "work": work_of(turns, commits),
     }

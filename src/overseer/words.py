@@ -13,6 +13,7 @@ _WHY: Tuple[Tuple[str, str], ...] = (
     (r"pinned by user", "you pinned it"),
     (r"the prompt is for", "your message was for it"),
     (r"author of the work", "it wrote this, so it finishes it"),
+    (r"no part in the story", "it neither built this nor reviewed it"),
     (r"vision-capable", "it can look at pictures"),
     (r".*its model is free", "its model is free"),
     (r".*does not tell what its plan has left", "its plan has room, as far as it tells"),
@@ -105,6 +106,7 @@ def doing(provider: str, role: str, *, gate: str = "", authors: Collection[str] 
         "explore": "is looking around, and changes nothing",
         "investigate": "is tracking down a problem",
         "plan": "is planning the next stories",
+        "mediate": "is looking at why it keeps coming back",
     }.get(role, "is building")
 
 

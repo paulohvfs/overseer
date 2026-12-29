@@ -123,6 +123,15 @@ The agent answers in a few sentences what it did about it, or why not, and you g
 
 The next reviewer gets the reasons for what was not changed, so that it can accept them or insist. What the author says to have fixed is not told to it: it looks at the code itself.
 
+**When it keeps coming back.** At the third time in a row, an agent that neither built nor reviewed the story reads it, all that the reviews found, and the work. It changes nothing and approves nothing. It says why the story does not get through, and chooses one of these:
+
+- The story goes on, with an instruction for the author and the next reviewer.
+- Another agent goes on with it.
+- A fault that was there before the story is taken out of it, and is an idea in Backlog. You decide whether something is done about it.
+- You are asked, with the answers and the one that it would take. It does that when the way out changes what people get, or what the story promises.
+
+What it says is among the comments of the story. This happens once for each story. When the review sends it back again after that, the story waits for you. Your own word on a story, as a comment or an answer, begins the count anew. With only two agents, the one that reviewed the story does this. When nobody can, the author gets the findings as before.
+
 **From one story to another.** An agent that finds out something that another story needs, such as that a part of it is there already, leaves a note on that one. Whoever builds it reads the note first. The agents write nothing else here: that one has begun or ended is on the board.
 
 ## How they are delivered
@@ -208,7 +217,7 @@ overseer stories agents 2
 
 ## When one needs you
 
-A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once. An agent that fixes what a review or the checks found may ask you too, such as when the review wants something else than the story says.
+A story that needs you is set aside, with the reason, and the run takes the next one that does not depend on it. You get an alert if you turned them on. Its work is kept on its branch. When it asks you to decide about something it made there, such as a drawing, the question stays with the story and shows it, whatever branch the checkout is on. The story goes on when you answer. If you answer while the agent still works, it goes on with that at once. An agent that fixes what a review or the checks found may ask you too, such as when the review wants something else than the story says. So may the one that finds out [why a story keeps coming back](#comments).
 
 A file that is not committed and that the branch of the story has too, with something else in it, also sets the story aside, because git would have to overwrite yours. The reason names the file. When both are the same, the run goes on by itself.
 
@@ -236,7 +245,7 @@ A nonstop run is meant to get through a night, so what fails on its own does not
 - **A hook of your repository does not let a commit through.** An agent gets what the hook said, and fixes that. After 2 tries the story waits for you. Its work is kept on its branch, in a commit that is only on your computer and that the hooks did not see. It is taken apart when the story goes on, so they see all of it then.
 - **The plan of an epic cannot be made.** The run rests, and tries again after 30 minutes or as soon as you change something in the plan.
 
-When you deliver straight to the branch, there is no other place for unfinished work. If a story has some, the run ends there instead of building the next one on top of it, and the next run goes on with it.
+When you deliver straight to the branch, there is no other place for unfinished work. If a story has some, the run ends there instead of building the next one on top of it, and the next run goes on with it. A story that the review keeps sending back waits for you there, and a nonstop run waits with it.
 
 If you stop a run in the middle of a story, the checkout stays on the branch of that story, and Overseer says so. The next run goes on with it.
 

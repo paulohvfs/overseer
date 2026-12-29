@@ -22,7 +22,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from . import __version__, both_sides, copy_checks
-from .comments import FINDING_RULE, Comments, left_as_it_is, notes_in, to_resolve
+from .comments import FINDING_RULE, LOOK, Comments, last_look, last_review, left_as_it_is, notes_in, rejections, to_resolve, who_helps
 from .config import told_of
 from .copy_checks import CheckRun, CopyChecks, CopyProblem
 from .decisions import _question_digest, items_in
@@ -33,6 +33,7 @@ from .hands import MAX_FAILED, Hand, Hands, at_work
 from .history import closing_of
 from .live import project_dir
 from .media import Gallery, has_media
+from .mediate import ASK, HAND_OVER, TAKE_OUT, LookProblem, look_request, read_look
 from .providers import parse_review_verdict
 from .pull_watch import ASIDE, CHANGED, CLOSED, COMMENTS, CONFLICTS, FAILED, GOES_BACK, MERGED, PASSED, SILENT_LOOK_SECONDS, Line, PullWatch, Verdict
 from .router import held_until
@@ -85,6 +86,7 @@ from .words import listed, name_of, plural, span
 if TYPE_CHECKING:
     from .orchestrator import Overseer, TurnOutcome
 
+MAX_WHY = 600  # of what a story says that waits for the user
 MERGE_LOOK_SECONDS = 300.0
 REST_SECONDS = 1800.0
 MAX_ASIDE = 3  # stories in a row that could not be finished: then something is wrong with more than one story
@@ -111,6 +113,8 @@ class StoryTurns:
         self.approved = ""  # the commit with the story that passed its review before that
         self.both: List[str] = []  # the files that both changed
         self.result, self.why = "", ""  # built, asks or failed
+        self.needs_user = ""  # why the review does not get it any further without the user
+        self.asks: List[Dict[str, Any]] = []  # what the user is asked then, besides the decisions of the project
         self._failures = 0
 
     def _story(self) -> Tuple[Dict[str, Any], Story]:
@@ -180,6 +184,56 @@ class StoryTurns:
         self.extra, self.only_joins, self.both = said, self.only_joins or bool(built), both
         self.approved = built if self._story()[1]["reviewed_by"] else ""
 
+    # --- When the review sends it back again and again
+
+    def who_helps(self) -> str:
+        return who_helps(self._story()[1])
+
+    def times_back(self) -> int:
+        return len(rejections(self._story()[1]))
+
+    def had_part(self, author: str) -> Tuple[List[str], List[str]]:
+        """Who only reviewed it, and who built it, with the one that wrote last at the end."""
+        story = self._story()[1]
+        built = [*(name for name in story["built_by"] if name != author), author]
+        return [name for name in story["reviewed_by"] if name not in built], built
+
+    def look_request(self, target: str, author: str, *, can_hand_over: bool, problem: str) -> str:
+        return look_request(self._story()[1], goal=self.goal(review=True), target=target, author=author, can_hand_over=can_hand_over, problem=problem)
+
+    def looked(self, provider: str, answer: str, author: str, *, can_hand_over: bool) -> str:
+        """An agent found out why it does not get through. Returns what is wrong with its answer, or "" when it counts."""
+        try:
+            look = read_look(answer, can_hand_over=can_hand_over)
+        except LookProblem as exc:
+            return str(exc)
+        self.comments.looked(provider, look.why, choice=look.choice, how=look.how, later=[title for title, _ in look.later], instead_of=author if look.choice == HAND_OVER else "")
+        self._book.add_ideas([(title, about, 0) for title, about in look.later], provider, f"It was there before “{self.title}”, whose review found it", self.number)
+        if look.choice == ASK:
+            self.needs_user, self.asks = look.question, [look.as_question(self.number)]
+        who = name_of(provider)
+        said = {ASK: f"{who} leaves it to you how it goes on", HAND_OVER: f"{who} has another agent go on with it", TAKE_OUT: f"{who} took out what was there before: {listed([title for title, _ in look.later])}"}.get(look.choice, f"{who} said how to go on")
+        self._overseer._emit(format_notice(said, kind="info", about="story", more=plain_line(look.why), color=supports_color(self._overseer.out)))
+        return ""
+
+    def has_to_fix(self) -> bool:
+        """Whether that agent left something to do. If not, the review only has to look again."""
+        look = last_look(self._story()[1])
+        return not look or bool(look["how"])
+
+    def instead_of(self) -> List[str]:
+        """Who does not go on with it while somebody else can."""
+        look = last_look(self._story()[1])
+        return [look["instead_of"]] if look and look["instead_of"] else []
+
+    def is_up_to_user(self) -> None:
+        """The review sent it back once more after all that."""
+        story = self._story()[1]
+        look, last = last_look(story), last_review(story)
+        looked = f", after {name_of(look['by'])} had looked at why" if look else ""
+        found = plain_line((last["found"][0]["text"] if last["found"] else last["text"]) if last else "")
+        self.needs_user = f"The review sent it back again{looked}{f'. It found: {found}' if found else ''}"[:MAX_WHY]
+
     def waits_for_review(self, sha: str) -> None:
         """From here on only its review is missing, until there is a verdict."""
         self._book.misses_only_review(self.number, sha)
@@ -204,6 +258,9 @@ class StoryTurns:
         """After a round: whether the loop is through with this story. Without quota it is not, and waits."""
         o, last = self._overseer, outcomes[-1] if outcomes else None
         self.result, self.why = "", ""
+        if self.needs_user:
+            self.result, self.why = "asks" if self.asks else "failed", self.needs_user
+            return True
         if o._stop_requested or last is None or last.nobody or o.fix_waits or (o._pause_requested and not self._is_through(last)):
             return o._stop_requested or o._pause_requested
         if o.fix_asks or last.control_signal == "PAUSE_FOR_USER":
@@ -650,7 +707,14 @@ class StoryLoop:
                 continue
             data = self.book.read()
             stories, here = data["stories"], o.current_branch()
-            story = None if data["changes"] else self._next()
+            staying = [s for s in stories if s["status"] == "waiting" and s["stays"]]
+            if staying:
+                said = f"{self._what_waits([], staying)}, because its work is on {self._base}"
+                self._tell(said, "warn", more="/stories shows it")
+                if not o._goes_on() or not self._rest(said, "stories", tell=False):
+                    break
+                continue
+            story = None if data["changes"] else next((s for s in stories if s["status"] == "todo" and s["stays"]), None) or self._next()
             unfinished = bool(here != self._base and o._dirty_agent_paths())  # nothing else can go before that
             self._hand_out(also=bool(story or self._line.stuck or unfinished or self._to_write_out()))
             if self._hands.busy and not (story or self._line.stuck or unfinished or self._to_write_out()):
@@ -1034,7 +1098,7 @@ class StoryLoop:
         if not (story["built"] and story["stage"] == "later"):  # that one only sees whether it can go to CI by now
             self._tell(f"The story “{story['title']}” begins" if story["status"] == "todo" or (self.by_pull and not story["branch"]) else f"The story “{story['title']}” goes on", about="story")
         self._tell_checks()
-        story = self.book.update(story["id"], status="doing", began=story["began"] or time.time(), why="", base=story["base"] or self._base)
+        story = self.book.update(story["id"], status="doing", began=story["began"] or time.time(), why="", stays=False, base=story["base"] or self._base)
         o.live.tell(story=story["id"], goal=story["title"])
         try:
             if self.by_pull and not self._on_branch(story):
@@ -1113,13 +1177,17 @@ class StoryLoop:
                     o._story = turns
                     try:
                         self._outcomes = o._run_rounds(turns.goal(), draw_header=False, **self._options)
-                        while turns.result in ("asks", "failed") and self._answered_meanwhile(story, turns, opened):
+                        while turns.result in ("asks", "failed") and not turns.needs_user and self._answered_meanwhile(story, turns, opened):
                             self._outcomes = o._run_rounds(turns.goal(), draw_header=False, **self._options)
                     finally:
                         o._story = None
+                    if turns.needs_user and not self._may_leave():  # what was sent back is on the branch of all of them, so no other one begins
+                        self._hold(story, turns.why, turns.asks, stays=True)
+                        o.loop_failed = False
+                        return "asks"
                     if turns.result in ("asks", "failed") and self._may_leave():
-                        again, asked = self.book.stopped(story["id"], turns.why, self._asked(story, turns, opened))
-                        if not self._set_aside(story, turns.why, asked, may_wait=turns.result == "asks" and not again):
+                        again, asked = self.book.stopped(story["id"], turns.why, turns.asks or self._asked(story, turns, opened))
+                        if not self._set_aside(story, turns.why, asked, may_wait=turns.result == "asks" and not (again or turns.asks)):
                             return "stopped"
                         return "later" if self._read(story["id"])["status"] != "waiting" else "asks" if turns.result == "asks" else "aside"
                     if turns.result != "built":
@@ -1545,9 +1613,13 @@ class StoryLoop:
             self.book.found_at_home(story["id"], {_question_digest(item): str(item.get("id")) for item in self._open_at_home()})
         return True
 
-    def _hold(self, story: Story, why: str, asked: List[Dict[str, Any]], *, about: str = "") -> Story:
-        """It needs the user."""
-        story = self.book.update(story["id"], status="waiting", why=why or "It could not be finished", decisions=[] if self.by_pull else [str(item.get("id")) for item in asked], questions=asked if self.by_pull else [], stage="")
+    def _hold(self, story: Story, why: str, asked: List[Dict[str, Any]], *, about: str = "", stays: bool = False) -> Story:
+        """It needs the user. `stays`: what was made of it is on the branch that is checked out, where nothing goes on top of it."""
+        there = set() if self.by_pull else {_question_digest(item) for item in self._open()}  # what is not among the decisions of the project stays with the story
+        story = self.book.update(
+            story["id"], status="waiting", why=why or "It could not be finished", decisions=[str(item.get("id")) for item in asked if _question_digest(item) in there],
+            questions=[item for item in asked if _question_digest(item) not in there], stage="", stays=stays,
+        )
         self._tell(f"“{story['title']}” needs you: {why or 'it could not be finished'}", "warn", more="/stories shows what waits", about=about)
         return story
 

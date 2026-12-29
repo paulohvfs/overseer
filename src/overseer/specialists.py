@@ -205,6 +205,19 @@ SPECIALISTS: Dict[str, SpecialistProfile] = {
         devin_model="swe-2-1-high",
         write_access=False,
     ),
+    "mediate": SpecialistProfile(
+        role="mediate",
+        label="Mediator (a story that the review keeps sending back)",
+        claude_model="opus",
+        claude_effort="high",
+        codex_effort="high",
+        codex_sandbox="read-only",
+        agy_model="gemini-4-neon-high",
+        opencode_model="opencode-go/glm-5.3#high",
+        devin_model="swe-2-1-high",
+        requires_cross_review=True,  # who may review may do this
+        write_access=False,
+    ),
     "investigate": SpecialistProfile(
         role="investigate",
         label="Investigator (deep debug / architecture)",

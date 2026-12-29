@@ -6,7 +6,7 @@ import re
 import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from .comments import HANDED, REVIEW, WAITS, Comment, how_many
+from .comments import HANDED, LOOK, REVIEW, WAITS, Comment, how_many
 from .elsewhere import ALL, HERE, SHELLS, Unreachable, add_computer, computer_named, computers, drop_computer, this_computer
 from .stories import AGENTS, CHECKERS, DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
@@ -81,7 +81,7 @@ def doing_now(live: Mapping[str, Any], book: Mapping[str, Any], *, checks: bool,
 
     def at(told: Mapping[str, Any]) -> Tuple[str, str]:
         phase, role = told.get("phase"), str(told.get("role") or "")
-        return {"verify": "Check", "ci": "CI"}.get(str(phase), ("Review" if "review" in role else "Write") if phase == "turn" else ""), str(told.get("provider") or "") if phase == "turn" else ""
+        return {"verify": "Check", "ci": "CI"}.get(str(phase), ("Review" if "review" in role or role == "mediate" else "Write") if phase == "turn" else ""), str(told.get("provider") or "") if phase == "turn" else ""
 
     stage, provider = at(live)
     number = live.get("story")
@@ -308,6 +308,14 @@ def plan_rows(told: Mapping[str, Any], *, cols: int, command: str, color: bool) 
     return [*rows, "", *fold(f"  {style(f'{command} approve accepts them, {command} change <what> has them planned again, {command} <number> shows all of one', FG_GRAY, enabled=color)}", cols - 1)]
 
 
+LOOKED = {
+    "go_on": "looked at why it kept coming back, and said how to go on",
+    "other_builder": "looked at why it kept coming back, and has another agent go on",
+    "take_out": "looked at why it kept coming back, and took out what was there before",
+    "ask": "looked at why it kept coming back, and asks you",
+}
+
+
 def comment_rows(story: Mapping[str, Any], comments: Sequence[Comment], *, cols: int, color: bool) -> List[str]:
     """What was said about a story, the first thing first."""
     if not comments:
@@ -321,9 +329,10 @@ def comment_rows(story: Mapping[str, Any], comments: Sequence[Comment], *, cols:
     rows = ["", f"  {style('Comments', BOLD, enabled=color)} {soft(str(how_many({'comments': comments})))}"]
     for one in comments:
         mine = one["by"] == USER
-        what = "reviewed it and sent it back" if one["kind"] == REVIEW else f"left this while it built “{plain_line(one['from']['title'])}”" if one["from"] else ""
+        what = "reviewed it and sent it back" if one["kind"] == REVIEW else LOOKED.get(one["choice"], "looked at why it kept coming back") if one["kind"] == LOOK else f"left this while it built “{plain_line(one['from']['title'])}”" if one["from"] else ""
         who = style("You" if mine else name_of(one["by"]), BOLD, FG_WHITE if mine else provider_color(one["by"]), enabled=color)
         rows += ["", *fold(f"  {who} {soft(' · '.join(filter(None, (what, clock(one['at'], now)))))}", cols - 1, hang=2), *said(one["text"])]
+        rows += [row for text in (one["how"], *(f"Now an idea of its own: {title}" for title in one["later"])) if text for row in ("", *said(text))]
         for n, found in enumerate(one["found"], 1):
             rows += fold(f"    {n}. {plain_line(found['text'])}", cols - 1, hang=3)
             if found["did"]:

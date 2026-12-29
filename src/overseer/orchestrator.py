@@ -29,7 +29,7 @@ from .about import left_out, models_of
 from .activity import ASSET_SUFFIXES
 from .accounts import account_of, end_plan, ended_plans, keep_usage, login_answered, login_command, renew_plan
 from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, recap_rows, render_header, waiting_row
-from .comments import to_answer, without_findings
+from .comments import LOOK, USER, to_answer, without_findings
 from .config import OverseerConfig
 from .copy_checks import steady
 from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
@@ -119,6 +119,7 @@ PANEL_POLL_SECONDS = 0.5
 QUOTA_LOOK_SECONDS = 600.0
 BACK_MARGIN_SECONDS = 5.0  # after a limit starts again
 BROKEN_SECONDS = 600.0  # that the others go before an agent whose program ended without an answer
+LOOK_TRIES = 2  # for an agent to say in a form that can be read why a story keeps coming back
 HOOK_TRIES = 2  # for an agent to fix what a hook of the repository found, before somebody has to look
 FRUITLESS_REST_SECONDS = 1800.0
 MAX_REST_SECONDS = 7200.0  # when agents wait for the user: an answer ends the rest, and until then a round finds nothing new
@@ -2696,7 +2697,7 @@ class Overseer:
         """Runs one turn. `exclude_providers` are used only when nobody else is left: the
         cross-review passes the authors here, the one that wrote last at the end.
         `prefer_providers` go before the others while they have quota, but not before the user's pin.
-        `gate_turn` is "review" or "fix" for the turns of the loop's gate, which are not a chat."""
+        `gate_turn` is "review", "mediate" or "fix" for the turns of the loop's gate, which are not a chat."""
         self.left_uncommitted = []
         if self._live_input is None:
             # Called on its own. The loop and the REPL clear these themselves, once for all their turns.
@@ -2845,7 +2846,7 @@ class Overseer:
                         switch_reason=switch_reason,
                         recovery_patch_path=last_patch,
                         autonomous_step=autonomous_step,
-                        in_loop=gate_turn in ("fix", "plan"),
+                        in_loop=gate_turn in ("fix", "plan", "mediate"),
                         read_only=not profile.write_access,
                         auto_commit=self.config.auto_commit,
                         auto_push=self.config.auto_push,
@@ -2914,7 +2915,7 @@ class Overseer:
                             out_path.with_suffix(".turn.json"),
                             {"role": profile.role, "detail": model_and_effort, "gate": gate_turn, "authors": authors, "step": autonomous_step, "story": self._story.title if self._story else "", "own_second": self.own_second, "at": time.time()},
                         )
-                    with self._spinner(prov, "Thinking", stage="Review" if gate_turn == "review" else "" if gate_turn == "plan" else "Write") as sp:
+                    with self._spinner(prov, "Thinking", stage="Review" if gate_turn in ("review", "mediate") else "" if gate_turn == "plan" else "Write") as sp:
                         adapters[prov].started = functools.partial(self._note_agent, turn)  # type: ignore[method-assign]
                         adapters[prov].used = functools.partial(self._note_usage, account_of(prov, self.config, pf.provider_env.get(prov, {}), self.home_dir))  # type: ignore[method-assign]
                         with LogActivityWatcher(log_path, prov, sp, color=color):
@@ -2926,7 +2927,7 @@ class Overseer:
                                     role=effective_role,
                                     prompt_path=prompt_path,
                                     out_path=out_path,
-                                    timeout=min(self.config.provider_timeout_seconds, self.config.review_timeout_seconds if gate_turn == "review" else sys.maxsize),
+                                    timeout=min(self.config.provider_timeout_seconds, self.config.review_timeout_seconds if gate_turn in ("review", "mediate") else sys.maxsize),
                                     cancel_event=self._cancel_event,
                                 )
                             except (OSError, ValueError) as exc:
@@ -3056,7 +3057,7 @@ class Overseer:
                         provider_session_id=result.session_id,
                         story=self._story_number,
                     )
-                if self._story:
+                if self._story and gate_turn != "mediate":  # that one is no review, and is read by who asked for it
                     self._story.heard(response_text, prov, review=job == "reviewed")
                 blocked = result.status in ("BLOCKED", "NEEDS_CONTEXT")
                 if signal == "PAUSE_FOR_USER" or blocked:
@@ -3409,6 +3410,10 @@ class Overseer:
         """The memory of the conversation for a turn. A planner reads the stories themselves."""
         return self.session.recent_turns(story=self._story_number if self._story or gate_turn == "plan" else None)
 
+    def _not_again(self) -> List[str]:
+        """Who does not go on with the story while somebody else can. What the user pinned counts more."""
+        return self._story.instead_of() if self._story and not self.session.load().get("pinned_provider") else []
+
     def _fix(self, request: str, role: str, step: int, *, by: List[str], color: bool, hook_tries: int = HOOK_TRIES, message: str = "") -> Optional[Fixed]:
         """Has an agent fix what the checks, the review or a hook found, and commits it. None when the run cannot go on with it.
         When nobody can take it, a run that goes on by itself waits here: the one that is back gets what was found. `message` is
@@ -3416,7 +3421,7 @@ class Overseer:
         while True:
             # The memory of the conversation has only the beginning of a long story, without when it is done and what the user said.
             whole = f"### The story that this work is for\n\n{self._story.goal(fix=True)}\n\n### What to fix in it now\n\n{request}\n\n{how_to_ask_in_a_fix(self._decisions_file())}" if self._story else request
-            outcome = self.ask(whole, role=role, record_user_turn=False, prefer_providers=by, gate_turn="fix")
+            outcome = self.ask(whole, role=role, record_user_turn=False, prefer_providers=by, exclude_providers=self._not_again(), gate_turn="fix")
             if not (outcome.nobody and self._goes_on()) or self._somebody_can_build() or not self._wait_for_quota():
                 break
         self.fix_waits = outcome.nobody
@@ -3655,6 +3660,41 @@ class Overseer:
                 break
         return decision
 
+    def _look_into_it(self, sha: str, author: str, *, color: bool) -> bool:
+        """The review sends the story back again and again, so an agent finds out why and says how it goes on: one that had no
+        part in it, or else one that only reviewed it. Returns whether that is known now. When nobody can say it, the run goes
+        on as if nobody had been asked."""
+        story = self._story
+        assert story is not None
+        reviewed, built = story.had_part(author)
+        quotas, team, now = self.quotas(), load_team(self.repo_root), self._now()
+        can_hand_over = not self.session.load().get("pinned_provider") and bool(select_provider("implement_strong", team.quotas_for("implement_strong", quotas), exclude={author, *self._broken()}, now=now).provider)
+        free, chosen = team.quotas_for("mediate", quotas), ""
+        for others in ({*reviewed, *built, *self._broken()}, {*reviewed, *built}, {*built}, {author}, set()):
+            chosen = select_provider("mediate", free, exclude=others, now=now).provider or ""
+            if chosen:
+                break
+        if not chosen:
+            return False
+        self._emit(format_notice(f"The review sent it back {plural(story.times_back(), 'time')} in a row, so {'another agent' if chosen != author else name_of(author)} looks at why", kind="info", about="story", color=color))
+        problem = ""
+        for _ in range(LOOK_TRIES):
+            outcome = self.ask(
+                story.look_request(self._review_target(sha), author, can_hand_over=can_hand_over, problem=problem),
+                role="mediate", forced_provider=chosen, forced_reason="" if chosen in (*reviewed, *built) else "it had no part in the story", record_user_turn=False, exclude_providers=[*reviewed, *built], gate_turn="mediate",
+            )
+            if self._stop_is_requested():
+                return False
+            if not outcome.ok or not outcome.response_text:
+                problem = outcome.pause_reason or "it gave no answer"
+                break
+            problem = story.looked(outcome.provider, outcome.response_text, author, can_hand_over=can_hand_over)
+            if not problem:
+                return True
+            chosen = outcome.provider
+        self._emit(format_notice(f"Nobody could say why it keeps coming back ({plain_line(problem)}), so it goes on as before", kind="warn", color=color))
+        return False
+
     def _review(
         self, request: Callable[[], str], *, role: str, authors: List[str], sent_back_by: str, wanted: Callable[[], bool], color: bool
     ) -> Optional[TurnOutcome]:
@@ -3825,7 +3865,7 @@ class Overseer:
         def writers() -> List[str]:
             # Work that waits for approval goes on with its authors while they have quota: each provider
             # that writes in it is one less that may review it, and with two providers none would be left.
-            return self._unapproved_authors() if cross_review else []
+            return [name for name in self._unapproved_authors() if name not in self._not_again()] if cross_review else []
 
         live = LiveTerminalInput(self._typed_live, on_buffer_change=self._redraw_spinner)
         with live:
@@ -3867,6 +3907,7 @@ class Overseer:
                             autonomous_step=step,
                             record_user_turn=record_turn,
                             prefer_providers=writers(),
+                            exclude_providers=self._not_again(),
                             given=queued,
                             **(self._choice_of_user(queued[0]) if queued else {}),
                         )
@@ -3955,12 +3996,14 @@ class Overseer:
                             rejections = 0  # the other rounds ended in a failed verify
                             findings = sent_back_by = ""  # of the last rejection
                             said_meanwhile = list(outcome.steers)
-                            for review_round in range(1, rounds + 1):
+                            as_it_was = False  # nothing changed since the last review, which looks again
+                            for review_round in itertools.count(1):  # up to `rounds`, which may become more
                                 judged_sha, judged_ref = committed_sha or self.head_sha(), self._head_ref()
                                 if self._stop_is_requested():
                                     self._emit(format_notice(f"Stopped{self._asked}, before the checks and the review, so nothing is approved", kind="warn", color=color))
                                     break
-                                ver_state, ver_tail = self._run_verify(plan_file=plan_file, task_id=task_id, color=color)
+                                ver_state, ver_tail = ("PASSED", "") if as_it_was else self._run_verify(plan_file=plan_file, task_id=task_id, color=color)
+                                as_it_was = False
                                 if ver_state == "NO_RESULT":
                                     break  # nothing for an agent to fix
                                 if ver_state != "PASSED":
@@ -4035,16 +4078,33 @@ class Overseer:
                                 rejections += 1
                                 # Without its verdict line: a reviewer that repeats it would reject by quoting.
                                 findings, sent_back_by = REJECTED_RE.sub("", rev_out.response_text), rev_out.provider
+                                helps = self._story.who_helps() if self._story else ""
+                                sent_back = format_notice(f"Sent back by {name_of(rev_out.provider)}", kind="warn", about="back", color=color)
+                                if helps:
+                                    self._emit(sent_back)
+                                if self._story and helps == USER:
+                                    self._story.is_up_to_user()
+                                    break
+                                looked = helps == LOOK and self._look_into_it(judged_sha, impl_provider, color=color)
+                                if self._stop_is_requested() or (self._story and self._story.needs_user):
+                                    break
+                                if looked:
+                                    rounds = review_round + max(1, self.config.max_consecutive_failures)  # they begin anew with that
+                                    if self._story and not self._story.has_to_fix():
+                                        as_it_was = True
+                                        continue
                                 if review_round >= rounds:
                                     self._emit(format_notice(f"Sent back {f'{rejections} times, the last time ' if rejections > 1 else ''}by {name_of(rev_out.provider)}, so the run stops here", kind="warn", about="back", color=color))
                                     break
 
-                                fix_role = "implement_strong" if review_round >= 2 else "implement"
-                                self._emit(format_notice(f"Sent back by {name_of(rev_out.provider)}", kind="warn", about="back", color=color))
+                                fix_role = "implement_strong" if review_round >= 2 or looked else "implement"
+                                if not helps:
+                                    self._emit(sent_back)
                                 each = self._story.to_resolve() if self._story else ""
                                 fixed = self._fix(
                                     f"The cross-review did not approve your commit. Its findings:\n\n{without_findings(rev_out.response_text) if each else rev_out.response_text.strip()}\n\n"
-                                    "Fix all Critical and Important items, re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`."
+                                    + ("Go on as the instruction above says. What it leaves out stays as it is, and you say so in the line of that finding. Then " if looked else "Fix all Critical and Important items, ")
+                                    + "re-run tests, leave edits in the working tree (do NOT run git commit/push), and reply with `Suggested commit: <message>`."
                                     + (f"\n\nThe same findings by number:\n\n{each}" if each else ""),
                                     fix_role, step, by=writers(), color=color,
                                 )

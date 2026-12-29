@@ -9,6 +9,8 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - Devin works in the team too, as two agents with one login. **Devin** has the models that are free for your account, so it has no limit of 5 hours or week, and it writes. **Devin Plan** has those that take from your plan, and it reviews, also what Devin wrote. When the plan is used up only that one rests. With the CLI of Devin installed and logged in both come by themselves. [Devin](docs/configuration.md#devin)
 - `overseer variables hide 'WORK_*'` keeps variables of your terminal from the agents, such as the keys of other work. Agents get what the terminal of the panel has, in every project and for as long as the panel is open. [What agents get from your terminal](docs/safety.md#what-agents-get-from-your-terminal)
 
+- When the review sends a story back three times in a row, an agent that neither built nor reviewed it finds out why. It says how to go on, gives the story to another agent, takes out a fault that was there before, or asks you, with the answers and the one that it would take. It approves nothing, and does this once for each story: when the story comes back again, it waits for you. The panel only told you that the work came back, and you had to find out why. [When it keeps coming back](docs/stories.md#comments)
+
 ### Changed
 
 - The panel and the terminal show what Devin Plan has left of its day and of its week, and it stops at your limits as the others do. Devin tells that only on its own screen, so Overseer opens it out of sight for a few seconds and reads it. That takes nothing from the plan. [What is left](docs/configuration.md#devin)

@@ -1,5 +1,5 @@
-"""The comments on a story: what the user writes on it, what a reviewer found and what came of each finding, and what an agent
-that built another story leaves for whoever builds this one.
+"""The comments on a story: what the user writes on it, what a reviewer found and what came of each finding, what an agent that
+built another story leaves for whoever builds this one, and what one said that looked at why the review keeps sending it back.
 
 They are kept with the story. A comment of the user is part of it, so it is not delivered before an agent has read them all."""
 
@@ -20,9 +20,10 @@ if TYPE_CHECKING:
     from .stories import StoryBook
 
 USER = "user"
-COMMENT, NOTE, REVIEW = "comment", "note", "review"
+COMMENT, NOTE, REVIEW, LOOK = "comment", "note", "review", "look"  # look: see `mediate`
 READ = "read"  # of the user's, after WAITS and HANDED. Those of an agent are nothing else.
 FIXED, LEFT = "fixed", "left"  # what the author did about a finding
+REJECTIONS = 3  # in a row, before somebody has to look at why
 MAX_COMMENTS = 100
 MAX_COMMENT = 4000  # of the user
 MAX_SAID = 20_000  # of an agent: a review without a line for each finding is kept as it is
@@ -43,12 +44,13 @@ def _comment(raw: Any) -> Optional[Comment]:
         return None
     found = [one for one in raw["found"] if isinstance(one, dict) and one.get("text")] if isinstance(raw.get("found"), list) else []
     return {
-        "id": raw["id"], "by": raw["by"], "kind": raw["kind"] if raw.get("kind") in (NOTE, REVIEW) else COMMENT, "state": raw["state"] if raw.get("state") in (WAITS, HANDED) else READ,
-        **{name: text_of(raw.get(name)) for name in ("text", "reader", "reply", "why")},
+        "id": raw["id"], "by": raw["by"], "kind": raw["kind"] if raw.get("kind") in (NOTE, REVIEW, LOOK) else COMMENT, "state": raw["state"] if raw.get("state") in (WAITS, HANDED) else READ,
+        **{name: text_of(raw.get(name)) for name in ("text", "reader", "reply", "why", "choice", "how", "instead_of")},  # the last three are of a look: instead_of is who does not go on with it
         **{name: float(raw[name]) if isinstance(raw.get(name), (int, float)) else 0.0 for name in ("at", "replied")},
         "from": raw["from"] if type(raw.get("from")) is int else 0,  # of a note: the story that its agent was building
         "meanwhile": raw.get("meanwhile") is True,  # it was read in the middle of a turn, and not before it
-        "over": raw.get("over") is True,  # of a review: a later one approved the story
+        "over": raw.get("over") is True,  # of a review, or a look: a later review approved the story
+        "later": [text_of(title) for title in raw["later"] if isinstance(title, str)] if isinstance(raw.get("later"), list) else [],  # of a look: what it took out of the story
         "found": [{"text": text_of(one["text"]), "did": one["did"] if one.get("did") in (FIXED, LEFT) else "", "said": text_of(one.get("said")), "by": str(one.get("by") or "")} for one in found[:MAX_FINDINGS]],
     }
 
@@ -76,6 +78,35 @@ def last_review(story: Mapping[str, Any]) -> Optional[Comment]:
     """The one that sent the story back, unless it was approved after that."""
     found = next((one for one in reversed(story["comments"]) if one["kind"] == REVIEW), None)
     return found if found and not found["over"] else None
+
+
+def since_approved(story: Mapping[str, Any]) -> List[Comment]:
+    """What was said since a review approved it, or all of it."""
+    last = max((n for n, one in enumerate(story["comments"]) if one["over"]), default=-1)
+    return list(story["comments"][last + 1:])
+
+
+def rejections(story: Mapping[str, Any]) -> List[Comment]:
+    """The reviews that sent it back since then."""
+    return [one for one in since_approved(story) if one["kind"] == REVIEW]
+
+
+def who_helps(story: Mapping[str, Any]) -> str:
+    """Who has to see to a story that a review has just sent back: LOOK for an agent that finds out why, the USER, or "" for
+    nobody yet. The agent is asked once. When its word does not help either, it is up to the user, whose own word begins the
+    count anew."""
+    times = 0
+    for one in reversed(since_approved(story)):
+        if one["by"] == USER or one["at"] <= story["answered"]:
+            break
+        if one["kind"] == LOOK:
+            return USER if times else ""
+        times += one["kind"] == REVIEW
+    return "" if times < REJECTIONS else USER if last_look(story) else LOOK
+
+
+def last_look(story: Mapping[str, Any]) -> Optional[Comment]:
+    return next((one for one in reversed(story["comments"]) if one["kind"] == LOOK), None)
 
 
 class Comments(Told):
@@ -114,10 +145,16 @@ class Comments(Told):
             if approved:
                 if before:
                     before["over"] = True
+                    for one in story["comments"]:
+                        one["over"] = one["over"] or one["kind"] == LOOK
                 return
             found = [{"text": said} for said in _said("FINDING", answer)]
             if found or otherwise.strip():
                 story["comments"].append(new_comment(provider, "" if found else otherwise, kind=REVIEW, found=found))
+
+    def looked(self, provider: str, why: str, **what: Any) -> None:
+        with self._book.on(self._number) as story:
+            story["comments"].append(new_comment(provider, why, kind=LOOK, **what))
 
     def resolved(self, provider: str, answer: str) -> None:
         """What the author did about the findings of the last review."""
@@ -191,6 +228,26 @@ def told_to_builder(story: Mapping[str, Any], titles: Mapping[int, str], *, find
 def said_by_user(story: Mapping[str, Any], *, replies: bool = False) -> List[str]:
     said = [one["text"] + (f"\n(An agent answered: {one['reply']})" if replies and one["reply"] else "") for one in story["comments"] if one["by"] == USER and one["state"] == READ]
     return ["The user commented on it. What they ask for there is part of the story, and a later comment counts more than an earlier one:\n\n" + _points(said)] if said else []
+
+
+def said_by_look(story: Mapping[str, Any], *, review: bool) -> List[str]:
+    """What the agent decided that looked at why the review keeps sending it back, for the next one that builds it or reviews it."""
+    look = last_look(story)
+    if not look:
+        return []
+    parts, who = [], name_of(look["by"])
+    if look["how"]:
+        said = (
+            f"The review sent it back several times, so {who} looked at why, and gave the author the instruction below. It settles what the author and the reviews did not agree on, so do not ask for the opposite of it. "
+            "It does not say that the work is right: that is for you to judge, as always." if review else
+            f"The review sent it back several times, so {who} looked at why. Go on as it says below. That counts more than what the reviews before it found, and less than what the user says."
+        )
+        parts.append(f"{said}\n\n" + "\n".join(f"> {line}".rstrip() for line in look["how"].splitlines()))
+    if look["later"]:
+        parts.append(
+            f"{who} found that these faults were there before this story. They are ideas of their own now and no part of it, so {'they are no reason to send it back' if review else 'leave them as they are'}:\n\n{_points(look['later'])}"
+        )
+    return parts
 
 
 def to_resolve(story: Mapping[str, Any], *, but_done: bool = False) -> str:

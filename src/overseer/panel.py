@@ -10,6 +10,7 @@ import contextlib
 import hmac
 import http.server
 import io
+import itertools
 import json
 import mimetypes
 import os
@@ -29,6 +30,7 @@ from .accounts import account_of, end_plan, ended_plans, login_answered, login_c
 from .activity import ASSET_SUFFIXES, TurnLog, assets_of, chapters_of, headline, summarize
 from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
+from .comments import REJECTIONS
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
 from .first_use import INSTALL, Trial, clean_command, find_command, first_sentence, keep_command, note, said_so_far
@@ -76,7 +78,6 @@ MAX_PATCH_LINES = 400  # of one file
 # When to say that a run may be stuck. A command may well take long, such as a build; an agent that says nothing seldom does.
 QUIET_SECONDS = 600.0
 COMMAND_SECONDS = 1800.0
-REJECTIONS = 3
 # What the page gets of each agent that works now
 WORK = ("hand", "story", "phase", "provider", "role", "detail", "gate", "authors", "log", "why", "since", "began", "listens", "until", "cause")
 # Agents write much of what is shown. The page builds it from text, and may load or run nothing that is not served here.
@@ -364,9 +365,11 @@ class Project:
                     return {"kind": "quiet", "since": last, "text": f"No news from {who} for {_minutes(now - last)}."}
         elif live["phase"] == "between" and now - (live.get("since") or now) >= COMMAND_SECONDS:
             return {"kind": "after", "since": live["since"], "text": f"Nothing has gone on for {_minutes(now - live['since'])} since a turn was over."}
-        verdicts = [t["verdict"] for t in turns if t["verdict"] and t["began"] >= (live.get("began") or 0) and t.get("story") == turns[0].get("story")]
+        same = [t for t in turns if t["began"] >= (live.get("began") or 0) and t.get("story") == turns[0].get("story")]
+        same = list(itertools.takewhile(lambda t: t.get("role") != "mediate", same))  # that agent sees to what was before it
+        verdicts = [t["verdict"] for t in same if t["verdict"]]
         rejected = next((n for n, verdict in enumerate(verdicts) if verdict != "REJECTED"), len(verdicts))
-        if live["phase"] != "idle" and rejected >= REJECTIONS:
+        if live["phase"] != "idle" and rejected >= REJECTIONS + bool(same and same[0].get("story")):  # a story gets that agent first
             return {"kind": "rejected", "since": None, "text": f"The review sent this work back {rejected} times in a row."}
         return None
 

@@ -229,8 +229,9 @@ class TestItsFiles(unittest.TestCase):
             for picture in re.findall(r"url\(/art/([^)]+)\)", (web / sheet).read_text(encoding="utf-8")):
                 self.assertTrue((web / "art" / picture).is_file(), f"{sheet} names {picture}")
         ids = {e.get("id") for e in pictures["gear"].iter()} | {e.get("id") for e in pictures["icons"].iter()}
+        borrowed = dict(re.findall(r"replace\(/(\w+)\$/, '(\w+)'\)", script))  # a role without a drawing of its own
         for role in panel.SPECIALISTS:
-            wears = "explore" if role == "plan" and "replace(/plan$/, 'explore')" in script else role
+            wears = borrowed.get(role, role)
             self.assertLessEqual({f"hat-{wears}", f"tool-{wears}"}, ids)
             self.assertIn(f"  {role}: '", script.replace(", ", "\n  "))
             self.assertRegex(script.split("const JOBS = {")[1].split("}")[0], rf"\b{role}: 'i-")

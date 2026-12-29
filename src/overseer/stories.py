@@ -20,7 +20,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
-from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_user, text_of, told_to_builder
+from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_look, said_by_user, text_of, told_to_builder
 from .decisions import DecisionStore, _question_digest, answer_of, in_words
 from .elsewhere import ALL, computer_named, computers
 from .live import project_dir, read_json
@@ -323,6 +323,7 @@ def _story(raw: Any) -> Optional[Story]:
     story["with"] = raw["with"] if type(raw.get("with")) is int else 0  # the story whose change has what this one asks for
     story["hand"] = raw["hand"] if type(raw.get("hand")) is int else 0  # which of the worktrees for more agents has its branch, see `hands`
     story["beside"] = raw.get("beside") is True  # it was built there, so it does not have what was built meanwhile
+    story["stays"] = raw.get("stays") is True  # of one that waits: what was made of it is where the next one would be built
     # It was brought together with another story, by its title, or with the base. These files have the conflict markers still, and
     # an agent in the worktree of `hand` takes them out.
     joins = raw.get("joins")
@@ -1441,6 +1442,7 @@ def goal_of(story: Story, epic: Optional[Epic], extra: str = "", *, titles: Opti
         settled = " A decision that has its answer here is settled: act on it, and take it out of the open ones. That may be all there is to do." if _NAMED_RE.search(story["said"]) else ""
         parts.append(f"What the user says about it:{settled}\n\n{story['said']}")
     parts += said_by_user(story) if review else told_to_builder(story, titles or {}, findings=not fix)
+    parts += said_by_look(story, review=review)
     if others:
         parts.append(others)
     if extra:
@@ -1604,15 +1606,15 @@ def _titled_text(raw: Any) -> Tuple[str, str]:
     return title, _long("\n\n".join(filter(None, (whole, given["about"] if isinstance(given.get("about"), str) else ""))), MAX_EPIC_TEXT)
 
 
-def _json_with(text: str, name: str) -> Optional[Dict[str, Any]]:
-    """The last JSON block of an answer that has a list with this name."""
+def _json_with(text: str, name: str, kind: type = list) -> Optional[Dict[str, Any]]:
+    """The last JSON block of an answer that has a list with this name, or whatever `kind` says."""
     blocks = _FENCE_RE.findall(text)
     if "{" in text and "}" in text:
         blocks.insert(0, text[text.index("{") : text.rindex("}") + 1])  # a text with a fence of its own ends the block early
     for block in reversed(blocks):
         with contextlib.suppress(ValueError, RecursionError):
             data = json.loads(block, strict=False)  # a text of several lines may have them as they are
-            if isinstance(data, dict) and isinstance(data.get(name), list):
+            if isinstance(data, dict) and isinstance(data.get(name), kind):
                 return data
     return None
 

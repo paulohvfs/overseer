@@ -185,7 +185,7 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .works.does-review .m-arm, .works.does-re_review .m-arm { animation: inspect 3.4s ease-in-out infinite; } .works.does-review .m-eyes, .works.does-re_review .m-eyes { animation: follow 3.4s ease-in-out infinite; }
 .works.does-final_review .m-arm { animation: stamp 1.7s ease-in-out infinite; }
 .works.does-visual .m-arm { animation: aim 3.2s ease-in-out infinite; } .g-flash { opacity: 0; transform-origin: 50% 50%; } .works.does-visual .g-flash { animation: flash 3.2s infinite; } .still .g-flash { opacity: 1; }
-.works.does-explore .m-head, .works.does-investigate .m-head { animation: look 4.4s ease-in-out infinite; } .works.does-investigate .m-arm { animation: inspect 3.2s ease-in-out infinite; }
+.works:is(.does-explore, .does-investigate, .does-mediate) .m-head { animation: look 4.4s ease-in-out infinite; } .works:is(.does-investigate, .does-mediate) .m-arm { animation: inspect 3.2s ease-in-out infinite; }
 .works.does-chat .m-head { animation: nod 2s ease-in-out infinite; } .works .g-dots circle { animation: dots 1.2s infinite; } .works .g-dots circle:nth-child(2) { animation-delay: .2s; } .works .g-dots circle:nth-child(3) { animation-delay: .4s; }
 .works .g-spark { animation: spark .72s infinite; transform-origin: 50% 50%; } .works .g-glow { animation: twinkle 1.4s infinite; }
 
@@ -292,7 +292,7 @@ button.step:hover { background: var(--raised); } .step .icon { color: var(--soft
 /* What is said about a story */
 .comments h3 .num { margin-left: 8px; font-weight: 400; } .comments > ul { display: grid; gap: 16px; margin-bottom: 16px; }
 .comment { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 0 12px; } .comment > .face.tiny { width: 32px; height: 32px; } .comment > .you { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 50%; background: var(--raised); color: var(--soft); font-size: var(--tiny); font-weight: 600; }
-.whose { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-top: 4px; } .whose .name { font-size: inherit; font-weight: 500; } .comment .words { white-space: pre-wrap; } .comment .prose { margin-top: 0; } .comment .standing { margin-top: 4px; } .comment .acts { margin: 4px 0 0; } .comment textarea { width: 100%; field-sizing: content; } .comment textarea + .acts { margin: 8px 0 0; }
+.whose { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-top: 4px; } .whose .name { font-size: inherit; font-weight: 500; } .comment .words { white-space: pre-wrap; } .comment .prose { margin-top: 0; } .comment .prose + :is(.prose, .small) { margin-top: 8px; } .comment .standing { margin-top: 4px; } .comment .acts { margin: 4px 0 0; } .comment textarea { width: 100%; field-sizing: content; } .comment textarea + .acts { margin: 8px 0 0; }
 .findings { margin-top: 8px; border: 1px solid var(--line); border-radius: var(--corner-box); } .findings li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 8px; padding: 12px 16px; } .findings li + li { border-top: 1px solid var(--line); } .outcome { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; margin-top: 8px; color: var(--soft); } .outcome b { color: var(--ink); font-weight: 600; } .outcome .icon { margin-top: 2px; } .outcome.is-fixed .icon { color: var(--good); }
 .read .says > .say { margin: 0; } .read .say textarea { min-height: 40px; field-sizing: content; resize: none; } .read .say .row { margin-top: 8px; }
 

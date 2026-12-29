@@ -193,6 +193,8 @@ class StoryCase(unittest.TestCase):
             return reply(provider, role, out, self.writes.pop(0) if self.writes else epics_in_full(*titles) if titles else in_the_guide(self.plans[0] if self.plans else NOTHING))
         if role == "plan":
             return reply(provider, role, out, self.plans.pop(0) if self.plans else NOTHING)
+        if role == "mediate":
+            return reply(provider, role, out, '```json\n{"choice": "go_on", "why": "Each fix misses the lamp.", "how": "Light the lamp."}\n```\n')
         if role in REVIEW_ROLES:
             return reply_rejected(provider, role, out) if self.verdicts and self.verdicts.pop(0) == "REJECTED" else reply_approved(provider, role, out)
         if "Current instruction" in prompt and "nothing beyond it" not in prompt:  # a fix

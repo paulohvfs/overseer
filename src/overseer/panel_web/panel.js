@@ -4,23 +4,29 @@ const POLL_MS = 1500;
 const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', devin: 'Devin', devin_plan: 'Devin Plan' };
 const ROLES = {
   chat: 'Assistant', implement: 'Builder', implement_strong: 'Senior builder', review: 'Reviewer', re_review: 'Fix reviewer',
-  final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner',
+  final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner', mediate: 'Mediator',
 };
 const ROLE_HELP = {
   chat: 'Answers questions and does small tasks.', implement: 'Builds the next piece of the plan.', implement_strong: 'Takes on risky work and earlier failures.',
   review: 'Checks another agent’s commit, then approves it or sends it back.', re_review: 'Checks that the fixes solve what the review found.', final_review: 'Reviews a finished block of work.',
   visual: 'Takes screenshots and judges how it looks.', explore: 'Explores the code without changing it.', investigate: 'Digs into a bug or a design question.', plan: 'Divides the next epic into stories.',
+  mediate: 'Finds out why the review keeps sending a story back, and says how it goes on.',
 };
 const DOING = {
   chat: 'Answering you', implement: 'Writing', implement_strong: 'Writing a hard part', review: 'Reviewing', re_review: 'Checking the fixes', final_review: 'Final review',
-  visual: 'Checking the look', explore: 'Exploring', investigate: 'Investigating', plan: 'Planning the stories',
+  visual: 'Checking the look', explore: 'Exploring', investigate: 'Investigating', plan: 'Planning the stories', mediate: 'Finding out why it comes back',
 };
 // What a turn is doing, what it did, and on what when no story tells it
 const TASKS = {
   chat: ['talking with you', 'talked with you'], explore: ['looking around the code', 'looked around the code'], plan: ['planning the next stories', 'planned the next stories'],
   implement: ['building', 'built', 'the next piece'], implement_strong: ['building', 'built', 'a hard piece'], fix: ['fixing', 'fixed', 'what was found'],
   review: ['reviewing', 'reviewed', 'the work'], re_review: ['checking the fixes in', 'checked the fixes in', 'the work'], final_review: ['doing the final review of', 'did the final review of', 'the whole block'],
-  visual: ['checking the look of', 'checked the look of', 'the work'], investigate: ['looking into', 'looked into', 'a problem'],
+  visual: ['checking the look of', 'checked the look of', 'the work'], investigate: ['looking into', 'looked into', 'a problem'], mediate: ['finding out why the review sends back', 'found out why the review sent back', 'the work'],
+};
+// How an agent that looked at why the review keeps sending a story back had it go on
+const LOOKED = {
+  go_on: 'looked at why it kept coming back, and said how to go on', other_builder: 'looked at why it kept coming back, and has another agent go on',
+  take_out: 'looked at why it kept coming back, and took out what was there before', ask: 'looked at why it kept coming back, and asks you',
 };
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum' };
 const KINDS = { read: 'Read', search: 'Searched', edit: 'Edited', test: 'Ran checks', build: 'Built', run: 'Ran commands', git: 'Used git', web: 'Browsed the web', agent: 'Used helpers', skill: 'Used skills' };
@@ -221,7 +227,7 @@ async function loadArt() {
   document.getElementById('art').append(art.icons);
 }
 function gear(id) {
-  const part = art.gear.querySelector(`#${id.replace(/plan$/, 'explore')}`)?.cloneNode(true);
+  const part = art.gear.querySelector(`#${id.replace(/plan$/, 'explore').replace(/mediate$/, 'investigate')}`)?.cloneNode(true);
   part?.removeAttribute('id');
   return part || '';
 }
@@ -236,7 +242,7 @@ function drawing(agent, role, state, buried) {
 }
 // In the pro look the light tells whether it is on, and one mark in the corner what its job is or why it has none. A large
 // picture has its job in words next to it, so there the mark only tells what is wrong.
-const JOBS = { chat: 'i-note', implement: 'i-code', implement_strong: 'i-bolt', review: 'i-eye', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug', plan: 'i-plan' };
+const JOBS = { chat: 'i-note', implement: 'i-code', implement_strong: 'i-bolt', review: 'i-eye', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug', plan: 'i-plan', mediate: 'i-scales' };
 const LIGHTS = { resting: 'rest', away: 'off', left_out: 'off', gone: 'gone' };
 const MARKS = { resting: 'i-clock', away: 'i-warn', locked: 'i-key', left_out: 'i-minus' };
 const shots = new Map(); // each is asked for once: the panel lets the browser keep nothing
@@ -1106,7 +1112,7 @@ function marksOf(stages, { at, waits, check }) {
 // Where the work is between writing and the end
 function stepOf(o, live = o.live) {
   if (live.phase === 'verify' || live.phase === 'ci') return live.phase;
-  if (live.phase === 'turn') return live.role === 'plan' ? '' : /review/.test(live.role || '') ? 'review' : 'write';
+  if (live.phase === 'turn') return live.role === 'plan' ? '' : /review|mediate/.test(live.role || '') ? 'review' : 'write';
   return o.running && live.story && o.stories.stories.some((s) => s.id === live.story && s.stage === 'merge') ? 'merge' : '';
 }
 const epicOf = (o, id) => o.stories.epics.find((e) => e.id === id);
@@ -1627,7 +1633,7 @@ function drawComments(o) {
   const button = (c, action, sign, label, onclick) => h('button', { class: 'btn bare', 'data-k': `message-${action}-${c.id}`, onclick }, icon(sign), label);
   const mine = (c) => (edits.has(c.id) ? rewrite(o, c, (text) => change(o, 'edit comment', { id: s.id, comment: c.id, text }, 'Saved')) : [h('p', { class: 'words' }, c.text), stand(c), canChange(c) ? h('div', { class: 'acts' }, button(c, 'edit', 'i-edit', 'Edit', () => { edits.set(c.id, c.text); draw(); document.querySelector(`[data-k="message-text-${c.id}"]`)?.focus(); }), button(c, 'remove', 'i-remove', 'Remove', () => change(o, 'remove comment', { id: s.id, comment: c.id }, 'Removed. No agent gets it.'))) : '']);
   paint(reading.list, [said, s.status, agent, o.running, said.map((c) => [edits.has(c.id), c.state === 'waits' && now() - c.at < 8, c.from && Boolean(storyNow(o, c.from.id))]), dayOf(now())], () => [h('h3', {}, 'Comments', count ? h('span', { class: 'num soft' }, String(count)) : ''), count ? h('ul', {}, said.map((c) => [
-    c.by === 'user' ? line('', '', c.at, mine(c)) : line(c.by, c.kind === 'review' ? 'reviewed it and sent it back' : c.from ? from(c) : 'left a note', c.at, c.text ? h('div', { class: 'prose' }, prose(c.text)) : '', c.found.length ? h('ol', { class: 'findings' }, c.found.map(finding)) : ''),
+    c.by === 'user' ? line('', '', c.at, mine(c)) : line(c.by, c.kind === 'review' ? 'reviewed it and sent it back' : c.kind === 'look' ? LOOKED[c.choice] || LOOKED.go_on : c.from ? from(c) : 'left a note', c.at, c.text ? h('div', { class: 'prose' }, prose(c.text)) : '', c.how ? h('div', { class: 'prose' }, prose(c.how)) : '', c.later.map((title) => h('p', { class: 'small' }, 'Now an idea of its own: ', h('b', {}, inline(title)))), c.found.length ? h('ol', { class: 'findings' }, c.found.map(finding)) : ''),
     c.reply ? line(c.reader, 'answered you', c.replied, h('div', { class: 'prose' }, prose(c.reply))) : '',
   ])) : '']);
 }
@@ -2028,7 +2034,7 @@ function drawAgent(o) {
   paint(parts.who, [agent.state, agent.role, agent.detail, agent.next, agent.plan, agent.login, agent.email, agent.account, agent.no_builds_until, agent.quota, agent.resets, latest?.log, latest?.story, latest?.gate, o.limits, o.live.phase, o.live.why], () => {
     const states = { working: 'Working', ready: waitsFor(o, agent) ? 'Waiting' : 'Ready', resting: `Resting${backAt(agent.quota, ' until')}`, away: agent.login ? 'Logged out' : 'Away', left_out: 'Left out', gone: GONE[look].sign };
     const does = working && latest ? inWords(latest, true) : '';
-    const why = working && o.live.why && o.live.provider === agent.name && !o.live.hands ? whyOf(o, agent.name, o.live.why, /review/.test(o.live.role || '') ? 'review' : 'build') : '';
+    const why = working && o.live.why && o.live.provider === agent.name && !o.live.hands ? whyOf(o, agent.name, o.live.why, /review|mediate/.test(o.live.role || '') ? 'review' : 'build') : '';
     return [face(agent.name, { role: working ? agent.role : agent.next && o.running ? agent.next : '', state: stateOf(agent.state, agent.login) }),
       h('div', { class: 'names' }, h('p', { class: 'crumb small' }, h('a', { href: link(o.id, TEAM), 'data-k': 'back' }, 'Agents')), h('div', { class: 'row' }, h('h1', {}, nameOf(agent.name)), h('span', { class: `state ${agent.state}` }, states[agent.state])),
         h('p', { class: gone ? '' : 'soft' }, gone ? `${GONE[look].words(agent.name)} ${obituary(agent)}` : does ? `${does[0].toUpperCase()}${does.slice(1)}` : idleOf(o, agent)),

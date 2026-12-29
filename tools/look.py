@@ -35,6 +35,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 sys.dont_write_bytecode = True
 
 from overseer import live, panel  # noqa: E402
+from overseer.comments import Comments  # noqa: E402
 from overseer.stories import Plan, StoryBook  # noqa: E402
 from tests.helpers import ScriptedClis  # noqa: E402
 
@@ -233,6 +234,10 @@ def fill(repo: pathlib.Path) -> Dict[str, int]:
     book.update(begun, status="doing", began=now - 300, stage="build", branch="overseer/house-3")
     book.update(ready, status="ready", branch="overseer/house-2", pr=pull(201), why="GitHub asks for a second approval", built_by=["codex"], reviewed_by=["claude"])
     book.comment(ready, f"The lamp in `{PATH_NAME}` is too bright. " * 3)
+    said = Comments(book, ready)
+    said.reviewed("codex", f"OVERSEER_FINDING: The lamp in `{PATH_NAME}` is dark.\nOVERSEER_FINDING: The rope of the bell is torn.", approved=False)
+    said.resolved("claude", "OVERSEER_FIXED: 1 | It is lit at dusk.\nOVERSEER_LEFT: 2 | It was torn before.")
+    said.looked("antigravity", "The rope was torn before this story, and each fix of the lamp moved it.", choice="take_out", how=f"- Leave the rope\n- Light the lamp in `{PATH_NAME}`", later=[LONG])
     book.add_ideas([(f"Let the gulls sleep, {n}", "They cry all night, because nothing stops the sound.", built if n % 2 else 0) for n in range(9)], "claude", "Claude noticed it")
     idea = next(s["id"] for s in book.read()["stories"] if s["status"] == "idea")
     return {"done": all_of[-1]["id"], "asks": by_title[asks["title"]], "built": built, "ready": ready, "waits": by_title["Window 1 lights up"], "idea": idea}
