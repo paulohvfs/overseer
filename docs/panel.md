@@ -16,7 +16,7 @@ It opens in the browser and follows the Overseer that runs in each repository. C
 | | |
 | --- | --- |
 | **Overview** | What needs you, what is under way, what was merged today, and how much of its 5 hours and of its week each agent has used |
-| **Plan** | [Epics and stories](stories.md), on a board |
+| **Plan** | [Epics and stories](stories.md), on a board, and the conversation in which you [tell Overseer what you want](stories.md#tell-overseer-what-you-want) |
 | **Agents** | Who writes and who reviews, and the limits of each. The page of an agent has its conversation, commands, model and effort |
 | **Connections** | What the agents reach besides the project |
 | **Settings** | What you choose once: how stories are delivered, where the checks run, the guide, links, the look, alerts |
@@ -41,7 +41,7 @@ When that story is done, the overview shows who did what, what changed, and what
 
 The loop runs as with `overseer continue`, and goes on when you close the panel.
 
-**Step by step or story by story.** Step by step, the agents follow the guide. Story by story, they build your epics one at a time: each is divided into stories, and those are delivered one by one, on the branch or as pull requests. The Plan page shows how far everything is, and there you add epics and stories of your own: [Epics and stories](stories.md).
+**Step by step or story by story.** Step by step, the agents follow the guide. Story by story, they build your epics one at a time: each is divided into stories, and those are delivered one by one, on the branch or as pull requests. The Plan page shows how far everything is, and there you say what else you want: [Epics and stories](stories.md).
 
 A project without a guide has a button that asks an agent to write one, for you to read before anything runs with it.
 
@@ -198,7 +198,7 @@ The bell turns them on, for each device, and the first one comes at once to show
 
 **Send a test** in the same window says whether this device got it. If it did not, **Set up again** gives the device a new address. If the test arrived and you saw nothing, the device hides it: allow notifications for the app and the browser in its settings.
 
-You get a notification on your phone or computer when a decision or a story waits for you, when an agent answers a message or a comment of yours, when one of a run needs you to log in, when a run ends without you, when Overseer used a free reset that was about to expire, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, nothing at all for 30 minutes after a turn, or a third rejection in a row.
+You get a notification on your phone or computer when a decision, a story or a proposal of Overseer waits for you, when an agent answers a message or a comment of yours, when Overseer answers what you said, when one of a run needs you to log in, when a run ends without you, when Overseer used a free reset that was about to expire, and when a run looks stuck: 10 minutes without a sign of the agent, one command for 30 minutes, nothing at all for 30 minutes after a turn, or a third rejection in a row.
 
 Each question comes once. While you use the panel, on any device, nothing is sent: what needs you is on the page already. A phone that was asleep hears how things are when it wakes up, and not what you have answered since.
 

@@ -6,7 +6,7 @@ Story by story, the work has two sizes. An **epic** is a larger result that you 
 
 Epics are built one at a time, in their order. An agent first writes out all that there will be. When the turn of the epic comes, another turn divides it into stories by that text, and the agents build those one after the other. Only they read the code. Each story is written, checked and reviewed like every other work of a run, and they are delivered in their order. A nonstop run can also have [several agents](#how-they-are-delivered) build at the same time.
 
-[Start](#start) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [Comments](#comments) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
+[Start](#start) · [Tell Overseer what you want](#tell-overseer-what-you-want) · [Epics](#epics) · [What a story says](#what-a-story-says) · [The plan](#the-plan) · [Your own stories](#your-own-stories) · [Comments](#comments) · [How they are delivered](#how-they-are-delivered) · [When one needs you](#when-one-needs-you)
 
 ## Start
 
@@ -44,9 +44,25 @@ In a session it is `/stories start`, `/stories nonstop` and `/stories`.
 
 Something has to say what you want: a guide, an epic or a story. Without any of them a run does not start, because an agent could only guess. "Write the guide" has an agent write one from a few words of yours, and you read it before anything runs. One epic with only a title is enough too.
 
+## Tell Overseer what you want
+
+You do not have to write the stories. The field at the top of the Plan page opens a conversation: say what you want in your own words, such as "The harbor looks empty when it rains". You are the client, and an agent answers as the product owner. It looks at the guide, the documents, the pictures and the plan, and on the web when that helps.
+
+It is asked to leave the code to the agents that build. When something depends on what only the code tells, it says so, and whoever builds the story finds that out first.
+
+When there is something to build, the answer has a proposal: new stories, ideas from Backlog, changes to stories that nobody began, or a new epic when it takes many. Press one to read all of it. When a story has a question for you, choose the answer right there, or later on the story.
+
+**Nothing is in the plan until you press "Add to the plan".** To have it different, say so in the same field, and a new proposal takes the place of the last one. "Not now" leaves it. When the plan went on meanwhile, such as when an agent began with a story that would change, the proposal says so, and "Look again" has it made anew.
+
+What you add counts as [your own](#your-own-stories). Overseer does not take a story out and does not move one: you do that in the plan.
+
+Each answer is one turn of one agent and takes from its quota, also while a run goes on and while nothing runs. Whoever has quota and nothing else to do goes first. Its model is under "Roles and effort" on the page of the agent, as "Product owner". When nobody can answer, the conversation says why, and "Try again" asks once more.
+
+"Write it yourself", in the same place, adds a story or an epic as you write it, without an agent. The conversation is only in the panel.
+
 ## Epics
 
-**Yours.** "Add an epic" on the Epics tab, or `/stories epic add People can pay online`. A title is enough. Say as much more as you like, such as its goal and when it is done, and choose when it is built. What you leave out is written by an agent. The guide stays as it is.
+**Yours.** "Add an epic" under ["Write it yourself"](#tell-overseer-what-you-want), or `/stories epic add People can pay online`. A title is enough. Say as much more as you like, such as its goal and when it is done, and choose when it is built. What you leave out is written by an agent. The guide stays as it is.
 
 **From the guide.** The first plan makes an epic of each phase of your guide. Those that are closer are written out in full, and the ones after them have a few words on what they bring. A phase that you write into the guide later is added when the next epic is divided.
 
@@ -96,7 +112,7 @@ If you do not answer, nothing is lost: the story stays in the list. A nonstop ru
 
 ## Your own stories
 
-Add one at any time, also while a run goes on: "Add a story" in the panel, or `/stories add The bell rings at each full hour`. It is built before the ones that the agents planned. A title is enough, and a description helps.
+Add one at any time, also while a run goes on: [tell Overseer what you want](#tell-overseer-what-you-want), press "Add a story" under "Write it yourself" or on the page of an epic, or type `/stories add The bell rings at each full hour`. It is built before the ones that the agents planned. A title is enough, and a description helps.
 
 You choose the epic that it belongs to, or none. In an epic that is still to come, it waits for the turn of that epic.
 

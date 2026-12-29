@@ -8,6 +8,7 @@ Read this before you add something to the panel. It is short on purpose: a page 
 | --- | --- | --- |
 | Overview | Does it need me, and is it going well? | Settings, explanations, anything about one turn |
 | Plan | What is wanted, and how far is it? | Who has how much quota |
+| Overseer, in the plan | What do I want, and what would it take? | What the agents of a run do |
 | Agents | Who does what, and what has each left? | The stories |
 | An agent | What is it doing, and what do I tell it? | The other agents |
 | Activity | What happened? | What happens now |
