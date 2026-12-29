@@ -253,7 +253,7 @@ def read_answer(text: str, book: Dict[str, Any]) -> Answer:
         raise ProposalProblem("it says nothing to the user before the JSON block")
     if data is None:
         return Answer(said, "", None)
-    looked = _text(data, "looked", MAX_SHORT)
+    looked = _text(data, "looked", MAX_SHORT).replace("`", "")  # the page shows it as it shows a step, which has no marks
     given = data["new_epic"] if isinstance(data.get("new_epic"), dict) else {}
     name, about = _titled_text(given)
     new_epic = {"title": name, "goal": _text(given, "goal"), "about": about, "done_when": criteria(given.get("done_when"), MAX_EPIC_CRITERIA)} if name else None

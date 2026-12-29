@@ -2273,11 +2273,13 @@ function drawTab(o, agent, d) {
 // that is in the plan until they add it.
 const picked = new Map(); // of a proposal, which option the user took for an item, until it is added
 const tellOverseer = (o, action, what, done) => act(() => call('/api/talk', { project: o.id, action, ...what }), done);
+const focusOn = (key) => view.querySelector(`[data-k="${key}"]`)?.focus({ preventScroll: true });
+const toField = () => { if (!touch.matches) focusOn('want'); }; // on a phone the keyboard would cover what was said
 function openTalk(o) {
   location.hash = link(o.id, STORIES, TALK);
   readRoute();
   draw(); // now, so that the keyboard of a phone comes with the field
-  if (!o.talk.waits) parts.say.querySelector('textarea').focus();
+  if (o.talk.waits) toField(); else focusOn('want');
 }
 const askField = (o) => h('a', { class: `ask is-${o.talk.state || 'open'}`, href: link(o.id, STORIES, TALK), 'data-k': 'ask', onclick: (event) => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); openTalk(o); } },
   art.overseer.cloneNode(true), h('span', {}, { answering: 'Overseer is looking at what you said', failed: 'Overseer could not answer' }[o.talk.state] || 'Tell Overseer what you want'));
@@ -2309,7 +2311,7 @@ function questionOf(one, item, n) {
   return h('div', { class: 'which' }, h('p', {}, inline(item.asks)), h('div', { class: 'picks', role: 'group', 'aria-label': item.asks }, item.options.map(({ text }, i) => h('button', { class: `pick${item.recommended === i + 1 ? ' best' : ''}`, 'aria-pressed': String(took === i + 1), 'data-k': `pick-${n}-${i}`, onclick: () => take(i + 1) }, inline(text)))));
 }
 // One line of what became of it, or the whole of it while it waits
-function proposalOf(o, one) {
+function proposalOf(o, one, asked) {
   const p = one.proposal, r = one.result;
   if (one.state === 'added' && r) {
     const did = [r.epic && 'The epic', r.added && plural(r.added, 'story', 'stories')].filter(Boolean);
@@ -2318,14 +2320,15 @@ function proposalOf(o, one) {
   }
   if (one.state !== 'open') return h('p', { class: 'was soft' }, icon('i-minus'), h('span', {}, `${capital(heapOf(p))}. ${one.state === 'left' ? 'You left it for now.' : 'A newer proposal took its place.'}`));
   const picks = Object.fromEntries(Object.entries(picked.get(one.id) || {}).filter(([, option]) => option));
-  const add = async () => { if (await tellOverseer(o, 'add', { id: one.id, picks })) picked.delete(one.id); };
-  const again = () => { atEnd = true; tellOverseer(o, 'say', { text: `Look at it again, because the plan went on: ${sentence(p.old)}` }); };
+  const add = async () => { if (!await tellOverseer(o, 'add', { id: one.id, picks })) return; picked.delete(one.id); focusOn(`see-${one.id}`); };
+  const leave = async () => { if (await tellOverseer(o, 'leave', { id: one.id })) toField(); };
+  const again = async () => { atEnd = true; if (await tellOverseer(o, 'say', { text: `Look at it again, because the plan went on: ${sentence(p.old)}` })) toField(); };
   const place = placeOf(p);
   return h('div', { class: 'plan-of' }, h('h3', {}, capital(heapOf(p))), place ? h('p', { class: 'soft small' }, place) : '',
     h('ol', { class: 'plans' }, p.new_epic ? itemRow({ ...p.new_epic, what: 'epic', short: p.new_epic.goal, goal: '' }, 'epic') : '', p.items.map((item, n) => itemRow(item, n))), p.old ? '' : p.items.map((item, n) => (item.asks ? questionOf(one, item, n) : '')),
     p.old ? h('p', { class: 'was is-old' }, icon('i-warn'), h('span', {}, `The plan went on meanwhile: ${sentence(p.old)}`)) : '',
-    h('div', { class: 'acts' }, p.old ? h('button', { class: 'btn main of-overseer', 'data-k': 'look-again', onclick: again }, icon('i-again'), 'Look again') : h('button', { class: 'btn main of-overseer', 'data-k': 'add-plan', onclick: add }, icon('i-plus'), 'Add to the plan'),
-      h('button', { class: 'btn bare', 'data-k': 'leave-plan', onclick: () => tellOverseer(o, 'leave', { id: one.id }) }, 'Not now')));
+    h('div', { class: 'acts' }, p.old ? !asked && h('button', { class: 'btn main of-overseer', 'data-k': 'look-again', onclick: again }, icon('i-again'), 'Look again') : h('button', { class: 'btn main of-overseer', 'data-k': 'add-plan', onclick: add }, icon('i-plus'), 'Add to the plan'),
+      h('button', { class: 'btn bare', 'data-k': 'leave-plan', onclick: leave }, 'Not now')));
 }
 function drawOverseer(o) {
   const told = data.talk?.project === o.id ? data.talk : null, turn = told?.turn, items = [];
@@ -2336,13 +2339,14 @@ function drawOverseer(o) {
     if (!turn.steps.at(-1)?.running) items.push(['thinks', 'thinks small soft', 0, () => [h('i'), 'Thinking']]);
   };
   const last = told?.said.findLastIndex((one) => one.state === 'taken');
+  const asked = ['waits', 'taken'].includes(told?.said.at(-1)?.state); // something that has no answer yet
   told?.said.forEach((one, i) => {
     if (one.by === 'user') {
       items.push([`you-${one.id}`, 'you', [one.text, one.state, one.why, Boolean(turn)], () => [h('p', { class: 'bubble' }, one.text), one.state === 'failed' ? [standing({ state: 'dropped' }, ['i-warn', one.why.replace(/\.$/, '') || 'Nobody could answer']), h('div', { class: 'acts' }, h('button', { class: 'btn bare', 'data-k': `again-${one.id}`, onclick: () => tellOverseer(o, 'again', { id: one.id }) }, icon('i-again'), 'Try again'))]
         : one.state === 'waits' ? standing(one, ['i-clock', turn ? 'Overseer reads it after this answer' : 'On its way']) : '']]);
     } else {
       if (one.looked) items.push([`looked-${one.id}`, 'work', [one.looked, one.took], () => h('div', { class: 'steps' }, stepRow({ kind: 'read', label: one.looked, seconds: one.took }))]);
-      items.push([`reply-${one.id}`, 'reply prose', [one, picked.get(one.id)], () => [prose(one.text), one.proposal ? proposalOf(o, one) : '']]);
+      items.push([`reply-${one.id}`, 'reply prose', [one, picked.get(one.id), one.proposal?.old && asked], () => [prose(one.text), one.proposal ? proposalOf(o, one, asked) : '']]);
     }
     if (turn && i === last) works();
   });

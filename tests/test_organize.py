@@ -51,6 +51,7 @@ class TestWhatTheAgentAnswers(ProposalCase):
             told = read_answer(text, self.book.read())
             self.assertEqual((told.said, told.proposal), (SAYS, None))
         self.assertEqual(read_answer(answer(), self.book.read()).looked, "Looked at the rain")
+        self.assertEqual(read_answer(answer(looked="Looked at `docs/rain.md`"), self.book.read()).looked, "Looked at docs/rain.md")
 
     def test_a_proposal_says_what_is_new_and_what_changes(self) -> None:
         told = self.read(UMBRELLAS, {"what": "from_backlog", "story": f"#{self.idea}", "done_when": ["A puddle shows a lamp"], "after": [1, f"#{self.first}"]}, {"what": "changed", "story": self.second, "done_when": ["The fog waits for the rain"]}, epic=f"#{self.epic}")
