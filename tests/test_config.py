@@ -60,6 +60,7 @@ class TestConfigStillFailsOpen(unittest.TestCase):
             '{"agent_files": "roles/chat.md"}',
             '{"forbidden_email_markers": true}',
             '{"forbidden_email_markers": 5}',
+            '{"secrets_allowed_in": "tests"}',
             '{"provider_timeout_seconds": NaN}',
             '{"provider_timeout_seconds": Infinity}',
             '{"max_consecutive_failures": NaN}',

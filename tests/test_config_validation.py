@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from overseer import cli
-from overseer.config import CONFIG_FILENAMES, ConfigError, OverseerConfig, ProviderSettings, load_config
+from overseer.config import CONFIG_FILENAMES, ConfigError, OverseerConfig, ProviderSettings, as_told, load_config, told_of
 from overseer.providers import ADAPTER_REGISTRY, ClaudeAdapter
 
 from tests.helpers import git
@@ -91,6 +91,7 @@ class TestEverySettingIsAccepted(_ConfigCase):
             "rate_limit_cooldown_seconds": 13.0,
             "max_consecutive_failures": 4,
             "forbidden_email_markers": ["corp.example"],
+            "secrets_allowed_in": ["tests/keys", "*.pem"],
             "decisions_dir": "docs/decisions",
             "decisions_port": 65535,
             "agent_files": {"review": "roles/review.md"},
@@ -100,10 +101,11 @@ class TestEverySettingIsAccepted(_ConfigCase):
         self.assertEqual(set(data), fields, "a new setting must be added to this test")
         self.assertEqual({k for p in providers.values() for k in p}, {f.name for f in dataclasses.fields(ProviderSettings)})
         cfg = self.load(data)
-        for key in fields - {"providers", "forbidden_email_markers"}:
+        for key in fields - {"providers", "forbidden_email_markers", "secrets_allowed_in"}:
             with self.subTest(key=key):
                 self.assertEqual(getattr(cfg, key), data[key])
-        self.assertEqual(cfg.forbidden_email_markers, ("corp.example",))
+        self.assertEqual((cfg.forbidden_email_markers, cfg.secrets_allowed_in), (("corp.example",), ("tests/keys", "*.pem")))
+        self.assertEqual(as_told(cfg.repo_root, json.loads(json.dumps(told_of(cfg)))), cfg)
         self.assertEqual(dataclasses.asdict(cfg.providers["claude"]), {**providers["claude"], "home_dir": ""})
         self.assertEqual(dataclasses.asdict(cfg.providers["codex"]), {**providers["codex"], "config_dir": ""})
 

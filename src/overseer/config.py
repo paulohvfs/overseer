@@ -122,6 +122,7 @@ class OverseerConfig:
     rate_limit_cooldown_seconds: float = 1800.0
     max_consecutive_failures: int = 2
     forbidden_email_markers: Tuple[str, ...] = ()
+    secrets_allowed_in: Tuple[str, ...] = ()  # files, folders and patterns
     decisions_dir: str = ""
     decisions_port: int = 4789
     agent_files: Dict[str, str] = dataclasses.field(default_factory=dict)
@@ -239,10 +240,10 @@ def _parse_agent_files(root: pathlib.Path, data: Dict[str, Any]) -> Dict[str, st
     return {role: _inside_repo(root, f"agent_files.{role}", path.strip()) for role, path in files.items()}
 
 
-def _parse_email_markers(data: Dict[str, Any]) -> Tuple[str, ...]:
-    raw = data.get("forbidden_email_markers", [])
+def _as_texts(data: Dict[str, Any], key: str) -> Tuple[str, ...]:
+    raw = data.get(key, [])
     if not isinstance(raw, list) or not all(isinstance(m, str) for m in raw):
-        raise ConfigError(f"`forbidden_email_markers` must be a list of strings, got {raw!r}")
+        raise ConfigError(f"`{key}` must be a list of strings, got {raw!r}")
     return tuple(m.strip() for m in raw if m.strip())
 
 
@@ -263,7 +264,8 @@ def told_of(config: OverseerConfig) -> Dict[str, Any]:
 
 def as_told(repo_root: pathlib.Path, told: Mapping[str, Any]) -> OverseerConfig:
     providers = {name: ProviderSettings(**settings) for name, settings in told["providers"].items()}
-    return OverseerConfig(repo_root=repo_root, **{**told, "providers": providers, "forbidden_email_markers": tuple(told["forbidden_email_markers"])})
+    lists = {name: tuple(told[name]) for name in ("forbidden_email_markers", "secrets_allowed_in") if name in told}  # an older version does not tell all
+    return OverseerConfig(repo_root=repo_root, **{**told, "providers": providers, **lists})
 
 
 def load_config(repo_root: pathlib.Path) -> OverseerConfig:
@@ -302,7 +304,8 @@ def load_config(repo_root: pathlib.Path) -> OverseerConfig:
         verify_timeout_seconds=int(_as_number(data, "verify_timeout_seconds", 1800, minimum=1)),
         rate_limit_cooldown_seconds=_as_number(data, "rate_limit_cooldown_seconds", 1800.0, minimum=0),
         max_consecutive_failures=int(_as_number(data, "max_consecutive_failures", 2, minimum=1)),
-        forbidden_email_markers=_parse_email_markers(data),
+        forbidden_email_markers=_as_texts(data, "forbidden_email_markers"),
+        secrets_allowed_in=_as_texts(data, "secrets_allowed_in"),
         decisions_dir=_inside_repo(root, "decisions_dir", _as_text(data, "decisions_dir")),
         decisions_port=int(_as_number(data, "decisions_port", 4789, minimum=1, maximum=65535)),
         agent_files=_parse_agent_files(root, data),

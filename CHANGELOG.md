@@ -10,6 +10,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - `overseer variables hide 'WORK_*'` keeps variables of your terminal from the agents, such as the keys of other work. Agents get what the terminal of the panel has, in every project and for as long as the panel is open. [What agents get from your terminal](docs/safety.md#what-agents-get-from-your-terminal)
 
 - When the review sends a story back three times in a row, an agent that neither built nor reviewed it finds out why. It says how to go on, gives the story to another agent, takes out a fault that was there before, or asks you, with the answers and the one that it would take. It approves nothing, and does this once for each story: when the story comes back again, it waits for you. The panel only told you that the work came back, and you had to find out why. [When it keeps coming back](docs/stories.md#comments)
+- Keys and passwords do not get into a commit or to the remote. Before Overseer commits what an agent did, it looks for what looks like a private key, or a key of a service such as AWS, GitHub, Google or Stripe, and an agent takes it out. Before a push it looks through every commit that would go up, also yours, and refuses the push when one has a key. A story waits for you then, and the others go on. You get the file and the line, never the value. `secrets_allowed_in` names the files where one may be. [What it pushes](docs/safety.md#what-it-pushes)
 
 ### Changed
 

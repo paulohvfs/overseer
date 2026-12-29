@@ -115,6 +115,8 @@ When a value is missing, or the goal names several tasks ("tasks 2 and 3", "task
 
 **Git identity.** With `forbidden_email_markers` (e.g. `["work-domain.com"]`), Overseer refuses to run, commit, or push when the Git identity matches a marker, or when Git cannot tell it.
 
+**Keys and passwords.** Overseer commits and pushes nothing that has [what looks like a key](safety.md#what-it-pushes). `secrets_allowed_in` names where one may be: files, folders, and patterns, such as `["tests/keys", "app/google-services.json", "*.pem"]`. `["*"]` turns the search off. It counts from the next run on.
+
 ## Mistakes in the file
 
 Invalid JSON, a repeated or unknown key, an unknown provider, a value of the wrong type (`"auto_push": "false"`), a file that cannot be read, or having both file names stops Overseer with an error instead of silently falling back to the defaults.

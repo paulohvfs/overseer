@@ -36,6 +36,7 @@ from .decisions import DecisionStore, Snapshot, _question_digest, ends_there, en
 from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .hands import WRITES_AT_ONCE, hand_roots, told_by
 from .history import Presence, done_since
+from .leaks import PATCH, Found, found_in, in_short
 from .live import LIVE_NAME, LiveStatus, QueuedPrompt, load_tuning, read_json, send_request, take_requests
 from .messages import HOW_TO_REPLY, MessageGone, Messages, as_instruction, replies_in
 from .preflight import PreflightReport, build_provider_env, email_of, forbidden_marker, identity_problem, run_preflight
@@ -120,7 +121,9 @@ QUOTA_LOOK_SECONDS = 600.0
 BACK_MARGIN_SECONDS = 5.0  # after a limit starts again
 BROKEN_SECONDS = 600.0  # that the others go before an agent whose program ended without an answer
 LOOK_TRIES = 2  # for an agent to say in a form that can be read why a story keeps coming back
-HOOK_TRIES = 2  # for an agent to fix what a hook of the repository found, before somebody has to look
+HOOK_TRIES = 2  # for an agent to fix what a hook of the repository found, or to take out a key, before somebody has to look
+LOOKED_THROUGH = 500  # files or commits that git shows at once
+NO_SECRET = "If it is none, name the file in `secrets_allowed_in` of `overseer.json`"
 FRUITLESS_REST_SECONDS = 1800.0
 MAX_REST_SECONDS = 7200.0  # when agents wait for the user: an answer ends the rest, and until then a round finds nothing new
 WAIT_TICK_SECONDS = 5.0
@@ -303,6 +306,10 @@ def _name_paths(paths: List[str], limit: int = 5) -> str:
     return f"{shown} (+{len(paths) - limit} more)" if len(paths) > limit else shown
 
 
+def _in_parts(names: List[str]) -> Iterator[List[str]]:
+    return (names[n : n + LOOKED_THROUGH] for n in range(0, len(names), LOOKED_THROUGH))
+
+
 def _named_tasks(text: str) -> List[str]:
     """The different task numbers a text names ("task 2", "tarefas 1 a 3"), in their order. Of a range, its ends;
     and "…" when it speaks of several and only one number was understood."""
@@ -388,7 +395,9 @@ class Overseer:
         self._story: Optional[StoryTurns] = None  # the one that is being built, in a run that goes story by story
         self._goes_into = ""  # the published branch that its pull request goes into
         self._trouble = ""  # the last thing that went wrong, as the user was told
-        self.refused: Optional[str] = None  # what a hook of the repository said when it did not let the last commit through
+        self.refused: Optional[str] = None  # what a hook of the repository said when it did not let the last commit through, or what that would have given away
+        self._keys: List[Found] = []  # the keys and passwords because of which that commit was not made
+        self.leak = ""  # why the last push did not happen, when it would have published one. Another try does not help then
         self.fix_waits = False  # what the checks or the review found waits for an agent that can fix it
         self.fix_asks = ""  # what the agent that fixes the story needs the user for
         self._push_said = ""  # by the server, on the last push
@@ -1746,6 +1755,24 @@ class Overseer:
                     return f"commit {commit[:7]} has the {who} email '{email}', which matches forbidden marker '{marker}'"
         return ""
 
+    def _keys_in_commits(self, commits: List[str]) -> Optional[List[Found]]:
+        """What looks like a key or a password in any of these commits, also when a later one takes it out again. None when git does
+        not show them."""
+        return self._look_through(self._git_bytes("-c", "core.quotePath=false", "diff-tree", "--stdin", "-r", "--root", "--cc", *PATCH, stdin="".join(f"{sha}\n" for sha in some).encode()) for some in _in_parts(commits))
+
+    def _keys_in_files(self, paths: List[str]) -> Optional[List[Found]]:
+        """The same in what a commit of these files would add. Git knows the new ones already."""
+        base = self.head_sha() or self._git("hash-object", "-t", "tree", "--stdin")[1]  # before the first commit, the empty tree
+        return self._look_through(self._git_bytes("-c", "core.quotePath=false", "--literal-pathspecs", "diff", *PATCH, base, "--", *some) for some in _in_parts(paths))
+
+    def _look_through(self, shown: Iterable["subprocess.CompletedProcess[bytes]"]) -> Optional[List[Found]]:
+        found: List[Found] = []
+        for patch in shown:
+            if patch.returncode != 0:
+                return None
+            found += found_in(patch.stdout.decode("utf-8", "replace"), self.config.secrets_allowed_in)
+        return found
+
     def _push_options(self) -> List[str]:
         """Overrides the settings that would publish more than the commit: tags, and commits of submodules,
         of which a review sees only the id. The latter are refused instead of left out, because the commit
@@ -1760,11 +1787,18 @@ class Overseer:
         upstream or the default branch as the target would publish unmerged work. It is the approved commit
         that goes up, by its id: HEAD may have moved since."""
         remote, ref = self._push_remote(branch), f"{BRANCH_PREFIX}{branch}"
+        self.leak = ""
         if remote:
             going = self._rev_list([sha], "--not", f"--remotes={remote}")
             refusal = self._destination_problem(ref, remote) or self._refusal(sha, ref, going)
+            if not refusal:
+                keys = None if going is None else self._keys_in_commits(going)
+                if keys:
+                    self.leak = f"{in_short(keys)}. Take it out of the commits too, because a push publishes them all. {NO_SECRET}"
+                refusal = self.leak or ("git does not show what this push would publish, and that is looked through for keys and passwords" if keys is None else "")
             if refusal:
-                self._emit(format_notice(f"Not pushed: {refusal}", kind="error", more=f"{sha[:7]} stays here, and the run stops", color=color))
+                others_go_on = self.leak and self._story_loop and self._story_loop.by_pull
+                self._emit(format_notice(f"Not pushed: {refusal}", kind="error", more=f"{sha[:7]} stays here{'' if others_go_on else ', and the run stops'}", color=color))
                 return False
             made = set(self.store.get_agent_commits())
             others = [commit for commit in going or [] if commit not in made.union(self._other_worktrees().get("agent_commits", []))]
@@ -3113,9 +3147,17 @@ class Overseer:
         folder = self.repo_root / self._git("rev-parse", "--git-path", "hooks")[1]
         return any(os.access(folder / name, os.X_OK) for name in ("pre-commit", "prepare-commit-msg", "commit-msg"))
 
-    def _fix_for_the_hook(self, message: str) -> str:
-        """What an agent is asked when a hook did not let the commit with this message through."""
+    def _fix_to_commit(self, message: str) -> str:
+        """What an agent is asked when a hook did not let the commit with this message through, or when it has a key or a password."""
         said = (self.refused or "").strip()
+        if self._keys:
+            return (
+                f"Your work was not committed, because it has what looks like a key or a password:\n{said}\n"
+                "Take it out of the files, and have the program read it from its environment or from a file that Git ignores. In a test or an example, write something that nobody can take for a real one, "
+                "or have the test make one while it runs. Do not split or encode it to get it through. Do not repeat its value, neither in your answer nor in another file. "
+                "Leave edits in the working tree (do NOT run git commit/push). "
+                f"When it has to be there because it is public, leave it as it is and say so: whether it may stay is up to the user. Return with `Suggested commit: <message>`{f', such as `{message}`' if message else ''}."
+            )
         return (
             "A hook of this repository did not let `git commit` through. " + (f"It said:\n```\n{said[-4000:]}\n```\n" if said else "It said nothing, so read the hook. ")
             + "Fix the root cause, not the hook, and leave edits in the working tree (do NOT run git commit/push). Your work is still there, not committed. "
@@ -3137,8 +3179,9 @@ class Overseer:
         """Commits the paths the agents changed and nothing else: whatever else is uncommitted, staged
         or not, stays as it is. Returns HEAD, "" when auto-commit is off, or None when the commit failed, or
         one has files of the user: nothing may be reviewed or pushed then, and the caller has to pause. When a hook did not let it
-        through, `refused` has what it said, and with `goes_back` an agent gets that instead of the user."""
-        self.refused = None
+        through, or when the commit would have a key or a password, `refused` has what was said, and with `goes_back` an agent gets
+        that instead of the user. What is put aside `past_hooks` is not looked through: it stays here, and is taken apart later."""
+        self.refused, self._keys = None, []
         if self._took_user_files:
             return None
         if not self.config.auto_commit:
@@ -3181,6 +3224,17 @@ class Overseer:
         problem = self._identity_problem()
         if problem:
             failed("git commit", problem)
+            return None
+        keys = [] if past_hooks else self._keys_in_files(paths)
+        if keys is None:
+            failed("git diff", "it does not show what the commit would have, and that is looked through for keys and passwords")
+            return None
+        if keys:
+            self.refused, self._keys = "\n".join(f"- {key}" for key in keys[:20]), keys
+            if goes_back:
+                self._emit(format_notice(f"Not committed: {in_short(keys)}. It goes back to an agent", kind="warn", about="back", color=color))
+            else:
+                failed("git commit", f"{in_short(keys)}. {NO_SECRET}")
             return None
         left_index = [path for path in paths if status[path] == "D?"]
         dropped = self._only_left_the_index(left_index, set(paths))
@@ -3446,7 +3500,7 @@ class Overseer:
         message = extract_suggested_commit(outcome.response_text) or message
         sha = self._commit_tree(f"Suggested commit: {message}" if message else outcome.response_text, step, color=color, goes_back=hook_tries > 0)
         if sha is None and self.refused is not None and hook_tries > 0:
-            return self._fix(self._fix_for_the_hook(message), "implement", step, by=by, color=color, hook_tries=hook_tries - 1, message=message)
+            return self._fix(self._fix_to_commit(message), "implement", step, by=by, color=color, hook_tries=hook_tries - 1, message=message)
         # Without a commit the last one is the one that was not approved: it must not pass for the fix.
         return None if sha is None else Fixed(outcome, sha)
 
@@ -3959,7 +4013,7 @@ class Overseer:
                         new_sha = self._commit_tree(outcome.response_text, step, color=color, goes_back=True)
                         if new_sha is None and self.refused is not None:
                             message = extract_suggested_commit(outcome.response_text)
-                            mended = self._fix(self._fix_for_the_hook(message), "implement", step, by=writers(), color=color, hook_tries=HOOK_TRIES - 1, message=message)
+                            mended = self._fix(self._fix_to_commit(message), "implement", step, by=writers(), color=color, hook_tries=HOOK_TRIES - 1, message=message)
                             if mended:
                                 new_sha, impl_provider = mended.sha, mended.outcome.provider or impl_provider
                                 outcome.steers.extend(mended.outcome.steers)

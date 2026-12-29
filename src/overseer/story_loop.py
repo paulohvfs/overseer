@@ -645,7 +645,9 @@ class StoryLoop:
                 following.fixes = watch.fixes
                 self._line_up(following)
                 continue
-            if moved:
+            if moved and self.o.leak:
+                watch.sha, watch.verdict = moved["built"], Verdict(ASIDE, f"Its branch has {self.o.leak}")
+            elif moved:
                 watch.sha, self._send_after = moved["built"], time.monotonic() + SEND_AGAIN_SECONDS
             self._line_up(watch)
             return
@@ -2082,7 +2084,7 @@ class StoryLoop:
         if self._github:
             sent = self._send(story)
             if not sent:
-                return "stopped", None
+                return self._not_sent(story), None
             watch = self._watch(sent, comments)
             watch.fixes = fixes
             begins = self._begins(watch)
@@ -2090,7 +2092,7 @@ class StoryLoop:
                 return self._leave_to_ci(watch, begins), None
             return self._judge(sent, watch)
         if not self._pushed(story):
-            return "stopped", None
+            return self._not_sent(story), None
         link = link_in(o._push_said)
         self.book.update(story["id"], status="ready", stage="merge", pr={"number": 0, "url": link})
         self._tell(f"“{story['title']}” is ready for you: {link or f'open a pull request for {branch}'}", "ok", about="push")
@@ -2104,10 +2106,14 @@ class StoryLoop:
     def _pushed(self, story: Story, *, waits: bool = True) -> bool:
         o = self.o
         while not o._push(story["built"], story["branch"], color=supports_color(o.out)):
-            if not waits or not self._again_later("The push did not get through"):
+            if o.leak or not waits or not self._again_later("The push did not get through"):
                 return False
         o.loop_failed = False
         return True
+
+    def _not_sent(self, story: Story) -> str:
+        """What becomes of a story that did not get to the remote. With a key or a password in its commits it waits for the user, and the others go on."""
+        return "aside" if self.o.leak and self._set_aside(story, f"Its branch has {self.o.leak}", []) else "stopped"
 
     def _send(self, story: Story, *, waits: bool = True) -> Optional[Story]:
         """Pushes it, and opens its pull request. None when that did not work. With `waits` it is tried again for as long as the run goes on."""

@@ -87,6 +87,14 @@ On a detached `HEAD`, without a remote, or when the push fails, the loop pauses 
 
 When an agent switches branches, only a branch that did not exist before, here or on the remote, gets the push; for any other, the approved commit stays local until you run the loop on that branch.
 
+**Keys and passwords stay here.** Before Overseer commits what an agent did, it looks through the new lines for what looks like a key: a private key, or one of AWS, GitHub, GitLab, Google, Slack, Stripe, npm, PyPI, Hugging Face, SendGrid, OpenAI or Anthropic. If there is one, nothing is committed, and an agent takes it out. After two tries it waits for you.
+
+Before a push it looks through every commit that would go up, also yours and those that an agent made by itself. It refuses the push when one of them has a key, also when a later commit took it out, because a push publishes them all. A story waits for you then, and the others go on.
+
+You get the file and the line, never the value. A password that somebody made up has no such form, so only the reviewer looks for those. Files that are not text are not looked through, and neither are messages of commits.
+
+When what it found is no secret, such as the key of a web app that everybody may see, [name the file](configuration.md#commits-and-pushes).
+
 **The gate is not a security boundary.** Agents run as you, with your credentials, and can run `git push` themselves.
 
 **Pull requests** are only for runs that go [story by story](stories.md#how-they-are-delivered), and only if you choose them. Overseer then pushes to branches of its own (`overseer/…`), and opens the pull request with your GitHub CLI, in your name. It merges only if you choose that too: exactly the commit that was approved, after CI passed, and never around the rules of the repository. A branch that was merged is deleted, here and on GitHub.
