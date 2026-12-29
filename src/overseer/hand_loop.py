@@ -32,9 +32,10 @@ FETCH_AGAIN_SECONDS = 3.0
 class HandLoop(StoryLoop):
     """Its base is not checked out here but in the project, so between two stories HEAD is on no branch."""
 
-    def __init__(self, overseer: "Overseer", *, story: int, base: str, remote: str, project: DecisionStore) -> None:
+    def __init__(self, overseer: "Overseer", *, story: int, base: str, remote: str, project: DecisionStore, upon: Optional[Dict[str, Any]] = None) -> None:
         super().__init__(overseer)
         self._number, self._base, self._remote, self._project = story, base, remote, project
+        self._upon = upon  # the story that this one needs and that is not merged yet, with its commit
         self.came = ""  # what became of the story, as the run counts it
         self.by_pull = self._merges = True
 
@@ -74,6 +75,9 @@ class HandLoop(StoryLoop):
         self._tell(f"“{story['title']}” is built, and goes to the others that wait for their checks", "ok", about="story")
         return ("later" if self._home() else "stopped"), None
 
+    def _before(self, story: Story) -> Optional[Story]:
+        return None
+
     def _open_at_home(self) -> List[Dict[str, Any]]:
         """HEAD stays on the commit of the story, so what is open here says nothing of the project: a question that only the
         story has would lose its choices, and the story would go on without an answer."""
@@ -88,6 +92,9 @@ class HandLoop(StoryLoop):
         return super()._answered_meanwhile(story, turns, opened)
 
     # --- Its branch
+
+    def _goes_on_top_of(self) -> Optional[Tuple[int, str]]:
+        return (self._upon["story"], self._upon["sha"]) if self._upon else None
 
     def _home(self, *, update: bool = False) -> bool:
         o, here = self.o, self.o.current_branch()
@@ -125,7 +132,7 @@ def work(overseer: "Overseer", told: Dict[str, Any]) -> int:
         overseer.session.set_pinned_provider(str(told["pinned"]))
     decisions, theirs = overseer.decisions, DecisionStore(project, decisions_dir=overseer.config.decisions_dir)
     loops: List[HandLoop] = []
-    overseer.story_loop = lambda o: loops.append(HandLoop(o, story=int(told["story"]), base=str(told["base"]), remote=str(told["remote"]), project=theirs)) or loops[-1]
+    overseer.story_loop = lambda o: loops.append(HandLoop(o, story=int(told["story"]), base=str(told["base"]), remote=str(told["remote"]), project=theirs, upon=told.get("upon"))) or loops[-1]
     decisions.take_from(theirs, items=_is_ignored(overseer, decisions.items_path), answers=_is_ignored(overseer, decisions.answers_path))
     try:
         overseer.run_autonomous_loop(always=True, stories=True, draw_header=False)

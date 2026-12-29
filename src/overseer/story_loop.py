@@ -53,6 +53,7 @@ from .stories import (
     done_when_in,
     epic_of,
     goal_of,
+    held_by,
     held_up,
     ideas_in,
     is_blank,
@@ -703,7 +704,7 @@ class StoryLoop:
             self._drop_landed()
             self._follow_base()
             self._settle()
-            self.book.put_back()
+            self.book.put_back(self._hands.stories)
             self._drop_landed()  # one that needs another story first is not looked at any more either
             self._seen = self.book.stamp(), answers  # before the reading: what the user does from now on is news
             if self._aside >= MAX_ASIDE and not self._hands.busy:  # what they build now still comes in
@@ -832,21 +833,48 @@ class StoryLoop:
         return found
 
     def _for_a_free_hand(self) -> Tuple[Optional[Tuple[int, Story]], Tuple[int, List[Story]]]:
-        """Besides, when each of the others waits for one that is not done: how many do, and for which."""
+        """Besides, when none of the others can begin yet: how many wait, and for which."""
         book, busy = self.book.read(), self._hands.busy
         if book["changes"] or self._hands.starting():  # it is not known yet which agent works there, and the next one is to be another
             return None, (0, [])
         wanted = self._places() if self._several() else 1
-        begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy]), None)
+        below = [number for number, _ in self._to_build_on()]
+        begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy] and self._can_go_on(book, s, below)), None)
         if begun:
             return (begun["hand"], begun) if len(busy) < wanted else None, (0, [])
         if wanted < 2 or len(busy) >= wanted or self._aside >= MAX_ASIDE:
             return None, (0, [])
-        story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
+        ahead = [*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))]
+        # One that needs no other goes first: what is under a story may change, and that is more work for it.
+        story = self.book.next(ahead=ahead) or self.book.next(ahead=ahead, under=below)
         if story and self._too_many_wait(story):
             self._tell_what_holds()
             return None, (0, [])
-        return ((self._hands.free(), story), (0, [])) if story else (None, held_up(book))
+        return ((self._hands.free(), story), (0, [])) if story else (None, held_up(book, below))
+
+    def _to_build_on(self) -> List[Tuple[int, str]]:
+        """The stories in the line that a hand can build on, each with its commit, the last one first. Not one that goes back to an
+        agent, nor what is on top of that."""
+        line, found = self._line.open, []
+        watched = {watch.story: watch for watch in line}
+        for number in reversed(self._under_the_next(line)):
+            watch = watched.get(number)
+            sha = watch.sha if watch else self._read(number)["built"]
+            if not sha or (watch and self._fails(watch)):
+                break
+            found.append((number, sha))
+        return found[::-1]
+
+    @staticmethod
+    def _fails(watch: PullWatch) -> bool:
+        """Whether it does not get through as it is, also when the run has not taken it up again yet."""
+        checks, verdict = watch.checks, watch.verdict
+        return bool(watch.back or watch.stuck or (verdict and verdict.result not in (PASSED, MERGED)) or (checks and (checks.failure or checks.state in (copy_checks.FAILED, copy_checks.STOPPED))))
+
+    @staticmethod
+    def _can_go_on(book: Mapping[str, Any], story: Story, below: List[int]) -> bool:
+        """Whether what was begun in a hand has what it needs: its branch has the work of the others, or they are done or in the line."""
+        return bool(story["branch"] and story["status"] == "doing") or set(below).issuperset(held_by(book, story))
 
     def _places(self) -> int:
         """How many may build now: as many as the user chose, and one more while a free agent works and another one, which has quota
@@ -942,6 +970,10 @@ class StoryLoop:
         if not found:
             return True
         number, story = found
+        needs = [] if story["branch"] else held_by(self.book.read(), story)
+        upon = next(({"story": below, "sha": sha} for below, sha in self._to_build_on() if below in needs), None)
+        if needs and not upon:  # it was merged just now, or goes back to an agent
+            return True
         try:
             if not waits and o._git("fetch", "--no-tags", self._remote, self._base, timeout=60)[0] != 0:
                 return False
@@ -950,7 +982,7 @@ class StoryLoop:
                     return False
             with o._spinner("", "A worktree for one more agent") if waits else contextlib.nullcontext():
                 self._hands.begin(
-                    number, story["id"], o._git("rev-parse", "--verify", f"{self._there}^{{commit}}")[1], of=self.book.read()["agents"], settings=told_of(o.config), base=self._base, remote=self._remote, no_review=o.no_review,
+                    number, story["id"], o._git("rev-parse", "--verify", f"{self._there}^{{commit}}")[1], of=self.book.read()["agents"], settings=told_of(o.config), base=self._base, remote=self._remote, no_review=o.no_review, upon=upon,
                     cooldowns=o.store.get_cooldowns(o._now()), pinned=str(o.session.load().get("pinned_provider") or ""),
                 )  # fmt: skip
         except CopyProblem as exc:
@@ -1979,15 +2011,19 @@ class StoryLoop:
             o.store.set_agent_paths(o._dirty_agent_paths(), o.head_sha(), o.store.get_agent_signatures())
         return True
 
+    def _goes_on_top_of(self) -> Optional[Tuple[int, str]]:
+        """The story that a new one begins on, and its commit."""
+        line = self._line.open if self._on_top() else []
+        behind = self._waits_after(line)
+        return (behind[-1]["id"], behind[-1]["built"]) if behind else (line[-1].story, line[-1].sha) if line else None
+
     def _on_branch(self, story: Story) -> bool:
         o, self._in_the_way = self.o, []
         if story["branch"] and o._git("rev-parse", "--verify", "--quiet", f"refs/heads/{story['branch']}^{{commit}}")[0] == 0:
             return o.current_branch() == story["branch"] or self._switch("--no-guess", story["branch"], for_story=True)
         if not self._home():
             return False
-        line = self._line.open if self._on_top() else []
-        behind = self._waits_after(line)
-        ahead = (behind[-1]["id"], behind[-1]["built"]) if behind else (line[-1].story, line[-1].sha) if line else None
+        ahead = self._goes_on_top_of()
         while not ahead and not self._catch_up():
             if o.loop_failed or not self._again_later(f"{self._remote} does not answer"):
                 return False

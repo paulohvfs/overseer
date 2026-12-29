@@ -650,6 +650,9 @@ class TestTheBook(BookCase):
         self.assertEqual(held(), (0, []))  # B can begin
         self.book.update(b["id"], status="doing")
         self.assertEqual(held(), (1, ["B", "D"]))
+        self.assertEqual(stories.held_up(self.book.read(), [b["id"], d["id"]]), (0, []))  # C can begin on top of both
+        self.book.update(a["id"], status="doing")
+        self.assertEqual([s["title"] for s in stories.held_up(self.book.read(), [a["id"]])[1]], ["B", "D"])  # B is built on A meanwhile, and only B is waited for
 
     def test_a_story_as_a_goal(self) -> None:
         [story] = self.plan(planned("A"))

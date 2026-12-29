@@ -19,6 +19,7 @@ from overseer import costs, hand_loop, hands, history, live, orchestrator, panel
 from overseer.config import told_of
 from overseer.decisions import DecisionStore, _question_digest
 from overseer.providers import ProviderResult
+from overseer.pull_watch import FAILED, PASSED, Verdict
 from overseer.quotas import ProviderQuota, WindowQuota
 from overseer.state import _pid_alive
 from overseer.stories import questions_of, slug
@@ -686,6 +687,133 @@ class TestHands(HandCase):
         self.go(always=True)
         self.assertEqual(self.status(), {PIER: "done", BELL: "done"}, self.h.notices())
         self.assertEqual(self.built(), [PIER, BELL])
+
+    def in_a_row(self, *titles: str) -> List[int]:
+        """Each of these needs the one before it."""
+        self.plans = []
+        self.book.choose(agents=1)
+        self.book.choose(way="stories")
+        numbers = [self.book.add(title)["id"] for title in titles]
+        for number, before in zip(numbers[1:], numbers):
+            self.book.update(number, after=[before])
+        self.book.choose(agents=2)
+        return numbers
+
+    def checks_wait(self, *, passes: str = "true") -> Tuple[pathlib.Path, pathlib.Path]:
+        """Those of the pier alone wait for the second of these files, and make the first one when they begin."""
+        begun, go_on = self.h.root / "begun", self.h.root / "go-on"
+        self.checks(f"if [ -e light-the-pier.txt ] && [ ! -e ring-the-bell.txt ] && [ ! -e mended.txt ]; then touch {begun}; {until_there(go_on)}; fi; {passes}")
+        self.addCleanup(go_on.touch)
+        return begun, go_on
+
+    def test_a_story_begins_on_top_of_the_one_it_needs_while_that_is_checked(self) -> None:
+        pier, bell = self.in_a_row(PIER, BELL)
+        begun, go_on = self.checks_wait()
+        seen: List[object] = []
+
+        def rings(h: Harness, _prompt: str) -> None:
+            now = self.book.read()["stories"]
+            seen.append((begun.exists(), self.status()[PIER], (h.repo / "light-the-pier.txt").exists(), h.repo != self.h.repo, now[1]["upon"]["story"], now[1]["upon"]["sha"] == now[0]["built"]))
+            go_on.touch()
+
+        self.when[BELL] = rings
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual(seen, [(True, "doing", True, True, pier, True)], self.h.notices())
+        self.assertEqual(self.built(), [PIER, BELL])
+        first, second = (re.search(r"Review the commits `(\w+)\.\.(\w+)`", text) for text in self.h.review_prompts())
+        self.assertTrue(first and second and second[1] == first[2], self.h.review_prompts())  # only what it adds to the first
+        self.assertEqual(git(self.h.origin, "log", "--format=%s", "-2", "main").splitlines(), [BELL, PIER])
+
+    def test_when_the_one_under_it_is_fixed_it_gets_that_without_an_agent(self) -> None:
+        self.in_a_row(PIER, BELL)
+        _, go_on = self.checks_wait(passes="[ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
+        fixed, places = [], []
+
+        def lights(h: Harness, prompt: str) -> None:
+            if "the checks do not pass" in prompt:
+                places.append(h.repo)
+                self.mend(h)
+
+        def rings(_h: Harness, _prompt: str) -> None:
+            go_on.touch()
+            fixed.append(wait_for(lambda: self.status()[PIER] == "done", 60))
+
+        self.when = {PIER: lights, BELL: rings}
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((self.built(), fixed, len(places), self.h.repo in places), ([PIER, BELL, PIER], [True], 1, False), self.h.notices())
+        self.assertTrue({"light-the-pier.txt", "mended.txt", "ring-the-bell.txt"}.issubset(self.h.origin_files()))
+
+    def test_nothing_begins_on_top_of_one_that_does_not_get_through(self) -> None:
+        pier, bell, lamp = self.in_a_row(PIER, BELL, LAMP)
+        loop = story_loop.StoryLoop(self.h.ov)
+        loop._merges = True
+        shas = {pier: "a" * 40, bell: "b" * 40}
+
+        def below(**second: Any) -> List[int]:
+            passes = {"back": "", "stuck": False, "verdict": None, "checks": mock.Mock(state="running", failure=""), "landed": ""}
+            loop._line._all = [mock.Mock(story=pier, upon=0, sha=shas[pier], **passes), mock.Mock(story=bell, upon=pier, sha=shas[bell], **{**passes, **second})]
+            found = loop._to_build_on()
+            self.assertEqual(found, [(number, shas[number]) for number, _ in found])
+            return [number for number, _ in found]
+
+        self.assertEqual(below(), [bell, pier])
+        self.assertEqual(below(verdict=Verdict(PASSED)), [bell, pier])
+        for wrong in ({"back": "CI does not pass"}, {"stuck": True}, {"verdict": Verdict(FAILED)}, {"checks": mock.Mock(state="failed", failure="")}, {"checks": mock.Mock(state="waiting", failure="exit code 1")}):
+            self.assertEqual(below(**wrong), [pier], wrong)
+        self.book.update(lamp, status="ready")  # GitHub leaves one to the user, which may take long
+        self.assertEqual(below(), [])
+
+    def test_one_on_top_of_a_story_that_needs_the_user_is_built_and_waits_with_it(self) -> None:
+        self.in_a_row(PIER, BELL)
+        _, go_on = self.checks_wait(passes="[ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
+        shown: List[str] = []
+
+        def rings(_h: Harness, _prompt: str) -> None:
+            go_on.touch()
+            self.assertTrue(wait_for(lambda: self.status()[PIER] == "waiting", 60), self.h.notices())
+            time.sleep(0.3)
+            shown.append(self.status()[BELL])
+
+        self.when[BELL] = rings
+        with mock.patch.object(story_loop, "MAX_CI_FIXES", 0):
+            self.in_background()
+            self.assertTrue(wait_for(lambda: self.status() == {PIER: "waiting", BELL: "todo"} and self.book.read()["stories"][1]["built"], 60), self.h.notices())
+            self.assertEqual((shown, self.built()), (["doing"], [PIER, BELL]))
+            self.when = {PIER: lambda h, _p: self.mend(h)}
+            self.book.reply(1, "Mend it")
+            self.assertTrue(wait_for(lambda: set(self.status().values()) == {"done"}, 60), self.h.notices())
+        self.assertEqual(self.built(), [PIER, BELL, PIER])  # the bell was right as it is
+        self.assertTrue({"mended.txt", "ring-the-bell.txt"}.issubset(self.h.origin_files()))
+
+    def test_after_a_stop_what_is_on_top_of_another_one_goes_on(self) -> None:
+        self.in_a_row(PIER, BELL)
+        _, go_on = self.checks_wait()
+        places: List[pathlib.Path] = []
+
+        def rings(h: Harness, _prompt: str) -> None:
+            places.append(h.repo)
+            if len(places) == 1:
+                self.h.ov.handle_live_line("/stop")
+                self.assertTrue(wait_for(h.ov._stop_is_requested))
+
+        self.when[BELL] = rings
+        self.go(always=True)
+        self.assertEqual(self.status(), {PIER: "doing", BELL: "doing"}, self.h.notices())
+        go_on.touch()
+        self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((len(places), len(set(places))), (2, 1))
+
+    def test_one_that_needs_no_other_goes_before_one_on_top(self) -> None:
+        self.in_a_row(PIER, BELL)
+        self.book.add(LAMP)
+        _, go_on = self.checks_wait()
+        self.when = {PIER: lambda _h, _p: self.assertTrue(wait_for(lambda: LAMP in self.built(), 30)), BELL: lambda _h, _p: go_on.touch()}
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(self.built(), [PIER, LAMP, BELL])
 
     def test_it_says_when_every_other_story_waits_for_those_under_way(self) -> None:
         self.plans = []

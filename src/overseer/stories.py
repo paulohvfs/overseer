@@ -755,12 +755,13 @@ class StoryBook:
         """Whether a story is built and only waits for another one to be merged first."""
         return any(s["status"] == "doing" and s["stage"] == "later" for s in self.read()["stories"])
 
-    def put_back(self) -> None:
-        """What was begun and cannot go on before another story does is back in the list, where it says so."""
+    def put_back(self, at_work: Collection[int] = ()) -> None:
+        """What was begun and cannot go on before another story does is back in the list, where it says so. Not those that an agent
+        is `at_work` on: it ends its story first."""
         data = self.read()
         free = _free(data)
         for story in data["stories"]:
-            if story["status"] == "doing" and story not in free and any(s["id"] in story["after"] and s["status"] not in ("doing", *CLOSED) for s in data["stories"]):
+            if story["status"] == "doing" and story["id"] not in at_work and story not in free and any(s["id"] in story["after"] and s["status"] not in ("doing", *CLOSED) for s in data["stories"]):
                 self.update(story["id"], status="todo", stage="")
 
     def wait_for_choices(self, number: int, why: str, asked: Iterable[Mapping[str, Any]] = ()) -> List[Story]:
@@ -1413,19 +1414,25 @@ def _all_before(data: Mapping[str, Any], story: Story) -> Set[int]:
     return found
 
 
-def held_up(data: Mapping[str, Any]) -> Tuple[int, List[Story]]:
-    """When each story in the list waits for another one: how many those are, and the ones that have to be done first. None
-    while one of them can begin."""
+def held_up(data: Mapping[str, Any], under: Collection[int] = ()) -> Tuple[int, List[Story]]:
+    """When each story in the list waits for another one: how many those are, and the ones that have to come first. None
+    while one of them can begin. On top of those `under` it one can, so nothing waits for them."""
     known, later = {s["id"]: s for s in data["stories"]}, _later(data)
     listed = [s for s in data["stories"] if s["status"] == "todo" and s["epic"] not in later and not _carrier(s, known)]
-    if not all(_held_by(s, known) for s in listed):
+    waits = lambda s: not set(under).issuperset(held_by(data, s))  # noqa: E731
+    if not all(map(waits, listed)):
         return 0, []
-    before: Set[int] = set().union(*(_all_before(data, s) for s in listed))
-    first = [s for s in data["stories"] if s["id"] in before and s["status"] not in CLOSED and not _held_by(s, known)]
+    before: Set[int] = set().union(*(_all_before(data, s) for s in listed)).difference(under)
+    first = [s for s in data["stories"] if s["id"] in before and s["status"] not in CLOSED and (s["status"] == "doing" or not waits(s))]
     return (len(listed), first) if first else (0, [])
 
 
-def _held_by(story: Story, known: Dict[int, Story]) -> List[int]:
+def held_by(data: Mapping[str, Any], story: Story) -> List[int]:
+    """The stories that it needs and that are not done."""
+    return _held_by(story, {s["id"]: s for s in data["stories"]})
+
+
+def _held_by(story: Story, known: Mapping[int, Story]) -> List[int]:
     return [n for n in story["after"] if n in known and known[n]["status"] not in CLOSED]
 
 
