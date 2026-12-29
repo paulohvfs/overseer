@@ -31,6 +31,11 @@ PIER, BELL, LAMP = "Light the pier", "Ring the bell", "Paint the lamp"
 BEAM = {"id": "beam", "title": "Which beam?", "options": [{"id": "white", "text": "White"}, {"id": "amber", "text": "Amber"}]}
 
 
+def until_there(path: pathlib.Path) -> str:
+    """Checks that wait for this. They give up after a minute or two: a test that fails or is stopped does not end them."""
+    return f"n=0; until [ -e {path} ] || [ $n -ge 1200 ]; do n=$((n+1)); sleep 0.05; done"
+
+
 class InProcess:
     """The program of a hand as a thread, so that its agents are functions of the test."""
 
@@ -273,7 +278,7 @@ class TestHands(HandCase):
 
     def test_failed_checks_of_a_story_with_another_one_on_top_of_it(self) -> None:
         begun, go_on = self.h.root / "begun", self.h.root / "go-on"
-        wait = f"if [ -e light-the-pier.txt ] && [ ! -e ring-the-bell.txt ]; then touch {begun}; until [ -e {go_on} ]; do sleep 0.05; done; fi"
+        wait = f"if [ -e light-the-pier.txt ] && [ ! -e ring-the-bell.txt ]; then touch {begun}; {until_there(go_on)}; fi"
         places = self.fixes(lambda h, _p: self.mend(h), checks=f"{wait}; [ ! -e light-the-pier.txt ] || [ -e mended.txt ]")
         self.when[BELL] = lambda _h, _p: self.assertTrue(wait_for(begun.exists, 60))  # it is the second one, however fast it is
         on_top = lambda: any(s["title"] == BELL and s["upon"] for s in self.book.read()["stories"])  # noqa: E731
@@ -329,7 +334,7 @@ class TestHands(HandCase):
     def test_an_agent_brings_together_what_both_changed(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         brought = self.h.root / "brought-together"
-        self.checks(f"until [ -e {brought} ]; do sleep 0.05; done")  # so that the first is not merged before
+        self.checks(until_there(brought))  # so that the first is not merged before
         met = self.together(PIER, BELL)
         again: List[str] = []
 
@@ -517,7 +522,7 @@ class TestHands(HandCase):
         self.plans = [a_plan(PIER, BELL)]
         go_on = self.h.root / "go-on"
         self.settings = {"decisions_dir": "decisions"}
-        self.checks(f"until [ -e {go_on} ]; do sleep 0.05; done")  # so that nothing is merged before
+        self.checks(until_there(go_on))  # so that nothing is merged before
         project, seen = panel.Project(self.h.repo), []
 
         def asks(h: Harness, _prompt: str) -> None:
@@ -712,7 +717,7 @@ class TestHands(HandCase):
     def test_two_built_ones_do_not_shut_out_the_one_that_has_to_go_first(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
         over = self.h.root / "the-checks-are-over"
-        self.checks(f"until [ -e {over} ]; do sleep 0.05; done")
+        self.checks(until_there(over))
         self.when[BELL] = lambda *_: self.assertTrue(wait_for(lambda: bool(self.book.read()["stories"][0]["built"]), 30))  # so the pier is the first one
         self.when[LAMP] = lambda *_: self.assertTrue(wait_for(lambda: bool(self.book.read()["stories"][1]["upon"]), 30))  # so it is the last one
         first = threading.Thread(target=self.go, kwargs={"always": True}, daemon=True)

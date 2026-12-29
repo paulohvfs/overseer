@@ -247,7 +247,7 @@ print(q.status, os.getpgid(pid) == pid)
     def test_a_signal_while_overseer_closes_does_not_spare_the_query(self) -> None:
         root = self.cache.parent.parent
         agy, told, asked = root / "agy", root / "pid", root / "asked"
-        agy.write_text(f"#!/bin/sh\ntrap 'echo > {asked}' TERM\necho $$ > '{told}.new'\nmv '{told}.new' '{told}'\nwhile :; do sleep 0.1; done\n", encoding="utf-8")
+        agy.write_text(f"#!/bin/sh\ntrap 'echo > {asked}' TERM\necho $$ > '{told}.new'\nmv '{told}.new' '{told}'\nn=0\nwhile [ $n -lt 600 ]; do n=$((n+1)); sleep 0.1; done\n", encoding="utf-8")
         agy.chmod(0o755)
         self.read(NOW, (0, agy_json(5.0, 10.0)))
         script = f"""

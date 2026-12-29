@@ -33,7 +33,7 @@ from overseer.cli import main
 sys.exit(main())
 """
 SLEEPS = "exec sleep 60"
-IGNORES_SIGTERM = "trap '' TERM\nwhile :; do sleep 1; done"
+IGNORES_SIGTERM = "trap '' TERM\nn=0\nwhile [ $n -lt 60 ]; do n=$((n+1)); sleep 1; done"  # not for ever: nobody ends it when the test is killed
 
 
 class RunningCase(unittest.TestCase):
