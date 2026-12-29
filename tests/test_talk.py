@@ -103,6 +103,19 @@ class TestTheWayToTheAgent(LiveCase):
         (entry,) = self.shown("codex")
         self.assertEqual((entry["kind"], entry["label"], entry["path"], entry["ok"]), ("edit", "Editing bell.js", "src/bell.js", True))
 
+    def test_what_codex_does_on_the_web_has_its_name_once_codex_tells_it(self) -> None:
+        self.turn(CodexAdapter, "look how a bell rings", "open https://example.com/bells", "look", "answer ok")
+        self.assertEqual(
+            [(entry["kind"], entry["label"], entry.get("query"), entry["ok"]) for entry in self.shown("codex")],
+            [
+                ("web", "Searching web: how a bell rings", "how a bell rings", True),
+                ("web", "Reading https://example.com/bells", "https://example.com/bells", True),
+                ("web", "Searching the web", None, True),
+            ],
+        )
+        log = pathlib.Path(f"{self.out}.log").read_text(encoding="utf-8")
+        self.assertEqual(log.count("▸ Searching the web\n"), 3)
+
 
 class TestTheRun(LiveCase):
     def setUp(self) -> None:

@@ -2,7 +2,8 @@
 
 `<name>.plan`, next to them, says what one does, a step to a line: `say <text>`, `run <command>`, `hear` (waits for a message,
 says that it read it, and keeps it), `deaf` (waits for one, and does not read it), `fail <message>` and `answer <text>`,
-where `{heard}` is the last message. What came in is in `<name>.heard`, one JSON text to a line."""
+where `{heard}` is the last message. Codex has `edit <file>` too, and `look <query>` and `open <url>` for the web: what those
+two were is told only at their end. What came in is in `<name>.heard`, one JSON text to a line."""
 
 from __future__ import annotations
 
@@ -111,6 +112,9 @@ for word, rest in plan:
         else:
             answer(got, turnId="turn-1")
             item("userMessage", True, clientId=got["params"]["clientUserMessageId"], content=[])
+    elif word in ("look", "open"):
+        item("webSearch", False, query="", action=None)
+        item("webSearch", True, query=rest, action={{"type": "search", "query": rest}} if word == "look" else {{"type": "openPage", "url": rest}})
     elif word == "edit":
         item("fileChange", True, changes=[{{"path": rest, "diff": "", "kind": {{"type": "update"}}}}], status="completed")
     elif word == "fail":

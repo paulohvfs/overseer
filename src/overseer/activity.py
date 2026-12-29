@@ -166,6 +166,8 @@ class TurnLog:
             self._finish(entry, bool(told["ok"]), at)
             if entry is not None and told.get("exit"):
                 entry["exit"] = told["exit"]
+            if entry is not None and told.get("label"):  # what it was is known only now
+                entry.update({k: strip_control(str(told[k])) for k in ("label", "tool", "query") if told.get(k)})
         elif self.entries and self.entries[-1]["kind"] not in TALK:
             entry = self.entries[-1]
             tool, command = str(told.get("tool") or ""), unwrap_command(str(told.get("command") or ""))

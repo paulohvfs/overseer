@@ -537,13 +537,23 @@ class CodexEvents(_Events):
         elif kind == "mcpToolCall":
             label, details = f"Running {item.get('server')} {item.get('tool')}", {"tool": str(item.get("tool") or "")}
         elif kind == "webSearch":
-            label, details = f"Searching web: {item.get('query') or ''}", {"tool": "WebSearch", "query": str(item.get("query") or "")}
+            label, details = _web_step(item)
         else:
             return []
         if ended:
             code = item.get("exitCode")
-            return [_step_note(id=name, at=at, ok=item.get("status") in (None, "completed") and code in (None, 0), exit=code or None)]
+            late = {"label": label, **details} if kind == "webSearch" and details.get("query") else {}
+            return [_step_note(id=name, at=at, ok=item.get("status") in (None, "completed") and code in (None, 0), exit=code or None, **late)]
         return [*self._say(""), f"{TOOL_MARK}{label}", _step_note(id=name, at=at, **details)]
+
+
+def _web_step(item: Dict[str, Any]) -> Tuple[str, Dict[str, str]]:
+    """What Codex does on the web. It tells what it looked for, or which page it opened, only once that is over."""
+    action = item.get("action") if isinstance(item.get("action"), dict) else {}
+    tool = "WebFetch" if action.get("type") in ("openPage", "findInPage") else "WebSearch"
+    wanted = action.get("url") if tool == "WebFetch" else action.get("query")
+    query = " ".join(str(wanted or item.get("query") or "").split())[:2000]
+    return (_tool_label(tool, {"url": query, "query": query}) if query else "Searching the web"), {"tool": tool, "query": query}
 
 
 def _iso(milliseconds: object) -> str:

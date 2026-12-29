@@ -54,6 +54,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- What Codex does on the web has a name in the panel: what it looked for, or the page that it opened. Each of these steps was only "Searching web:", with nothing after it. The terminal says "Searching the web", because Codex tells the rest only once the step is over.
 - On the overview, the day when an agent is back no longer covers its name. A day that is far off is there without the time, which its page has.
 - An agent gets nothing of the Claude Code session that Overseer was started in. It could take itself for a part of that session, and had what is needed to write to it.
 - What a review or a stopped turn left running in the background ends with it. A program that compares two versions, for example, went on after its review was given up, and took a core of the computer from the checks. A service with a session of its own, such as a database, stays. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
