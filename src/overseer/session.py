@@ -364,6 +364,11 @@ SEEN_RULE = (
     "Somebody who sees it for the first time has to understand it. These are Important issues, also when the task does not name them: something is covered that has to be seen, "
     "things cannot be told apart, or a piece is there that belongs to nothing. When you cannot look at pictures, say so."
 )
+SECURITY_RULE = (
+    "For security, look at what comes from outside and gets into a command, a query, a path or a page as it is, at an access that nobody checks, "
+    "and at a key, a password or personal data in the code, the tests or the logs. Such an issue says who can use it, and how: without that it does not send the work back. "
+    "Never repeat the value of a key or a password that you find. Name the file and the line."
+)
 
 
 def build_review_request(
@@ -426,7 +431,8 @@ def build_review_request(
         [
             "",
             "### What to answer",
-            "Check spec compliance, edge cases, and test quality, and list any Critical/Important issues.",
+            "Check spec compliance, edge cases, security, and test quality, and list any Critical/Important issues.",
+            SECURITY_RULE,
             SEEN_RULE,
             *([extra_rule] if extra_rule else []),
             "End your reply with exactly one verdict line, with nothing after it and outside any quote, list or code block: `OVERSEER_REVIEW: APPROVED` or `OVERSEER_REVIEW: REJECTED`.",

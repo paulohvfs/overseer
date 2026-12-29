@@ -14,6 +14,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- The reviewer looks at security too: what comes from outside and gets into a command, a query or a page as it is, an access that nobody checks, and keys or personal data in the code or the logs. It has to say who can use such a mistake, and how, before it sends work back for it. [Cross-review](docs/how-it-works.md#cross-review)
 - The panel and the terminal show what Devin Plan has left of its day and of its week, and it stops at your limits as the others do. Devin tells that only on its own screen, so Overseer opens it out of sight for a few seconds and reads it. That takes nothing from the plan. [What is left](docs/configuration.md#devin)
 - With several agents at the same time, an update interrupts nobody. Only the run itself changes to the new version, once the checks that run now are over. The agents go on with their turns meanwhile, and each has the new version from its next one on. All of them had to wait until the last one was through, which could take most of an hour. It works from this version on, so the update to it still waits once. [Updates](docs/panel.md#updates)
 - With more agents at the same time, failed checks are fixed in a worktree, as a conflict already is. What else is built goes on to its checks and is merged meanwhile. All of it waited until that agent was done, which could take half an hour. When the run ends in the middle of it, the next one goes on with the fix. [How they are delivered](docs/stories.md#how-they-are-delivered)
