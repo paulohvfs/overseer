@@ -15,6 +15,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Changed
 
+- A notification leaves your phone when you deal with it on the computer, or the other way round. It stayed there until you opened the panel on that device. When something else still waits, the phone shows only that, without a sound. [Alerts](docs/panel.md#alerts)
 - The reviewer looks at security too: what comes from outside and gets into a command, a query or a page as it is, an access that nobody checks, and keys or personal data in the code or the logs. It has to say who can use such a mistake, and how, before it sends work back for it. [Cross-review](docs/how-it-works.md#cross-review)
 - The panel and the terminal show what Devin Plan has left of its day and of its week, and it stops at your limits as the others do. Devin tells that only on its own screen, so Overseer opens it out of sight for a few seconds and reads it. That takes nothing from the plan. [What is left](docs/configuration.md#devin)
 - With several agents at the same time, an update interrupts nobody. Only the run itself changes to the new version, once the checks that run now are over. The agents go on with their turns meanwhile, and each has the new version from its next one on. All of them had to wait until the last one was through, which could take most of an hour. It works from this version on, so the update to it still waits once. [Updates](docs/panel.md#updates)

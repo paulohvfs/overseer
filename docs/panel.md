@@ -202,6 +202,8 @@ You get a notification on your phone or computer when a decision, a story or a p
 
 Each question comes once. While you use the panel, on any device, nothing is sent: what needs you is on the page already. A phone that was asleep hears how things are when it wakes up, and not what you have answered since.
 
+What you deal with on one device goes from the others. The old notification leaves without a sound, and when something else still waits, one with what is left takes its place.
+
 The same window shows how long the last notification took to reach this device. If that is minutes, the phone is saving battery: let the browser or the app run without restrictions in its battery settings.
 
 They come with the page closed, while `overseer panel` runs and the computer is awake. On a phone they need the `https` address.

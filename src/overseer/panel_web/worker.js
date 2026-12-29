@@ -26,7 +26,13 @@ async function tell() {
     const got = reply.ok ? await reply.json() : {};
     if (got.title) said = got;
   } catch { /* The computer is out of reach. */ }
+  if (said.quiet) { // what this device still shows was dealt with on another one
+    for (const old of await self.registration.getNotifications()) old.close();
+    if ((await self.clients.matchAll({ type: 'window' })).some((each) => each.visibilityState === 'visible')) return;
+  }
   await self.registration.showNotification(said.title, { body: said.text, tag: `overseer-${said.project}`, renotify: !said.quiet, silent: Boolean(said.quiet), icon: '/art/app-192.png', badge: '/art/badge-96.png', data: said.project });
+  // The browser wants to see one for each message, or it shows one of its own. When nothing is left, it goes away after that.
+  if (said.over) setTimeout(async () => { for (const old of await self.registration.getNotifications({ tag: 'overseer-' })) old.close(); }, 1500);
 }
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

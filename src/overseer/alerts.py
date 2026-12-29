@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from .live import keep_json, read_json, user_state_dir
 from .state import finite_number, private_dir
@@ -62,7 +62,7 @@ class Item(NamedTuple):
 
 
 # For a phone that wakes up when all is settled. The browser wants each message to show something.
-NOTHING = {"title": "Nothing needs you now", "text": "What Overseer asked has its answer already.", "project": "", "quiet": True}
+NOTHING = {"title": "Nothing needs you now", "text": "What Overseer asked has its answer already.", "project": "", "quiet": True, "over": True}
 
 
 class CannotAlert(Exception):
@@ -145,6 +145,7 @@ class Alerts:
         self._lock = threading.Lock()
         self._said: Dict[str, Any] = {}  # the last thing to tell
         self._items: List[Item] = []  # what that is made of, when it came from the projects
+        self._shown: List[Item] = []  # all that was told and the user has not dealt with, which a device may still show
         self._asked: Dict[str, float] = {}  # by the digest of the secret of a device, when it last asked
         self._took: Dict[str, float] = {}  # and how long the alert that woke it was on its way
         self.open: Set[Tuple[str, str]] = set()  # the questions without an answer, as project and key
@@ -226,14 +227,16 @@ class Alerts:
         if not self.knows(secret):
             return None
         now, device = time.time(), digest_of(secret)
-        if self._asked.get(device, 0.0) < self._said.get("at", 0.0):
+        first = self._asked.get(device, 0.0) < self._said.get("at", 0.0)
+        if first:
             self._took[device] = now - self._said["at"]
         self._asked[device] = now
         if not self._items:
-            return dict(self._said)
+            return {**NOTHING, "at": self._said["at"]} if self._said.get("quiet") else dict(self._said)
         left = [item for item in self._items if not item.key or (item.project, item.key) in self.open]
         title, text, project = in_words(left) if left else ("", "", "")
-        return {"title": title, "text": text, "project": project, "at": self._said["at"]} if left else {**NOTHING, "at": self._said["at"]}
+        # One that was off did not hear of it yet, so it is told aloud also when some of it is settled by now
+        return {"title": title, "text": text, "project": project, "at": self._said["at"], **({"quiet": True} if self._said.get("quiet") and not first else {})} if left else {**NOTHING, "at": self._said["at"]}
 
     def asked(self, endpoint: str) -> float:
         """When this device last asked, or 0 when it did not since the panel was opened."""
@@ -261,12 +264,21 @@ class Alerts:
         device came for yet is told again with it."""
         waiting = [] if self._asked and max(self._asked.values()) >= self._said.get("at", 0.0) else [item for item in self._items if not item.key or (item.project, item.key) in self.open]
         every = [*waiting, *(item for item in items if item not in waiting)]
+        self._shown += [item for item in every if item not in self._shown]
         return self.tell(*in_words(every), of=every)
 
-    def tell(self, title: str, text: str, project: str = "", *, only: str = "", of: Optional[List[Item]] = None) -> int:
+    def settle(self, asked: Collection[Tuple[str, str]]) -> None:
+        """A device goes on showing what it was told. Once the user has dealt with it, on any device, each is woken without
+        a sound, and shows what is left of it, or nothing. `asked` has the questions that are not settled, as project and key."""
+        left = [item for item in self._shown if ((item.project, item.key) in asked if item.key else self.here < item.at)]
+        if len(left) < len(self._shown):
+            self._shown = left
+            self.tell(*(in_words(left) if left else (NOTHING["title"], NOTHING["text"])), of=left, quiet=True)
+
+    def tell(self, title: str, text: str, project: str = "", *, only: str = "", of: Optional[List[Item]] = None, quiet: bool = False) -> int:
         """Wakes the devices, or only the one with this endpoint, and returns how many the services took it for."""
         self._items = of or []
-        self._said = {"title": title, "text": text, "project": project, "at": time.time()}
+        self._said = {"title": title, "text": text, "project": project, "at": self._said["at"], "quiet": True} if quiet else {"title": title, "text": text, "project": project, "at": time.time()}
         taken, trouble = 0, ""
         for device in self._devices():
             endpoint = device["endpoint"]
@@ -363,6 +375,7 @@ class Watch:
             self._before[project] = each  # one that could not be read this time stays as it was
         self._alerts.open = {(project, key) for project, each in self._before.items() for key in asks(each)}
         # Whoever did something at the panel after it happened has seen it. A question stays one until it has its answer.
+        self._alerts.settle({(project, key) for project, known in self._known.items() for key in known})
         self._held = [item for item in self._held if ((item.project, item.key) in self._alerts.open if item.key else self._alerts.here < item.at)]
         if self._held and now - self._alerts.here >= AWAY_SECONDS:
             held, self._held = self._held, []

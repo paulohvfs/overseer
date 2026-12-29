@@ -184,6 +184,7 @@ class TestWhatIsSent(AlertCase):
 class TestNews(unittest.TestCase):
     def setUp(self) -> None:
         self.told: List[Tuple[Any, ...]] = []
+        self.hushed: List[Tuple[Any, ...]] = []  # without a sound
         self.alerts = Alerts()
         self.alerts._save = lambda devices: None  # type: ignore[method-assign]
         self.alerts.tell = self.tell  # type: ignore[method-assign]
@@ -193,8 +194,11 @@ class TestNews(unittest.TestCase):
         clock.start()
         self.addCleanup(clock.stop)
 
-    def tell(self, title: str, text: str, project: str = "", *, only: str = "", of: Any = None) -> int:
-        self.alerts._items, self.alerts._said = of or [], {"title": title, "text": text, "project": project, "at": self.now}
+    def tell(self, title: str, text: str, project: str = "", *, only: str = "", of: Any = None, quiet: bool = False) -> int:
+        self.alerts._items, self.alerts._said = of or [], {"title": title, "text": text, "project": project, "at": self.alerts._said["at"] if quiet else self.now, "quiet": quiet}
+        if quiet:
+            self.hushed.append((title, text, project))
+            return 1
         self.told.append((title, text, project))
         if self.awake:
             self.alerts._asked["phone"] = self.now
@@ -244,6 +248,28 @@ class TestNews(unittest.TestCase):
         self.assertEqual(self.look(decisions={"rope/1": "Which rope?"}), [])
         self.look(answered=["rope/1"])
         self.assertEqual(len(self.look(decisions={"rope/1": "Which rope?"})), 1)
+
+    def test_what_was_dealt_with_elsewhere_goes_from_the_phone(self) -> None:
+        self.alerts._devices = lambda: [{"endpoint": HERE, "secret": alerts.digest_of(SECRET)}]  # type: ignore[method-assign]
+        nothing = (alerts.NOTHING["title"], alerts.NOTHING["text"], "")
+        self.look()
+        self.look(decisions={"a": "Which?", "b": "How?"})
+        self.alerts.ask(SECRET)
+        self.look(decisions={"b": "How?"}, answered=["a"])
+        self.assertEqual(self.hushed, [("Bay: your call", "How?", "p")])
+        self.assertTrue((self.alerts.ask(SECRET) or {})["quiet"])
+        self.look()  # the checkout is on a branch that does not have it: the question still stands
+        self.assertEqual(len(self.hushed), 1)
+        self.look(answered=["b"])
+        self.assertEqual(self.hushed[1:], [nothing])
+        self.assertEqual((self.alerts.ask(SECRET) or {})["over"], True)
+        self.look(running=False, ended="x")  # that is no question: who comes to the panel has seen it
+        self.look(running=False, ended="x")
+        self.assertEqual(len(self.hushed), 2)
+        self.alerts.is_here(0)
+        self.look(running=False, ended="x")
+        self.look(running=False, ended="x")
+        self.assertEqual(self.hushed[2:], [nothing])
 
     def test_nobody_is_called_who_is_at_the_panel(self) -> None:
         self.look()
