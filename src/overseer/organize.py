@@ -34,7 +34,7 @@ from .quotas import ProviderQuota
 from .router import select_provider
 from .state import atomic_write_json, atomic_write_text, finite_number, guard_for, owner_is_running, private_dir, process_start
 from .stories import (
-    MAX_CRITERIA, MAX_EPIC_CRITERIA, MAX_EPICS, MAX_LINE, MAX_OPTIONS, MAX_TITLE, UNFINISHED, USER, Epic, Story, StoryBook, StoryRefused, _find, _find_epic, _free_title, _join, _json_with, _long, _new, _new_epic, _news_of,
+    DRAFT_FIRST, MAX_CRITERIA, MAX_EPIC_CRITERIA, MAX_EPICS, MAX_LINE, MAX_OPTIONS, MAX_TITLE, UNFINISHED, USER, Epic, Story, StoryBook, StoryRefused, _find, _find_epic, _free_title, _join, _json_with, _long, _new, _new_epic, _news_of,
     _options, _place, _titled_text, asks_something, criteria, epic_of, one_line,
 )  # fmt: skip
 from .team import job_of, load_team
@@ -161,6 +161,7 @@ def organize_request(book: Mapping[str, Any], *, before: List[Dict[str, Any]], n
         "- `about` is for the agent who builds it without having seen this conversation, in Markdown, with the parts `## Context` (why, and what is there today), `## What to do` (what there will be and how it behaves, not how to code it) and, when somebody could expect more, `## Out of scope`. What the user said about it goes in there.",
         f"- `done_when` has 2 to {MAX_CRITERIA} sentences. Each is one thing that somebody can check by itself, with a yes or a no.",
         "- When the user has to see something before it is done, the story says what they get to see: a clip of all of it for what moves, and pictures only for what stands still.",
+        DRAFT_FIRST,
         "- `after` has the numbers of the earlier ones in this list whose result it needs, and as text those of the plan that are not finished, such as `[1, \"#12\"]`. One that needs nothing has none: it may be built at the same time as another. For a story that is changed, it takes the place of all that the story waits for now.",
         "- `asks` is a question that only the user can answer and without which this story cannot be built, such as a matter of taste, of money or of accounts. "
         f"It comes with 2 to {MAX_OPTIONS} `options`, each a whole answer in a few words, and with the number of the one that you recommend. Most stories have none, and what you can find out yourself is no question.",

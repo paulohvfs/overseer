@@ -189,6 +189,7 @@ class TestTheBook(BookCase):
         self.assertIn(f'- #{a["id"]} A (part of the epic', plan_request(self.book.read(), guide=""))
         self.assertIn('with its number as text: `[1, "#12"]`', plan_request(self.book.read(), guide=""))
         self.assertIn("what somebody who sees it for the first time understands", plan_request(self.book.read(), guide=""))
+        self.assertIn("begins with a story of its own that only makes a draft of it", plan_request(self.book.read(), guide=""))
         more = planned("C", "D", after={"D": [0]})
         more.stories[1]["before"] = [a["id"], b["id"], 99]  # one that is done, and one that never was
         c, d = self.plan(more)

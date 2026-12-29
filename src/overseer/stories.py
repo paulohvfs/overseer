@@ -61,6 +61,12 @@ MAX_WRITTEN = 5  # epics that one turn writes out
 WRITTEN_AHEAD = 4  # how many of those that are still to come say everything already
 MAX_OPTIONS = 6
 MAX_CRITERIA = 10
+DRAFT_FIRST = (  # for whoever writes stories
+    "- A motion that people notice and that somebody has to design, such as an attack, a scene or the way from one screen to another, begins with a story of its own that only makes a draft of it: "
+    "a clip of all of it at normal speed, made the quickest way with the art of the project, without a change to the product. That story asks the user at its end whether it is to move like that. "
+    "The ones that build it come after it, and one sentence of their `done_when` is that the result moves as the draft does, seen next to each other. "
+    "What only repairs a motion, or repeats one that the user approved, needs no draft."
+)
 MAX_EPIC_CRITERIA = 20
 BRANCH_FOLDER = "overseer/"
 _FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(.*?)```", re.DOTALL)
@@ -1754,6 +1760,7 @@ def plan_request(book: Dict[str, Any], *, guide: str, changes: str = "", problem
         f"- With `asks` come its `options`, from 2 to {MAX_OPTIONS}, each a whole answer in a few words, and the number of the one that you recommend (0 for none). The user picks one or answers in words. "
         "When a picture, a clip or a sound that is in the project already shows what an option is, its path goes into `media`.",
         *(["- What the epic has under what is still to decide goes into `asks` of the story that needs it first."] if whole else []),
+        DRAFT_FIRST,
         "- Do not ask now what the user can only judge later. When an earlier story prepares what there is to choose from, such as drafts, that story asks for the choice at its end, and the ones after it have no `asks` about it.",
         "- They are in the language of the guide, or in the one of the epic when the user wrote it." if epic and epic["by"] == USER else "- They are in the language of the guide.",
         *([

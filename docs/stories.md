@@ -94,6 +94,8 @@ A story has one scope: one result that can be reviewed, merged or undone without
 
 When a story changes what people see, what has to be true at its end is also about all of it together, and not only about its parts.
 
+What moves is drafted first. For a motion that somebody has to design, such as an attack, a scene or the way from one screen to another, the agents are told to make a clip of all of it before they build anything, in the quickest way, and to ask you whether it is to move like that. The clip and what made it stay in the project. Whoever builds the motion takes its times and its movement from there, and the review compares both. What only repairs a motion, or repeats one that you approved, needs no draft.
+
 Open one to read it: why it is worth doing and what is there today, what there will be, what is not part of it, and a list of what has to be true when it is done. Later it also has who built and reviewed it, and its pull request.
 
 You can edit all of it until an agent begins with it. The agent that builds a story and the one that reviews it both get your version.

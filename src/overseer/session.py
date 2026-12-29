@@ -214,6 +214,13 @@ _HOW_TO_ASK = (
     "An option after which nothing is left to do, not even to write it down, such as keeping what is there as it is, also has `\"nothing_to_do\": true`: the question ends with it, and no work is made of the answer. "
     "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. What moves is decided from a clip at normal speed that shows all of it, from before it begins until it is over, also when the task asks for pictures. Next to it goes the clip that it follows, such as a draft, when there is one. When no clip can be made, the question says why. Pictures are for what stands still, each large enough to see on a phone, and not many screens in one. Look at them as a whole before you ask: what anybody can see is wrong there, and this work brought or is to change, is fixed first."
 )
+_DRAFT_FIRST = (
+    "- A motion that people notice and that somebody has to design, such as an attack, a scene or the way from one screen to another, is not built before the user approved a draft of it. "
+    "When there is none, the draft is all that you make of it now: a clip of all of it at normal speed, made the quickest way with the art of the project, such as a page that is drawn picture by picture, without a change to the product. "
+    "Keep the clip and what made it in the project, and ask the user whether it is to move like that. "
+    "When there is one, build what it shows. Take the times and the movement from what made it, picture by picture, and watch both clips next to each other before you say that it is done: what never stands still in the draft does not stand still in yours. "
+    "What only repairs a motion, or repeats one that the user approved, needs no new draft."
+)
 _IN_A_FIX = (
     "### When it needs a choice of the user\n\n"
     "{how}\n"
@@ -331,7 +338,7 @@ def build_prompt(
                 "",
                 f"## Autonomous loop mode (step {autonomous_step})",
                 f"- Complete one concrete unit of work{'' if read_only else writing}.",
-                *([_HOW_TO_ASK.format(file=decisions_file)] if decisions_file and not read_only else []),
+                *([_HOW_TO_ASK.format(file=decisions_file), _DRAFT_FIRST] if decisions_file and not read_only else []),
                 *(_NONSTOP if nonstop and not read_only else ()),
                 *([_WAITS_ALREADY.format(reason=waits_for)] if nonstop and waits_for and not read_only else []),
                 *story_rules,
@@ -361,6 +368,7 @@ def _quoted(text: str) -> str:
 
 SEEN_RULE = (
     "When the work changes what people see, open its pictures before the code, or take some when there are none, and look at all of a picture before its parts. What moves needs a clip: when the user is to decide about it and gets only pictures, without a word of why, that is an Important issue. "
+    "When the user approved a draft of it, watch both: what the draft has and the work lacks, such as what moves there and stands still here, is an Important issue, unless the user or the task wants it otherwise. "
     "Somebody who sees it for the first time has to understand it. These are Important issues, also when the task does not name them: something is covered that has to be seen, "
     "things cannot be told apart, or a piece is there that belongs to nothing. When you cannot look at pictures, say so."
 )

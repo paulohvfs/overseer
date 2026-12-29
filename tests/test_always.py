@@ -308,6 +308,11 @@ class TestAlways(unittest.TestCase):
         told = self.prompts(lambda _n, _p: "OVERSEER_NEXT: PAUSE_FOR_USER: which database?\n", always=False)
         self.assertEqual([nonstop in prompt for prompt in told], [False])
 
+    def test_a_new_motion_is_drafted_before_it_is_built(self) -> None:
+        for always in (True, False):
+            [told, *_] = self.prompts(lambda _n, _p: "OVERSEER_NEXT: PAUSE_FOR_USER: does it move well?\n", always=always)
+            self.assertIn("is not built before the user approved a draft of it", told)
+
     def test_only_the_first_step_is_told_why_the_last_round_stopped(self) -> None:
         answers = ["PAUSE_FOR_USER: which database?", "CONTINUE", "PAUSE_FOR_USER: which color?"]
         told = self.prompts(lambda n, _p: f"OVERSEER_NEXT: {answers[min(n, 3) - 1]}\n")

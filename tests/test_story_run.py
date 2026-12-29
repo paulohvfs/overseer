@@ -489,6 +489,7 @@ class TestStoryRun(StoryCase):
         self.assertIn("OVERSEER_NEXT: PAUSE_FOR_USER: <reason>", fixes[0])
         self.assertIn("decisions.json", fixes[0].split("### When it needs a choice of the user")[1])
         self.assertIn("What moves is decided from a clip", fixes[0])
+        self.assertNotIn("is not built before the user approved a draft of it", fixes[0])  # it only mends what is there
         self.assertEqual(self.book.read()["stories"][0]["why"], "White or amber?")
         self.assertNotIn("half.txt", self.h.origin_files())
         store.answer("beam", "white", "")
