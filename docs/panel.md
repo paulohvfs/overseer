@@ -86,6 +86,8 @@ A phone plays H.264 only with `yuv420p`, and a heavy clip not everywhere. There 
 
 An agent leaves a decision for you in `.overseer/decisions.json`. To show what it is about, it adds `media`: the path of a file in the repository, a list of versions, or several pieces with their versions. An option may have `media` of its own. Images, `.mp4`, `.webm` and `.mov` clips, and `.mp3`, `.ogg` and `.wav` sounds are shown. Images and sounds may have up to 40 MB each.
 
+Agents are told to show you what moves in a clip of all of it at normal speed, next to the clip that it follows when there is one, and to keep pictures for what stands still.
+
 ```json
 [{
   "id": "hero", "title": "Which outline for the hero?",

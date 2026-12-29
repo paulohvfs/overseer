@@ -212,7 +212,7 @@ class SessionStore:
 _HOW_TO_ASK = (
     "- A choice that only the user can make goes into `{file}`, a JSON list, in the form of the entries there or as `{{\"id\", \"title\", \"context\", \"options\": [{{\"id\", \"text\"}}], \"recommended\"}}`; then go on with what does not depend on it. "
     "An option after which nothing is left to do, not even to write it down, such as keeping what is there as it is, also has `\"nothing_to_do\": true`: the question ends with it, and no work is made of the answer. "
-    "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. Look at them as a whole before you ask: what anybody can see is wrong there, and this work brought or is to change, is fixed first."
+    "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. What moves is decided from a clip at normal speed that shows all of it, from before it begins until it is over, also when the task asks for pictures. Next to it goes the clip that it follows, such as a draft, when there is one. When no clip can be made, the question says why. Pictures are for what stands still, each large enough to see on a phone, and not many screens in one. Look at them as a whole before you ask: what anybody can see is wrong there, and this work brought or is to change, is fixed first."
 )
 _IN_A_FIX = (
     "### When it needs a choice of the user\n\n"
@@ -360,7 +360,7 @@ def _quoted(text: str) -> str:
 
 
 SEEN_RULE = (
-    "When the work changes what people see, open its pictures before the code, or take some when there are none, and look at all of a picture before its parts. "
+    "When the work changes what people see, open its pictures before the code, or take some when there are none, and look at all of a picture before its parts. What moves needs a clip: when the user is to decide about it and gets only pictures, without a word of why, that is an Important issue. "
     "Somebody who sees it for the first time has to understand it. These are Important issues, also when the task does not name them: something is covered that has to be seen, "
     "things cannot be told apart, or a piece is there that belongs to nothing. When you cannot look at pictures, say so."
 )

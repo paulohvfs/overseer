@@ -287,5 +287,5 @@ class TestTheRequest(ProposalCase):
 
     def test_the_answer_is_short_and_ends_with_what_the_user_has_to_choose(self) -> None:
         text = organize_request(self.book.read(), before=[], now=["Rain"], guide="")
-        parts = ["### What to answer", f"at most {MAX_WORDS} words", "- The first sentence has what matters most", "the last sentence is that one question", "Then exactly one JSON block:", "```json"]
+        parts = ["a clip of all of it for what moves", "### What to answer", f"at most {MAX_WORDS} words", "- The first sentence has what matters most", "the last sentence is that one question", "Then exactly one JSON block:", "```json"]
         self.assertEqual(sorted(parts, key=text.index), parts)

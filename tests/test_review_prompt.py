@@ -80,6 +80,7 @@ class TestWhoReviews(GateCase):
         )
         for request in h.review_prompts():
             self.assertIn("open its pictures before the code", request)
+            self.assertIn("What moves needs a clip", request)
         self.assertEqual(h.origin_ref(), h.head())
 
     def test_reviews_are_shared_and_a_second_one_stays_with_the_agent_that_sent_it_back(self) -> None:
