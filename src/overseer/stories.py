@@ -1413,6 +1413,18 @@ def _all_before(data: Mapping[str, Any], story: Story) -> Set[int]:
     return found
 
 
+def held_up(data: Mapping[str, Any]) -> Tuple[int, List[Story]]:
+    """When each story in the list waits for another one: how many those are, and the ones that have to be done first. None
+    while one of them can begin."""
+    known, later = {s["id"]: s for s in data["stories"]}, _later(data)
+    listed = [s for s in data["stories"] if s["status"] == "todo" and s["epic"] not in later and not _carrier(s, known)]
+    if not all(_held_by(s, known) for s in listed):
+        return 0, []
+    before: Set[int] = set().union(*(_all_before(data, s) for s in listed))
+    first = [s for s in data["stories"] if s["id"] in before and s["status"] not in CLOSED and not _held_by(s, known)]
+    return (len(listed), first) if first else (0, [])
+
+
 def _held_by(story: Story, known: Dict[int, Story]) -> List[int]:
     return [n for n in story["after"] if n in known and known[n]["status"] not in CLOSED]
 

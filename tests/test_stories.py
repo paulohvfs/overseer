@@ -633,6 +633,24 @@ class TestTheBook(BookCase):
         self.assertEqual([s["title"] for s in self.seen()["stories"]], ["A", "B", "C"])
         self.assertEqual([s["next"] for s in self.seen()["stories"]], [False, False, True])
 
+    def test_when_each_of_the_others_waits_for_one_that_is_not_done(self) -> None:
+        def held() -> Tuple[int, List[str]]:
+            count, first = stories.held_up(self.book.read())
+            return count, [s["title"] for s in first]
+
+        self.assertEqual(held(), (0, []))
+        a, b, c, d = self.plan(planned("A", "B", "C", "D", after={"B": [0], "C": [1]}))
+        self.book.update(a["id"], status="doing")
+        self.assertEqual(held(), (0, []))  # D can begin
+        self.book.update(d["id"], status="waiting", why="Which?")
+        self.assertEqual(held(), (2, ["A"]))  # C waits for B, and that one for A
+        self.book.update(c["id"], after=[b["id"], d["id"]])
+        self.assertEqual(held(), (2, ["A", "D"]))
+        self.book.update(a["id"], status="done")
+        self.assertEqual(held(), (0, []))  # B can begin
+        self.book.update(b["id"], status="doing")
+        self.assertEqual(held(), (1, ["B", "D"]))
+
     def test_a_story_as_a_goal(self) -> None:
         [story] = self.plan(planned("A"))
         whole = goal_of({**story, "about": "## Context\n\nIt is dark.", "done_when": "it is lit\nit goes out"}, None)

@@ -687,6 +687,27 @@ class TestHands(HandCase):
         self.assertEqual(self.status(), {PIER: "done", BELL: "done"}, self.h.notices())
         self.assertEqual(self.built(), [PIER, BELL])
 
+    def test_it_says_when_every_other_story_waits_for_those_under_way(self) -> None:
+        self.plans = []
+        self.book.choose(agents=1)
+        self.book.choose(way="stories")
+        first, second, third = (self.book.add(title) for title in (PIER, BELL, LAMP))
+        self.book.update(second["id"], after=[first["id"]])
+        self.book.update(third["id"], after=[second["id"]])
+        self.book.choose(agents=2)
+        said, seen = "2 stories wait for “Light the pier”, so no other agent can begin", []
+
+        def held() -> Optional[Dict[str, Any]]:
+            found: Optional[Dict[str, Any]] = json.loads((self.h.repo / ".overseer" / live.LIVE_NAME).read_text(encoding="utf-8")).get("held")
+            return found
+
+        self.when[PIER] = lambda _h, _p: seen.append((wait_for(lambda: said in self.h.notices()), held()))
+        self.when[LAMP] = lambda _h, _p: seen.append((wait_for(lambda: held() is None), None))  # nothing is left that could wait
+        self.go(always=True)
+        self.all_done(PIER, BELL, LAMP)
+        self.assertEqual(seen, [(True, {"count": 2, "by": [first["id"]]}), (True, None)], self.h.notices())
+        self.assertEqual((self.h.notices().count(said), self.h.notices().count("1 story waits for “Ring the bell”, so no other agent can begin")), (1, 1), self.h.notices())
+
     def test_after_a_stop_each_story_goes_on_where_it_was(self) -> None:
         self.plans = [a_plan(PIER, BELL)]
         places: Dict[str, List[str]] = {PIER: [], BELL: []}

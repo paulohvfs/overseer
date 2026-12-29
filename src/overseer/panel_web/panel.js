@@ -166,11 +166,11 @@ function span(seconds) {
   return plural(Math.floor(s / 86400), 'day');
 }
 // The day is told only when the time alone could mean another one: "00:20" is clear at 22:00.
+const isNear = (at) => (at > now() && at - now() < 12 * 3600) || isToday(at); // so the time says it
+const dateOf = (at) => new Date(at * 1000).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 function clock(at) {
-  const date = new Date(at * 1000);
-  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  const soon = at > now() && at - now() < 12 * 3600;
-  return soon || date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+  const time = new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return isNear(at) ? time : `${dateOf(at)} ${time}`;
 }
 const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 const timer = (since) => (since ? h('span', { class: 'num', 'data-since': String(since) }, span(now() - since)) : '');
@@ -700,14 +700,24 @@ function pauseOf(o) {
   if (broke) return [`${outOfQuota(o)}.`, `It ${goesOnAt(o, live) === live.until ? 'looks again' : 'goes on by itself'} at ${clock(goesOnAt(o, live))}.`];
   return needsOf(o).length ? ['It waits for your answers.', `It goes on as soon as you answer. Otherwise it tries again at ${clock(live.until)}.`] : ['Two rounds without a commit, so Overseer takes a break.', `It tries again at ${clock(live.until)}, or sooner if you send a message.`];
 }
+// Why agents have no work although stories are left. The run tells it, because it knows whether one can begin on top of another
+function heldUp(o, shown) {
+  const { count, by } = o.live.held || {};
+  if (!count) return '';
+  const here = shown.filter((s) => by.includes(s.id)), others = by.filter((id) => !here.some((s) => s.id === id)).map((id) => o.stories.stories.find((s) => s.id === id));
+  const these = here.length === shown.length && here.length ? [here.length === 1 ? 'this one' : here.length === 2 ? 'these two' : `these ${here.length}`] : here.map((s) => `“${s.title}”`);
+  const goes = others.filter((s) => s?.status === 'doing' || s?.status === 'todo');
+  const you = others.length > goes.length ? ['you'] : [];
+  return `${plural(count, `${shown.length ? 'more ' : ''}story waits`, `${shown.length ? 'more ' : ''}stories wait`)} for ${listed([...these, ...goes.map((s) => `“${s.title}”`), ...you])}, so nothing else can begin.`;
+}
 function underWayRows(o) {
   const { live } = o, byPull = o.stories.deliver === 'pr' && Boolean(live.stories);
   const stories = underWay(o), loners = turnsOf(o).filter((w) => !stories.some((s) => s.id === w.story));
   const rows = [...stories.map((s) => wayOf(o, s, byPull)), ...loners.map((w) => turnRow(o, w))];
   if (!stories.length && live.phase === 'verify') rows.push(h('li', { class: 'way' }, signFor('i-test'), h('div', { class: 'txt' }, h('b', { class: 'name' }, 'The checks of the project'), h('p', { class: 'soft small' }, `On ${o.stories.here}, `, timer(live.since))), alongOf(o, byPull, { at: 'verify' })));
   const pause = live.cause === 'review' && stories.some((s) => s.id === live.story) ? null : pauseOf(o), next = live.always && o.stories.stories.find((s) => s.next && !stories.includes(s));
-  const idle = !pause && !turnsOf(o).length;
-  const after = idle && (live.phase === 'verify' || live.phase === 'ci') ? (live.place === 'first' ? 'The agents go on once these checks pass. It is their first time in a copy.' : inCopy(o) || live.phase === 'ci' ? 'No other story can be built until then.' : 'The agents go on once the checks have passed.') : next ? ['Next: ', inline(next.title)] : idle && !rows.length ? 'Choosing who goes next.' : '';
+  const idle = !pause && !turnsOf(o).length, held = pause ? '' : heldUp(o, stories);
+  const after = idle && (live.phase === 'verify' || live.phase === 'ci') ? (live.place === 'first' ? 'The agents go on once these checks pass. It is their first time in a copy.' : inCopy(o) || live.phase === 'ci' ? held || 'No other story can be built until then.' : 'The agents go on once the checks have passed.') : held || (next ? ['Next: ', inline(next.title)] : idle && !rows.length ? 'Choosing who goes next.' : '');
   return [h('h2', {}, 'Under way'), rows.length ? h('ul', {}, rows) : '', pause ? h('div', { class: 'pause' }, inShort(pause[0], pause[1])) : '', after ? h('p', { class: `soft small${rows.length ? ' follows' : ''}` }, after) : ''];
 }
 const isToday = (at) => new Date(at * 1000).toDateString() === new Date().toDateString();
@@ -736,7 +746,7 @@ const barOf = (used, cls = '', ...marks) => h('span', { class: `bar ${cls}` }, h
 function drawCrew(o) {
   paint(parts.crew, [o.id, o.agents.map((a) => [a.name, a.state, a.role, a.login, a.quota, a.next]), o.limits, look], () => [h('h2', {}, h('a', { href: link(o.id, TEAM), 'data-k': 'crew' }, 'Agents')), h('ul', {}, o.agents.map((a) => {
     const all = a.state === 'gone' || a.state === 'away' ? [] : windowsOf(a.quota, o.limits), at = a.quota.back_at;
-    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? `Back at ${clock(at)}` : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : a.quota.untold ? 'Does not tell its limit' : 'Not known yet';
+    const says = a.state === 'gone' ? GONE[look].sign : a.login ? 'Needs a login' : a.state === 'resting' ? (at ? (isNear(at) ? `Back at ${clock(at)}` : `Back on ${dateOf(at)}`) : 'At its limit') : a.state === 'away' ? 'Not available' : a.state === 'left_out' ? 'Not in use' : all.length ? '' : a.quota.free ? 'Its model is free' : a.quota.untold ? 'Does not tell its limit' : 'Not known yet';
     return h('li', {}, h('a', { class: `one-agent ${ownOf(a.name)} is-${a.state}`, href: link(o.id, a.name), 'data-k': a.name }, face(a.name, { role: a.state === 'working' ? a.role : '', state: stateOf(a.state, a.login) }), h('b', {}, nameOf(a.name)), says ? h('span', { class: 'num small' }, says) : '', all.length ? h('span', { class: 'wins' }, all.map(([key, name, w]) => h('span', { class: 'win' }, h('span', {}, name), h('span', { class: 'num' }, w ? `${w.used.toFixed(0)}%` : 'Not known'), barOf(w ? w.used : 0, w && w.used >= o.limits[key] ? 'full' : '')))) : ''));
   }))]);
 }
@@ -754,7 +764,7 @@ function drawOverview(o) {
   const first = !o.setup && firstStory(o);
   parts.now.classList.toggle('card', !o.running && !first);
   parts.now.parentNode.parentNode.classList.toggle('new', Boolean(o.setup)); // then there is nothing else to show
-  paint(parts.now, [o.id, o.running, look, o.works.map(({ now: _, ...w }) => w), copies(o), inCopy(o), o.gates, live.phase, live.since, live.until, live.always, live.cause, live.detail, live.story, live.goal, live.ahead, live.place, live.away, live.ended, live.talks, o.agents.map((a) => [a.state, Boolean(a.login)]), o.stories, needsOf(o).length, o.running ? null : [o.setup, asksOf(o), first && [o.turns.length, alerts.on], o.guide, o.goal, ...['way', 'always'].map((name) => drafts.get(`${o.id}/${name}`))]], () => (o.running ? underWayRows(o) : o.setup ? firstUse(o) : first ? firstDone(o, first) : starter(o)));
+  paint(parts.now, [o.id, o.running, look, o.works.map(({ now: _, ...w }) => w), copies(o), inCopy(o), o.gates, live.phase, live.since, live.until, live.always, live.cause, live.detail, live.story, live.goal, live.ahead, live.held, live.place, live.away, live.ended, live.talks, o.agents.map((a) => [a.state, Boolean(a.login)]), o.stories, needsOf(o).length, o.running ? null : [o.setup, asksOf(o), first && [o.turns.length, alerts.on], o.guide, o.goal, ...['way', 'always'].map((name) => drafts.get(`${o.id}/${name}`))]], () => (o.running ? underWayRows(o) : o.setup ? firstUse(o) : first ? firstDone(o, first) : starter(o)));
   drawMade(o);
   if (worth || first) parts.made.hidden = true; // the same is in what was done meanwhile
   drawCrew(o);

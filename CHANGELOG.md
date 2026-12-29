@@ -22,6 +22,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - An agent that fixes what a review or the checks found can ask you, as one that builds can. When the review wanted something else than the story says, the fix ended without a word of why, and the story counted as failed. Now it waits for you with the question, keeps what was fixed until then, and goes on with your answer. [When one needs you](docs/stories.md#when-one-needs-you)
 - With a file of your own for a role (`agent_files`), the agent is told which one counts where it differs from Overseer: who commits, which files the turn may write, and how the answer ends. It got both without a word about that. [Settings](docs/configuration.md)
 - An agent that brings two stories together sees in each conflict what was there before both of them, and not only the two versions.
+- With several agents at the same time, the overview says when agents have no work because every other story waits for the ones under way, or for you. The run says so too, with the names of the stories. Agents with quota left stood still, and nothing said why. [Several agents at the same time](docs/stories.md#how-they-are-delivered)
 - When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait in Backlog. A fault that the story brought, or that it promises to change, sends the work back before you see it. One that was there before is named in the question, with the idea that waits for it. [Your own stories](docs/stories.md#your-own-stories)
 - A fault that was there before a story, and that the story does not promise to change, no longer sends its work back.
 - An answer that leaves nothing to do, such as "It stays as it is", ends the question. It became a story, with an agent, the checks and a review, only to write down that all is well. With a note of yours it is still a story. [When one needs you](docs/stories.md#when-one-needs-you)
@@ -48,6 +49,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- On the overview, the day when an agent is back no longer covers its name. A day that is far off is there without the time, which its page has.
 - An agent gets nothing of the Claude Code session that Overseer was started in. It could take itself for a part of that session, and had what is needed to write to it.
 - What a review or a stopped turn left running in the background ends with it. A program that compares two versions, for example, went on after its review was given up, and took a core of the computer from the checks. A service with a session of its own, such as a database, stays. [The time of a turn](docs/configuration.md#the-time-of-a-turn)
 - An update takes the runs along every time. When the panel changed to the new version at an unlucky moment, its run stayed with the older one, and the card asked you to update once more.

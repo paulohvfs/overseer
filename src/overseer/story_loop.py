@@ -53,6 +53,7 @@ from .stories import (
     done_when_in,
     epic_of,
     goal_of,
+    held_up,
     ideas_in,
     is_blank,
     is_heard,
@@ -322,6 +323,7 @@ class StoryLoop:
         self._one_more, self._look_at_room = "", 0.0  # the free agent that takes no place now, and when that is looked at again
         self._told_free = False  # the user knows of it
         self._told_held = 0  # the story of the run that others wait for, once the user knows
+        self._told_first: List[int] = []  # and those that all of the list waits for
         self._aside = 0  # stories in a row that could not be finished. A question of an agent is none
 
     def _tell(self, text: str, kind: str = "info", *, more: str = "", about: str = "") -> None:
@@ -825,20 +827,26 @@ class StoryLoop:
     def _to_hand_out(self) -> Optional[Tuple[int, Story]]:
         """The number of a hand that is free, and the story for it. What it has begun goes on there, also when the user wants
         only one agent by now."""
+        found, held = self._for_a_free_hand()
+        self._show_held(*held)
+        return found
+
+    def _for_a_free_hand(self) -> Tuple[Optional[Tuple[int, Story]], Tuple[int, List[Story]]]:
+        """Besides, when each of the others waits for one that is not done: how many do, and for which."""
         book, busy = self.book.read(), self._hands.busy
         if book["changes"] or self._hands.starting():  # it is not known yet which agent works there, and the next one is to be another
-            return None
+            return None, (0, [])
         wanted = self._places() if self._several() else 1
         begun = next((s for s in book["stories"] if s["hand"] and s["status"] in ("todo", "doing") and s["id"] not in self._hands.stories and s["hand"] not in [hand.number for hand in busy]), None)
         if begun:
-            return (begun["hand"], begun) if len(busy) < wanted else None
+            return (begun["hand"], begun) if len(busy) < wanted else None, (0, [])
         if wanted < 2 or len(busy) >= wanted or self._aside >= MAX_ASIDE:
-            return None
+            return None, (0, [])
         story = self.book.next(ahead=[*self._hands.stories, *(watch.story for watch in self._line.open), *(s["id"] for s in book["stories"] if not self._for_a_hand(s))])
         if story and self._too_many_wait(story):
             self._tell_what_holds()
-            return None
-        return (self._hands.free(), story) if story else None
+            return None, (0, [])
+        return ((self._hands.free(), story), (0, [])) if story else (None, held_up(book))
 
     def _places(self) -> int:
         """How many may build now: as many as the user chose, and one more while a free agent works and another one, which has quota
@@ -885,6 +893,15 @@ class StoryLoop:
             self._told_held = self._own
             waiting = [f"“{s['title']}”" for s in self._waiting_ones()]
             self._tell(f"{listed(waiting)} {'is' if len(waiting) == 1 else 'are'} built, and can only go on once the agent is done with “{self._read(self._own)['title']}”. No other story begins before that", "warn", about="story")
+
+    def _show_held(self, count: int, first: List[Story]) -> None:
+        """The user sees agents without work, and what they have left of their quota."""
+        numbers = [s["id"] for s in first]
+        self.o.live.tell(held={"count": count, "by": numbers} if count else None)
+        if count and numbers != self._told_first:
+            self._told_first = numbers
+            names = [f"“{s['title']}”{'' if s['status'] in ('doing', 'todo') else ' (it needs you)'}" for s in first]
+            self._tell(f"{plural(count, 'story waits', 'stories wait')} for {listed(names)}, so no other agent can begin", about="story")
 
     @contextlib.contextmanager
     def _hands_go_on(self, number: int) -> Iterator[None]:

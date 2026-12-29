@@ -86,9 +86,11 @@ LOOK = r"""(() => {
     const lines = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
     for (const line of [lines[0], lines[lines.length - 1]]) {
       if (!line) continue;
-      const x = line.x + line.width / 2, y = line.y + line.height / 2;
-      const other = inside(x, y) && strange(e, x, y);
-      if (other && over(other, x, y)) found.add(`covered: the text ${called(e)} by ${called(other)}`);
+      const y = line.y + line.height / 2;
+      for (const x of [line.x + 2, line.x + line.width / 2, line.right - 2]) { // another text often covers only the end
+        const other = inside(x, y) && strange(e, x, y);
+        if (other && over(other, x, y)) { found.add(`covered: the text ${called(e)} by ${called(other)}`); break; }
+      }
     }
     const right = Math.max(...lines.map((r) => r.right)), left = Math.min(...lines.map((r) => r.left));
     for (let of = e; of && of !== document.documentElement; of = of.parentElement) {
@@ -256,6 +258,7 @@ def example() -> Iterator[Tuple[str, str, Dict[str, int]]]:
                 now = time.time()
                 told = {"pid": os.getpid(), "comments": True, "phase": "turn", "provider": "claude", "role": "implement", "detail": "sonnet/high", "since": now - 200, "began": now - 4000, "always": True, "story": stories["built"], "goal": LONG}
                 (clis.repo / ".overseer" / live.LIVE_NAME).write_text(json.dumps(told), encoding="utf-8")
+                overseer.store.set_cooldown("antigravity", now + 26 * 86400)  # a long name, next to a day that is far off
                 server, url = panel.open_server([clis.repo], port=0)
                 threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
                 try:
