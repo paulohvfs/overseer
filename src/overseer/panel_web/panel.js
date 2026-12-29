@@ -4,24 +4,25 @@ const POLL_MS = 1500;
 const AGENTS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', devin: 'Devin', devin_plan: 'Devin Plan' };
 const ROLES = {
   chat: 'Assistant', implement: 'Builder', implement_strong: 'Senior builder', review: 'Reviewer', re_review: 'Fix reviewer',
-  final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner', mediate: 'Mediator',
+  final_review: 'Final reviewer', visual: 'Visual reviewer', explore: 'Explorer', investigate: 'Investigator', plan: 'Planner', mediate: 'Mediator', product_owner: 'Product owner',
 };
 const ROLE_HELP = {
   chat: 'Answers questions and does small tasks.', implement: 'Builds the next piece of the plan.', implement_strong: 'Takes on risky work and earlier failures.',
   review: 'Checks another agent’s commit, then approves it or sends it back.', re_review: 'Checks that the fixes solve what the review found.', final_review: 'Reviews a finished block of work.',
   visual: 'Takes screenshots and judges how it looks.', explore: 'Explores the code without changing it.', investigate: 'Digs into a bug or a design question.', plan: 'Divides the next epic into stories.',
   mediate: 'Finds out why the review keeps sending a story back, and says how it goes on.',
+  product_owner: 'Answers as Overseer when you say what you want, and makes stories of it. It does not open the code.',
 };
 const DOING = {
   chat: 'Answering you', implement: 'Writing', implement_strong: 'Writing a hard part', review: 'Reviewing', re_review: 'Checking the fixes', final_review: 'Final review',
-  visual: 'Checking the look', explore: 'Exploring', investigate: 'Investigating', plan: 'Planning the stories', mediate: 'Finding out why it comes back',
+  visual: 'Checking the look', explore: 'Exploring', investigate: 'Investigating', plan: 'Planning the stories', mediate: 'Finding out why it comes back', product_owner: 'Making stories of what you want',
 };
 // What a turn is doing, what it did, and on what when no story tells it
 const TASKS = {
   chat: ['talking with you', 'talked with you'], explore: ['looking around the code', 'looked around the code'], plan: ['planning the next stories', 'planned the next stories'],
   implement: ['building', 'built', 'the next piece'], implement_strong: ['building', 'built', 'a hard piece'], fix: ['fixing', 'fixed', 'what was found'],
   review: ['reviewing', 'reviewed', 'the work'], re_review: ['checking the fixes in', 'checked the fixes in', 'the work'], final_review: ['doing the final review of', 'did the final review of', 'the whole block'],
-  visual: ['checking the look of', 'checked the look of', 'the work'], investigate: ['looking into', 'looked into', 'a problem'], mediate: ['finding out why the review sends back', 'found out why the review sent back', 'the work'],
+  visual: ['checking the look of', 'checked the look of', 'the work'], investigate: ['looking into', 'looked into', 'a problem'], mediate: ['finding out why the review sends back', 'found out why the review sent back', 'the work'], product_owner: ['making stories of', 'made stories of', 'what you want'],
 };
 // How an agent that looked at why the review keeps sending a story back had it go on
 const LOOKED = {
@@ -227,7 +228,7 @@ async function loadArt() {
   document.getElementById('art').append(art.icons);
 }
 function gear(id) {
-  const part = art.gear.querySelector(`#${id.replace(/plan$/, 'explore').replace(/mediate$/, 'investigate')}`)?.cloneNode(true);
+  const part = art.gear.querySelector(`#${id.replace(/plan$/, 'explore').replace(/mediate$/, 'investigate').replace(/product_owner$/, 'explore')}`)?.cloneNode(true);
   part?.removeAttribute('id');
   return part || '';
 }
@@ -242,7 +243,7 @@ function drawing(agent, role, state, buried) {
 }
 // In the pro look the light tells whether it is on, and one mark in the corner what its job is or why it has none. A large
 // picture has its job in words next to it, so there the mark only tells what is wrong.
-const JOBS = { chat: 'i-note', implement: 'i-code', implement_strong: 'i-bolt', review: 'i-eye', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug', plan: 'i-plan', mediate: 'i-scales' };
+const JOBS = { chat: 'i-note', implement: 'i-code', implement_strong: 'i-bolt', review: 'i-eye', re_review: 'i-checks', final_review: 'i-shield', visual: 'i-camera', explore: 'i-compass', investigate: 'i-bug', plan: 'i-plan', mediate: 'i-scales', product_owner: 'i-story' };
 const LIGHTS = { resting: 'rest', away: 'off', left_out: 'off', gone: 'gone' };
 const MARKS = { resting: 'i-clock', away: 'i-warn', locked: 'i-key', left_out: 'i-minus' };
 const shots = new Map(); // each is asked for once: the panel lets the browser keep nothing

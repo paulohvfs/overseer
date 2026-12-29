@@ -329,6 +329,7 @@ def headline(who: str, role: str, *, gate: str = "", authors: Iterable[str] = ()
         "investigate": "tracking down a problem",
         "plan": "planning the next stories",
         "mediate": "looking at why the review keeps sending it back",
+        "product_owner": "making stories of what you want",
     }.get(role, "working")
     if gate == "fix":
         what = "fixing what the review or the tests found"

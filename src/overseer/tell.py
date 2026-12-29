@@ -3,7 +3,8 @@
 It is a process of its own (`python -m overseer.tell <repository> <provider> [<role> [<message>]]`, the prompt in stdin), so that closing
 the panel does not end the work. The turn is the same as for `overseer "<prompt>"`: what it changes stays uncommitted. With
 `--loop [<steps>|always]` in place of the provider, it is the same as `overseer continue "<goal>"`, and with
-`--stories [always]` the same as `overseer continue --stories`.
+`--stories [always]` the same as `overseer continue --stories`. With `--talk` it answers what the user said to Overseer, which
+takes no lock: it goes on next to a run, see `organize`.
 
 A nonstop run of stories gives its place to a newer version when the panel asks for that: this process becomes that one, so the
 agents that build beside the run are still its children, and work on.
@@ -23,6 +24,7 @@ from .config import ConfigError, load_config
 from .environment import clean
 from .live import QueuedPrompt
 from .orchestrator import Overseer
+from .organize import answer_all
 from .providers import exit_on_termination
 from .state import LockHeldError, StateDirError
 from .ui import restore_terminal
@@ -40,6 +42,10 @@ def start_loop(repo_root: pathlib.Path, goal: str, max_steps: Optional[int], alw
 
 def start_stories(repo_root: pathlib.Path, always: bool) -> None:
     _run([str(repo_root), "--stories", "always" if always else ""], "")
+
+
+def start_talk(repo_root: pathlib.Path) -> None:
+    _run([str(repo_root), "--talk"], "")
 
 
 def _run(arguments: List[str], prompt: str) -> None:
@@ -67,6 +73,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         clean(os.environ)
         overseer = Overseer(load_config(pathlib.Path(root)))
+        if provider == "--talk":
+            answer_all(overseer)
+            return 0
         if provider in ("--loop", "--stories"):
             always, stories = role == "always", provider == "--stories"
             overseer.taken_over = json.loads(left) if left else None

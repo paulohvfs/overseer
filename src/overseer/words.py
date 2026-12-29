@@ -107,6 +107,7 @@ def doing(provider: str, role: str, *, gate: str = "", authors: Collection[str] 
         "investigate": "is tracking down a problem",
         "plan": "is planning the next stories",
         "mediate": "is looking at why it keeps coming back",
+        "product_owner": "is making stories of what you want",
     }.get(role, "is building")
 
 
