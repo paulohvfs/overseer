@@ -50,7 +50,7 @@ You do not have to write the stories. The field at the top of the Plan page open
 
 It is asked to leave the code to the agents that build. When something depends on what only the code tells, it says so, and whoever builds the story finds that out first.
 
-When there is something to build, the answer has a proposal: new stories, ideas from Backlog, changes to stories that nobody began, or a new epic when it takes many. Press one to read all of it. When a story has a question for you, choose the answer right there, or later on the story.
+When there is something to build, the answer has a proposal: new stories, ideas from Backlog, changes to stories that nobody began, also in what they wait for, or a new epic when it takes many. Press one to read all of it. When a story has a question for you, choose the answer right there, or later on the story.
 
 **Nothing is in the plan until you press "Add to the plan".** To have it different, say so in the same field, and a new proposal takes the place of the last one. "Not now" leaves it. When the plan went on meanwhile, such as when an agent began with a story that would change, the proposal says so, and "Look again" has it made anew.
 

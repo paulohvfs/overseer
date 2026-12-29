@@ -74,6 +74,15 @@ class TestWhatTheAgentAnswers(ProposalCase):
 
 
 class TestIntoThePlan(ProposalCase):
+    def waiting_for(self, number: int) -> int:
+        story = self.book.add("The bell rings")["id"]
+        self.wait(story, number)
+        return int(story)
+
+    def wait(self, story: int, number: int) -> None:
+        with self.book._change() as data:
+            next(s for s in data["stories"] if s["id"] == story)["after"] = [number]
+
     def test_all_of_it_goes_in_before_what_the_agents_planned(self) -> None:
         with self.book._change() as data:
             data["stories"][1]["by"] = "claude"
@@ -84,6 +93,23 @@ class TestIntoThePlan(ProposalCase):
         self.assertEqual((new["by"], new["epic"], new["done_when"]), ("user", self.epic, "Umbrellas open when it rains"))
         self.assertEqual((idea["id"], idea["by"], idea["status"], idea["after"]), (self.idea, "claude", "todo", [self.first, new["id"]]))
         self.assertEqual((changed["title"], changed["about"]), ("Fog before sunrise", "It waits."))
+
+    def test_a_story_that_changes_can_wait_for_a_new_one(self) -> None:
+        third = self.waiting_for(self.second)
+        made = self.add({**UMBRELLAS, "after": [f"#{self.first}"]}, {"what": "changed", "story": self.second, "about": "It rolls in after the rain.", "after": [1]}, {"what": "changed", "story": third, "about": "It is loud."})
+        new, second, last = map(self.story, made["stories"])
+        self.assertEqual((new["after"], second["after"], last["after"]), ([self.first], [new["id"]], [self.second]))
+        self.add({"what": "changed", "story": third, "after": []})  # nothing else changes
+        self.assertEqual((self.story(third)["after"], self.story(third)["about"]), ([], "It is loud."))
+
+    def test_no_story_waits_for_itself(self) -> None:
+        third = self.waiting_for(self.second)
+        for items in ([{"what": "changed", "story": self.second, "after": [f"#{third}"]}], [{**UMBRELLAS, "after": [f"#{third}"]}, {"what": "changed", "story": self.second, "after": [1]}], [{"what": "changed", "story": third, "after": [f"#{third}"]}]):
+            with self.subTest(items), self.assertRaisesRegex(ProposalProblem, "would wait for itself"):
+                self.read(*items)
+        told = self.read({**UMBRELLAS, "after": [f"#{self.second}"]}, {"what": "changed", "story": third, "after": [1]})
+        self.wait(self.second, third)
+        self.assertIn("would wait for itself", out_of_date(self.book.read(), told))
 
     def test_what_can_wait_goes_last(self) -> None:
         self.add(UMBRELLAS, place="last")

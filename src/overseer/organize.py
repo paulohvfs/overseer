@@ -97,7 +97,7 @@ def _as_block(proposal: Mapping[str, Any]) -> str:
         {name: value for name, value in {
             "what": item["what"], "story": item["story"], "title": item["title"], "about": item["about"], "done_when": item["done_when"].splitlines(), "short": item["short"],
             "after": [*(n + 1 for n in item["after"]), *(f"#{n}" for n in item["before"])], "asks": item["asks"], "options": [option["text"] for option in item["options"]], "recommended": item["recommended"],
-        }.items() if value}
+        }.items() if value or name == "after" and item.get("new_after")}
         for item in proposal["items"]
     ]  # fmt: skip
     return json.dumps({"title": proposal["title"], "epic": "new" if proposal["new_epic"] else f"#{epic}" if epic else "none", "new_epic": proposal["new_epic"], "place": "last" if proposal["last"] else "next", "items": items}, ensure_ascii=False, indent=1)
@@ -160,7 +160,7 @@ def organize_request(book: Mapping[str, Any], *, before: List[Dict[str, Any]], n
         "- Its title says what is there afterwards, in a few words, and not how it is made.",
         "- `about` is for the agent who builds it without having seen this conversation, in Markdown, with the parts `## Context` (why, and what is there today), `## What to do` (what there will be and how it behaves, not how to code it) and, when somebody could expect more, `## Out of scope`. What the user said about it goes in there.",
         f"- `done_when` has 2 to {MAX_CRITERIA} sentences. Each is one thing that somebody can check by itself, with a yes or a no.",
-        "- `after` has the numbers of the earlier ones in this list whose result it needs, and as text those of the plan that are not finished, such as `[1, \"#12\"]`. One that needs nothing has none: it may be built at the same time as another.",
+        "- `after` has the numbers of the earlier ones in this list whose result it needs, and as text those of the plan that are not finished, such as `[1, \"#12\"]`. One that needs nothing has none: it may be built at the same time as another. For a story that is changed, it takes the place of all that the story waits for now.",
         "- `asks` is a question that only the user can answer and without which this story cannot be built, such as a matter of taste, of money or of accounts. "
         f"It comes with 2 to {MAX_OPTIONS} `options`, each a whole answer in a few words, and with the number of the one that you recommend. Most stories have none, and what you can find out yourself is no question.",
         "",
@@ -233,10 +233,11 @@ def _item(book: Dict[str, Any], raw: Any, number: int) -> Dict[str, Any]:
         title, about, done_when = title or there["title"], about or there["about"], done_when or there["done_when"]
     if not title or not (done_when or what == CHANGED):  # one that the user wrote may have none
         raise ProposalProblem(f"item {number} needs a `title` and a `done_when`")
-    if what == CHANGED and there and (title, about, done_when) == (there["title"], there["about"], there["done_when"]):
+    after = raw["after"] if isinstance(raw.get("after"), list) else []
+    here, before = sorted({n for n in after if type(n) is int}), sorted({n for n in (_number(one) for one in after if isinstance(one, str)) if n})
+    new_after = what == CHANGED and there is not None and isinstance(raw.get("after"), list) and bool(here or set(before) != set(there["after"]))
+    if what == CHANGED and there and not new_after and (title, about, done_when) == (there["title"], there["about"], there["done_when"]):
         raise ProposalProblem(f"item {number} changes nothing in #{there['id']}")
-    after = raw["after"] if isinstance(raw.get("after"), list) and what != CHANGED else []
-    here = sorted({n for n in after if type(n) is int})
     if any(not 1 <= n < number for n in here):
         raise ProposalProblem(f"`after` of item {number} may only have the numbers of items before it, and as text those of stories in the plan")
     asks = _text(raw, "asks") if what != CHANGED else ""
@@ -245,8 +246,25 @@ def _item(book: Dict[str, Any], raw: Any, number: int) -> Dict[str, Any]:
         raise ProposalProblem(f"`asks` of item {number} needs at least two `options`")
     return {
         "what": what, "story": there["id"] if there else 0, "was": _mark(there) if there else "", "title": title, "short": _text(raw, "short", MAX_SHORT), "about": about, "done_when": done_when,
-        "after": [n - 1 for n in here], "before": sorted({n for n in (_number(one) for one in after if isinstance(one, str)) if n}), "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options),
+        "after": [n - 1 for n in here], "before": before, "new_after": new_after, "asks": asks, "options": options, "recommended": _place(raw.get("recommended"), options),
     }  # fmt: skip
+
+
+def _waits_for_itself(book: Mapping[str, Any], items: List[Dict[str, Any]]) -> str:
+    """The title of one that would wait for itself, through those that it waits for: none of them could ever begin."""
+    names = [item["story"] or -n for n, item in enumerate(items, 1)]  # a new one has no number yet
+    waits = {s["id"]: s["after"] for s in book["stories"] if s["status"] in UNFINISHED}
+    waits.update({name: [*item["before"], *(names[n] for n in item["after"])] for name, item in zip(names, items) if item["what"] != CHANGED or item.get("new_after")})
+    for name, item in zip(names, items):
+        left, found = list(waits.get(name, ())), set()  # type: Tuple[List[int], Set[int]]
+        while left:
+            one = left.pop()
+            if one not in found:
+                found.add(one)
+                left += waits.get(one, ())
+        if name in found:
+            return str(item["title"])
+    return ""
 
 
 def read_answer(text: str, book: Dict[str, Any]) -> Answer:
@@ -275,6 +293,8 @@ def read_answer(text: str, book: Dict[str, Any]) -> Answer:
     of = [item["story"] for item in items if item["story"]]
     if len(of) != len(set(of)):
         raise ProposalProblem("a story is in it more than once")
+    if circle := _waits_for_itself(book, items):
+        raise ProposalProblem(f"with these `after`, “{circle}” would wait for itself")
     epic = 0 if new_epic else _number(data.get("epic"))
     try:
         if epic:
@@ -302,6 +322,8 @@ def _refuse_if_old(book: Mapping[str, Any], proposal: Mapping[str, Any]) -> None
             story = _find(data, item["story"], ("idea",) if item["what"] == BACKLOG else CAN_CHANGE)
             if _mark(story) != item["was"]:
                 raise StoryRefused(f"“{story['title']}” was changed meanwhile")
+    if circle := _waits_for_itself(data, proposal["items"]):
+        raise StoryRefused(f"“{circle}” would wait for itself")
 
 
 def out_of_date(book: Mapping[str, Any], proposal: Mapping[str, Any]) -> str:
@@ -328,10 +350,11 @@ def add_to_plan(book: StoryBook, proposal: Mapping[str, Any], picks: Mapping[int
         made: List[Story] = []  # one for each item
         picked = []
         for n, item in enumerate(items):
+            after = [*(m for m in item["before"] if m in there), *(made[m]["id"] for m in item["after"])]
             if item["what"] == CHANGED:
                 story = _find(data, item["story"], CAN_CHANGE)
                 before = _news_of(story)
-                story.update({"title": item["title"], "about": item["about"], "done_when": item["done_when"], "with": 0})
+                story.update({"title": item["title"], "about": item["about"], "done_when": item["done_when"], "with": 0, **({"after": after} if item.get("new_after") else {})})
                 if story["status"] == "waiting" and not asks_something(story) and _news_of(story) != before:
                     story.update(status="todo", why="", built="")  # as when the user changes it by hand
                 made.append(story)
@@ -341,7 +364,7 @@ def add_to_plan(book: StoryBook, proposal: Mapping[str, Any], picks: Mapping[int
             what = {
                 "title": item["title"], "about": item["about"], "done_when": item["done_when"], "epic": number, "status": "waiting" if waits else "todo",
                 "why": item["asks"] if waits else "", "options": item["options"] if waits else [], "recommended": item["recommended"] if waits else 0,
-                "said": f"{item['asks']}\nAnswer: {answer}" if answer else "", "answered": time.time() if answer else 0.0, "after": [*(m for m in item["before"] if m in there), *(made[m]["id"] for m in item["after"])],
+                "said": f"{item['asks']}\nAnswer: {answer}" if answer else "", "answered": time.time() if answer else 0.0, "after": after,
             }  # fmt: skip
             if answer:
                 picked.append({"asked": item["asks"], "answer": answer})
