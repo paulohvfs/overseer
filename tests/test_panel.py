@@ -24,13 +24,14 @@ from overseer.elsewhere import this_computer
 from overseer.alerts import asks
 from overseer.media import Gallery
 from overseer.messages import Messages
+from overseer.organize import Conversation, answer_all
 from overseer.quotas import ProviderQuota
 from overseer.stories import Plan, StoryBook
 from overseer.team import TEAM_NAME, Team, load_team
 from overseer.words import runs_on
 from overseer.about import instructions_of, models_of, skills_of
 
-from .helpers import Harness, ScriptedClis, git, implement_then_approve, next_author_date, reply_implemented, result, run_repl, system_path, wait_for
+from .helpers import Harness, ScriptedClis, git, implement_then_approve, next_author_date, reply, reply_implemented, result, run_repl, system_path, wait_for
 from .test_elsewhere import fake_ssh
 
 JSON = "application/json"
@@ -962,6 +963,79 @@ class TestStories(PanelCase):
         self.assertEqual(self.told()["base"], "overseer/a")  # the next run goes step by step, on this branch
         self.book.choose(way="stories")
         self.assertEqual(self.told()["base"], "main")
+
+
+class TestTalk(PanelCase):
+    """What the user says to Overseer on the page, with an agent that is not real."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.answers: List[str] = []
+        self.h = Harness(self.root, self.behave, claude_5h=10.0)
+        self.open_panel(self.h.repo)
+        self.book = StoryBook(self.h.repo)
+        usage = mock.patch.object(panel.Project, "_read_usage", lambda _self: {"quotas": self.h.ov.quotas(), "env": {}, "problems": {}})
+        usage.start()
+        self.addCleanup(usage.stop)
+        starts = mock.patch.object(tell, "start_talk", lambda _root: self.started.append(1))
+        starts.start()
+        self.addCleanup(starts.stop)
+        self.started: List[int] = []
+
+    def behave(self, _h: Harness, provider: str, role: str, _prompt: str, out: pathlib.Path) -> Any:
+        return reply(provider, role, out, self.answers.pop(0))
+
+    def say(self, text: str, answer: str) -> Dict[str, Any]:
+        self.assertEqual(self.post("talk", action="say", text=text), (200, {}))
+        self.answers = [answer]
+        answer_all(self.h.ov)
+        return self.get("talk")["said"][-1]
+
+    PROPOSAL = "Nobody stays in the rain.\n\n```json\n" + json.dumps({"looked": "Looked at the plan", "title": "The harbor in the rain", "epic": "none", "items": [
+        {"what": "new", "title": "People open umbrellas", "short": "They stay.", "about": "x", "done_when": ["They are open"], "asks": "Which color?", "options": ["Red", "Blue"], "recommended": 2}]}) + "\n```"
+
+    def test_a_proposal_waits_for_the_user_and_goes_into_the_plan_once(self) -> None:
+        one = self.say("The harbor is empty when it rains", self.PROPOSAL)
+        self.assertEqual((one["state"], one["proposal"]["old"], self.started), ("open", "", [1]))
+        waits = self.get("overview")["talk"]["waits"]
+        self.assertEqual((waits["title"], waits["new"], waits["asks"]), ("The harbor in the rain", 1, 1))
+        self.assertEqual(([p["waiting"] for p in self.get("projects")["projects"]], self.book.read()["stories"]), ([1], []))
+        code, result = self.post("talk", action="add", id=one["id"], picks={"0": 2})
+        self.assertEqual((code, result["added"], result["picked"]), (200, 1, [{"asked": "Which color?", "answer": "Blue"}]))
+        self.assertEqual(self.post("talk", action="add", id=one["id"])[0], 409)
+        self.assertEqual([(s["title"], s["status"]) for s in self.book.read()["stories"]], [("People open umbrellas", "todo")])
+        self.assertEqual(self.get("overview")["talk"], {"waits": None, "state": ""})
+
+    def test_not_now(self) -> None:
+        one = self.say("The harbor is empty when it rains", self.PROPOSAL)
+        self.assertEqual(self.post("talk", action="leave", id=one["id"]), (200, {}))
+        self.assertEqual((self.get("overview")["talk"]["waits"], self.get("talk")["said"][-1]["state"], self.book.read()["stories"]), (None, "left", []))
+
+    def test_what_cannot_be_done_is_refused(self) -> None:
+        for body in ({"action": "say", "text": " "}, {"action": "say", "text": "x" * 20001}, {"action": "dance"}, {"action": "add", "id": "none"}, {"action": "add", "id": "none", "picks": [1]}, {"action": "add", "id": "none", "picks": {"a": 1}}):
+            with self.subTest(body={**body, "text": str(body.get("text"))[:9]}):
+                self.assertIn(self.post("talk", **body)[0], (400, 409))
+        self.assertEqual(self.started, [])
+
+    def test_the_page_shows_what_the_agent_does_and_that_nobody_could_answer(self) -> None:
+        self.post("talk", action="say", text="The bell is too loud")
+        said = Conversation(self.h.repo)
+        ids = said.take()
+        said.tell(agent="claude", log="talk/turn-1-claude-out.md.log", began=time.time())
+        self.assertEqual((self.get("talk")["turn"]["steps"], self.get("overview")["talk"]["state"]), ([], "answering"))
+        said.failed(ids, "nobody has quota left")
+        said.let_go()
+        told = self.get("talk")
+        self.assertEqual((told["turn"], told["said"][-1]["why"], self.get("overview")["talk"]["state"]), (None, "nobody has quota left", "failed"))
+        self.assertEqual(self.post("talk", action="again", id=ids[0]), (200, {}))
+        self.assertEqual(self.started, [1, 1])
+
+    def test_an_alert_tells_of_a_proposal_and_of_an_answer(self) -> None:
+        self.say("Is there a bell?", "Yes, it rings at each full hour.")
+        self.say("The harbor is empty when it rains", self.PROPOSAL)
+        seen = panel.Project(self.h.repo).seen()
+        self.assertEqual(list(seen["replies"].values()), [("Overseer", "Yes, it rings at each full hour.")])
+        self.assertEqual(list(seen["stories"].values()), ["Overseer proposes “The harbor in the rain”"])
 
 
 class TestEndedPlan(PanelCase):

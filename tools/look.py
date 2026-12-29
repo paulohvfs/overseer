@@ -36,6 +36,7 @@ sys.dont_write_bytecode = True
 
 from overseer import live, panel  # noqa: E402
 from overseer.comments import Comments  # noqa: E402
+from overseer.organize import TURNS_DIR, Conversation, read_answer  # noqa: E402
 from overseer.stories import Plan, StoryBook  # noqa: E402
 from tests.helpers import ScriptedClis  # noqa: E402
 
@@ -242,7 +243,36 @@ def fill(repo: pathlib.Path) -> Dict[str, int]:
     said.looked("antigravity", "The rope was torn before this story, and each fix of the lamp moved it.", choice="take_out", how=f"- Leave the rope\n- Light the lamp in `{PATH_NAME}`", later=[LONG])
     book.add_ideas([(f"Let the gulls sleep, {n}", "They cry all night, because nothing stops the sound.", built if n % 2 else 0) for n in range(9)], "claude", "Claude noticed it")
     idea = next(s["id"] for s in book.read()["stories"] if s["status"] == "idea")
+    talk(repo, book, by_title["Window 1 lights up"], idea)
     return {"done": all_of[-1]["id"], "asks": by_title[asks["title"]], "built": built, "ready": ready, "waits": by_title["Window 1 lights up"], "idea": idea}
+
+
+def talk(repo: pathlib.Path, book: StoryBook, change: int, idea: int) -> None:
+    """What the user said to Overseer: one thing is in the plan, one proposal waits, and somebody answers the last one now."""
+    said = Conversation(repo)
+
+    def proposes(words: str, answer: str, **what: Any) -> str:
+        said.say(words)
+        block = json.dumps({"looked": f"Looked at the guide, the plan and `{PATH_NAME}`", "title": "The harbor in the rain", "epic": "#1", "place": "next", **what})
+        return said.answered(said.take(), read_answer(f"{answer}\n\n```json\n{block}\n```", book.read()), agent="claude", took=134.0)
+
+    def new(title: str, **what: Any) -> Dict[str, Any]:
+        return {"what": "new", "title": title, "short": "Nobody leaves the pier because of the rain.", "about": f"## Context\n\nThe pier is empty. `{PATH_NAME}`", "done_when": ["They are open in the rain", "They are closed when it ends"], **what}
+
+    asks = {"asks": "Does the ferry sail in the rain?", "options": ["Yes, with its lamp lit", "No, it stays at the pier until the rain is over and everybody is back"], "recommended": 1}
+    said.add(proposes("The bell is too loud at night.", "It rings at each full hour, also at three.", items=[new("The bell is soft after ten", **asks)]), {0: 1})
+    proposes("The harbor looks empty when it rains. Take a look and see what is missing.", f"The lamps go dark in the rain and everybody goes home, so nothing moves any more.\n\n- “The bay at night” has the fog already\n- `{PATH_NAME}` is not used in the rain", items=[
+        new("People open umbrellas"), new(LONG, **asks), {"what": "from_backlog", "story": idea, "short": "Claude left it there as an idea.", "done_when": ["They sleep"]}, {"what": "changed", "story": change, "short": "New in it: they stay lit in the rain.", "done_when": ["They are lit in the rain"]},
+    ])  # fmt: skip
+    said.say(f"And what about {PATH_NAME}? " + LONG)
+    said.take()
+    said.say("The gulls too.")
+    log = repo / ".overseer" / "runs" / TURNS_DIR / "turn-3-claude-out.md.log"
+    log.parent.mkdir(parents=True)
+    began = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40))
+    steps = [("Reading the guide", {"tool": "Read", "path": PATH_NAME}), (f"Looking for {LONG[:60]}", {"tool": "Grep", "query": "gull"})]
+    log.write_text("".join(f"▸ {words}\n· {json.dumps({'id': str(n), 'at': began, **step})}\n" for n, (words, step) in enumerate(steps)), encoding="utf-8")
+    said.tell(agent="claude", log=f"{TURNS_DIR}/{log.name}", began=time.time() - 40)
 
 
 @contextlib.contextmanager
@@ -274,9 +304,10 @@ def example() -> Iterator[Tuple[str, str, Dict[str, int]]]:
 def places(stories: Dict[str, int]) -> List[Tuple[str, str, List[str]]]:
     return [
         ("overview", "", ["run-settings", "projects"]),
-        ("plan", "stories", ["story-add", *(f"story-{n}" for n in stories.values())]),
-        ("epics", "stories/epics", ["epic-add"]),
-        ("an epic", "stories/epic/1", ["epic-edit"]),
+        ("plan", "stories", [f"story-{n}" for n in stories.values()]),
+        ("epics", "stories/epics", []),
+        ("an epic", "stories/epic/1", ["epic-edit", "story-add"]),
+        ("what Overseer is told", "stories/talk", ["by-hand", "item-0"]),
         ("agents", "agents", []),
         ("Claude", "claude", []),
         ("its commands", "claude/commands", []),

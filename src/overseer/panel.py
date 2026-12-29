@@ -44,6 +44,7 @@ from .live import LIVE_NAME, MAX_PROMPT_CHARS, forget_project, keep_json, known_
 from .media import Gallery, Source, has_media, packed_file
 from .messages import ANSWERED, HANDED, TAKEN, WAITS, MessageGone, Messages
 from .orchestrator import BRANCH_PREFIX, DETACHED, REMOTE_PREFIX, Overseer
+from .organize import FAILED, Conversation
 from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
@@ -52,7 +53,7 @@ from .router import held_until, select_provider
 from .signed_in import has_login, signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import owner_is_running, process_start
-from .stories import StoryBook, StoryRefused, as_asked, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, left_on_branches, pass_on, questions_of, unsettled, view
+from .stories import USER, StoryBook, StoryRefused, as_asked, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, left_on_branches, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
 from .ui import plain_line
 from .updates import UPDATED_FROM, Updates, restart
@@ -75,6 +76,7 @@ MAX_ASSETS = 60
 COMMITS_KEPT = 40
 MAX_PATCH_BYTES = 400_000
 MAX_PATCH_LINES = 400  # of one file
+MAX_TALK_STEPS = 8  # of the agent that answers the user now
 # When to say that a run may be stuck. A command may well take long, such as a build; an agent that says nothing seldom does.
 QUIET_SECONDS = 600.0
 COMMAND_SECONDS = 1800.0
@@ -381,6 +383,8 @@ class Project:
         sign = self.needs_a_look(live, turns, self.works(live, turns)) if running else None
         book = StoryBook(self.root).read()
         opened, answered = self._open(self._asks(book), book, live)
+        said = Conversation(self.root).view(book)
+        proposed = {f"talk/{said['waits']['id']}": f"Overseer proposes “{said['waits']['title']}”"} if said["waits"] else {}
 
         def key(item: Dict[str, Any]) -> str:
             return f"{item.get('id')}/{_question_digest(item)}"
@@ -389,12 +393,13 @@ class Project:
         return {
             "name": self.config().project_name, "running": running, "ended": str((ended or {}).get("text") or "") if isinstance(ended, dict) else "",
             "decisions": {key: str(item.get("title") or item.get("titulo") or item.get("id") or "") for key, item in asked.items()},
-            "answered": [key(pair["item"]) for pair in answered], "stories": asks_of(view(book), {str(item.get("id")) for item in asked.values()}),
+            "answered": [key(pair["item"]) for pair in answered], "stories": {**asks_of(view(book), {str(item.get("id")) for item in asked.values()}), **proposed},
             "logins": self._lost_logins(), "reset": self._reset_lately(),
             "stuck": {"quiet": "No news from the agent for a while.", "command": "One command has been running for a long time.", "after": "Nothing goes on since a turn was over.", "rejected": "The review keeps sending the same work back."}[sign["kind"]] if sign else "",
             "replies": {
                 **{m["id"]: (name_of(m["turns"][-1]["provider"]) if m["turns"] else "The agent", plain_line(m["reply"])) for m in Messages(self.root).all() if m["state"] == ANSWERED and m["reply"]},
                 **{c["id"]: (name_of(c["reader"]), plain_line(c["reply"])) for s in book["stories"] for c in s["comments"] if c["reply"]},
+                **{one["id"]: ("Overseer", plain_line(one["text"])) for one in said["said"] if one["by"] != USER and "proposal" not in one},
             },
         }
 
@@ -604,7 +609,7 @@ class Project:
         return {
             "id": self.id, "name": self.config().project_name, "path": str(self.root), "shown": _short(str(self.root)), "running": self.running(), "phase": at_work["phase"],
             "provider": at_work.get("provider") or "", "role": at_work.get("role") or "", "cause": at_work.get("cause") or "", "busy": len(busy),
-            "waiting": len(opened) + len(asks_of(view(book), {str(item.get("id")) for item in opened})),
+            "waiting": len(opened) + len(asks_of(view(book), {str(item.get("id")) for item in opened})) + bool(Conversation(self.root).view(book)["waits"]),
         }
 
     def overview(self) -> Dict[str, Any]:
@@ -659,8 +664,45 @@ class Project:
             "changed": len(changes["paths"]), "waiting_commits": changes.get("waiting", 0), "assets": self.fresh_assets(),
             "commits": self.commits(), "stuck": self.needs_a_look(live, turns, works), "guide": self.guide(changes), "goal": load_goal(self.root), "default_goal": DEFAULT_GOAL,
             "messages": self.messages(live), "stories": self.stories(changes.get("branch") or "", live), "pages": pages_of(self.root), "links": links_of(self.root), "home": self.home(),
-            "setup": setup,
+            "setup": setup, "talk": self._talk_in_short(),
         }
+
+    # --- The conversation with Overseer
+
+    def _talk_in_short(self) -> Dict[str, Any]:
+        """The proposal that waits for the user, and whether somebody answers now or nobody could."""
+        told = Conversation(self.root).view(StoryBook(self.root).read())
+        last = told["said"][-1] if told["said"] else None
+        return {"waits": told["waits"], "state": "answering" if told["turn"] else FAILED if last and last["state"] == FAILED else ""}
+
+    def talk(self) -> Dict[str, Any]:
+        """All that was said, and what the agent that answers now did until this moment."""
+        told = Conversation(self.root).view(StoryBook(self.root).read())
+        turn = told["turn"]
+        if turn:
+            steps = self._entries_of({"log": turn["log"], "provider": turn["agent"]}) if turn["log"] else []
+            turn["steps"] = [step for step in steps if step["kind"] != "say"][-MAX_TALK_STEPS:]
+        return told
+
+    def tell_overseer(self, action: str, one_id: str, text: str, picks: Any) -> Dict[str, Any]:
+        """What the user says to Overseer, and what becomes of what it proposes."""
+        if len(text) > MAX_PROMPT_CHARS:
+            raise Refused(f"that is longer than {MAX_PROMPT_CHARS} characters")
+        if not isinstance(picks, dict) or not all(re.fullmatch(r"\d{1,3}", str(n)) and type(option) is int for n, option in picks.items()):
+            raise Refused("`picks` has the number of an option for that of an item")
+        conversation = Conversation(self.root)
+        does: Dict[str, Callable[[], Any]] = {
+            "say": lambda: conversation.say(text), "again": lambda: conversation.again(one_id),
+            "leave": lambda: conversation.leave(one_id), "add": lambda: conversation.add(one_id, {int(n): option for n, option in picks.items()}),
+        }  # fmt: skip
+        if action not in does:
+            raise Refused(f"unknown action: {action}")
+        with _in_words_of_the_book():
+            made = does[action]()
+        remember_project(self.root)
+        if made is True:  # nobody answers yet
+            tell.start_talk(self.root)
+        return made if isinstance(made, dict) else {}
 
     # --- The first use, until the first run begins
 
@@ -1361,6 +1403,8 @@ class Panel:
             if not re.fullmatch(r"\d{1,9}", query.get("id", "")):
                 raise Refused(f"`id` is the number of {'an epic' if path == '/api/epic' else 'a story'}")
             return (project.epic if path == "/api/epic" else project.comments)(int(query["id"]))
+        if path == "/api/talk":
+            return project.talk()
         if path == "/api/pages":
             return {"found": found_pages(project.root)}
         if path == "/api/turn":
@@ -1423,6 +1467,8 @@ class Panel:
             return project.begin(told("goal"), body.get("steps"), body.get("always", False), body.get("keep"), way=told("way"), deliver=told("deliver"), merge=told("merge"), checks=told("checks"), agents=body.get("agents", 0))
         if path == "/api/stories":
             return project.change_stories(told("action"), body.get("id"), told, body.get("epic"), body.get("after"), body.get("into"))
+        if path == "/api/talk":
+            return project.tell_overseer(told("action"), told("id"), told("text"), body.get("picks") or {})
         if path == "/api/connections":
             return project.change_connections(told("action"), told("agent"), told("name").strip(), told)
         if path == "/api/pages":
