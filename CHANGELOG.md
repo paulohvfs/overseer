@@ -52,6 +52,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- With several agents at the same time, a story goes on with your answer while another agent plans the next epic. It waited until that plan was there, which can take a quarter of an hour, and everything that needed the story waited with it. A run with nothing left to plan no longer ends either while a story is built that you added meanwhile. [Several agents at the same time](docs/stories.md#how-they-are-delivered)
 - On the overview, the day when an agent is back no longer covers its name. A day that is far off is there without the time, which its page has.
 - An agent gets nothing of the Claude Code session that Overseer was started in. It could take itself for a part of that session, and had what is needed to write to it.
 - What a review or a stopped turn left running in the background ends with it. A program that compares two versions, for example, went on after its review was given up, and took a core of the computer from the checks. A service with a session of its own, such as a database, stays. [The time of a turn](docs/configuration.md#the-time-of-a-turn)

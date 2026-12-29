@@ -1155,6 +1155,57 @@ class TestHands(HandCase):
         run.join(40)
         self.all_done(PIER, BELL, LAMP)
 
+    def while_it_plans(self, meanwhile: Callable[[], object], *, writes: bool = False) -> None:
+        """This happens once, while an agent divides the next epic, or before that writes out what comes next in the guide."""
+        left = [meanwhile]
+
+        def plans(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role == "plan" and not self.plans and writes == ("### The epics to write" in prompt) and left:
+                left.pop()()
+            return self.builds(h, provider, role, prompt, out)
+
+        self.h.new_overseer(plans, verify_command=self.command, **self.settings)
+
+    def goes_on_with_the_answer(self, *, writes: bool) -> None:
+        self.plans = [a_plan(PIER)]
+        self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: which colour does the lamp have?"]}
+        seen: List[Any] = []
+
+        def answers() -> None:
+            seen.append(self.status())
+            self.book.reply(1, "Red")
+            seen.append(wait_for(lambda: self.book.read()["stories"][0]["stage"] == "later", 20))
+
+        self.while_it_plans(answers, writes=writes)
+        self.go(always=True)
+        self.assertEqual(seen, [{PIER: "waiting"}, True], self.h.notices())  # it is built, and merged once the plan is there
+        self.all_done(PIER)
+
+    def test_a_story_goes_on_with_the_answer_while_an_agent_divides_an_epic(self) -> None:
+        self.goes_on_with_the_answer(writes=False)
+
+    def test_a_story_goes_on_with_the_answer_while_an_agent_writes_epics_out(self) -> None:
+        self.goes_on_with_the_answer(writes=True)
+
+    def test_a_run_with_nothing_left_to_plan_stays_for_a_story_that_began_meanwhile(self) -> None:
+        self.plans = [a_plan(PIER)]
+        planned, began = threading.Event(), []
+
+        def adds() -> None:
+            self.book.add(BELL)
+            began.append(wait_for(lambda: BELL in self.built(), 20))
+            planned.set()
+
+        def slow(_h: Harness, _prompt: str) -> None:
+            planned.wait(20)
+            time.sleep(0.5)  # for the run to end, which it should not
+
+        self.when[BELL] = slow
+        self.while_it_plans(adds)
+        self.go(always=True)
+        self.assertEqual(began, [True], self.h.notices())
+        self.all_done(PIER, BELL)
+
     def test_what_is_brought_into_a_story_that_waited_is_no_work_of_an_agent_beside_it(self) -> None:
         self.plans = [a_plan(PIER, BELL, LAMP)]
         self.answers = {PIER: ["OVERSEER_NEXT: PAUSE_FOR_USER: which colour does the lamp have?"]}

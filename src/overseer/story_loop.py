@@ -775,7 +775,7 @@ class StoryLoop:
             self._nothing_since = done if planned == "nothing" else -1  # nor is it asked again until there is more
             if planned == "stopped":
                 return
-            if planned in ("none here", "later"):  # so the epic after it has its turn, or this one again
+            if planned in ("none here", "later") or self._hands.busy:  # so the epic after it has its turn, or this one again, or what began meanwhile
                 continue
             if planned == "nothing" and waiting and o._goes_on():
                 # The planner wrote in the list, and so may the user have meanwhile: that is looked at first.
@@ -934,9 +934,10 @@ class StoryLoop:
             self._tell(f"{plural(count, 'story waits', 'stories wait')} for {listed(names)}, so no other agent can begin", about="story")
 
     @contextlib.contextmanager
-    def _hands_go_on(self, number: int) -> Iterator[None]:
-        """While the run has this story itself. Its agent may take long, so meanwhile what the hands built is taken in the background, and
-        the next story is given out: when one of them is free, and as soon as the user wants more agents."""
+    def _hands_go_on(self, number: int = 0) -> Iterator[None]:
+        """While the run has this story itself, or an agent that plans. That may take long, so meanwhile what the hands built is taken in
+        the background, and the next story is given out: when one of them is free, as soon as the user wants more agents, and when the
+        user answers what a story waited for."""
         over = threading.Event()
 
         def look() -> None:
@@ -2320,7 +2321,7 @@ class StoryLoop:
         while tries < 2:
             self.book.writing(epics)
             try:
-                with o._listening():
+                with self._hands_go_on(), o._listening():
                     outcome = o.ask(write_request(self.book.read(), epics, guide=guide, problem=problem), role="plan", record_user_turn=False, gate_turn="plan")
             finally:
                 self.book.writing([])
@@ -2370,6 +2371,9 @@ class StoryLoop:
             self._outcomes = [outcome]
             if o._goes_on():
                 self._seen = stamp, self._seen[1]
+                if self._hands.busy:  # what they build is taken first, and then this is tried again
+                    self._tell(why, "warn", about="epic")
+                    return "later"
                 return "later" if self._rest(why, "plan") else "stopped"
             o.loop_failed = True
             self._tell(why, "error")
@@ -2383,11 +2387,13 @@ class StoryLoop:
             if what != told:
                 self._tell(what, about="epic")
             told = what
-            with o._listening():
+            with self._hands_go_on(), o._listening():
                 outcome = o.ask(plan_request(data, guide=guide, changes=data["changes"], problem=problem), role="plan", record_user_turn=False, gate_turn="plan")
             if self._asked_to_end():
                 return "stopped"
             if outcome.nobody and o._goes_on():
+                if self._hands.busy:
+                    return "later"
                 if not o._wait_for_quota():
                     return "stopped"
                 continue
