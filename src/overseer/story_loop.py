@@ -19,7 +19,7 @@ import os
 import pathlib
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import __version__, both_sides, copy_checks
 from .comments import FINDING_RULE, LOOK, Comments, last_look, last_review, left_as_it_is, notes_in, rejections, to_resolve, who_helps
@@ -56,6 +56,7 @@ from .stories import (
     ideas_in,
     is_blank,
     is_heard,
+    known_in,
     named_in,
     names_epic,
     nothing_new,
@@ -132,6 +133,9 @@ class StoryTurns:
     def settles(self) -> List[str]:
         return settled_by(self._story()[1])
 
+    def is_kept(self, answer: Mapping[str, Any]) -> bool:
+        return is_heard(self._book.read(), answer)
+
     def rules(self) -> List[str]:
         data, story = self._story()
         return rules_of(story, nonstop=bool(self._overseer._always), ideas=where_ideas_go(data, self.number))
@@ -163,7 +167,7 @@ class StoryTurns:
             self._book.update(self.number, done_when=said)
         verdict = parse_review_verdict(answer) if review else ""
         if verdict:
-            self._book.update(self.number, unreviewed="")
+            self._book.update(self.number, unreviewed="", known=list(dict.fromkeys([*story["known"], *known_in(answer)])))
             self.comments.reviewed(provider, answer, approved=verdict == "APPROVED", otherwise=closing_of(answer, "review"))
         elif not review:
             self.comments.resolved(provider, answer)
@@ -1065,6 +1069,8 @@ class StoryLoop:
             opened, answers = o.decisions.open_and_answered()
             for story in self.book.answered([str(item.get("id")) for item in opened], answers):
                 self._tell(f"“{story['title']}” goes on with your answer", "ok")
+            for one in self.book.agreed(answers):
+                self._tell(f"“{one['asked']}”: {one['answer']}. That leaves nothing to do", "ok")
             for story in self.book.decided(answers):
                 self._tell(f"What you decided is a story now: “{story['title']}”", "ok")
         for story in self.book.read()["stories"]:
@@ -1203,12 +1209,13 @@ class StoryLoop:
                     left = self._still_marked(both)
                     if left:
                         return "aside" if self._set_aside(story, f"It still has conflicts with {self._base} in {listed(left)}", []) else "stopped"
-                    left = [item for item in self._open() if _question_digest(item) not in opened]
+                    asked = [item for item in o.decisions.load_items() if _question_digest(item) not in opened]
+                    left = [item for item in self._open() if item in asked]
                     comes = self.by_pull and bool(left) and o._git("ls-files", "--error-unmatch", "--", str(o.decisions.items_path))[0] == 0  # with what is merged
                     if comes:
                         self._keep(story["id"], left)
                     story = self.book.update(story["id"], built=o.head_sha(), stop=None, unreviewed="", leaves=left if comes else [], joins=None)
-                    self.book.opened_by(story["id"], [*map(_question_digest, left)])
+                    self.book.opened_by(story["id"], [*map(_question_digest, asked)])
                     if o._pause_requested and not o.hand:
                         return "stopped"  # the next run delivers it
                 turns.extra, turns.only_joins, turns.approved, title = "", False, "", ""

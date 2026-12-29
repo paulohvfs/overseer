@@ -32,7 +32,7 @@ from .alerts import Alerts, CannotAlert, Seen, digest_of, watch
 from .clips import Clips, Copies, about_clip, part_of
 from .comments import REJECTIONS
 from .config import ConfigError, OverseerConfig, load_config
-from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest, in_words
+from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest
 from .first_use import INSTALL, Trial, clean_command, find_command, first_sentence, keep_command, note, said_so_far
 from .elsewhere import ALL, SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
 from .forge import has_workflows, home_of
@@ -52,7 +52,7 @@ from .router import held_until, select_provider
 from .signed_in import has_login, signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
 from .state import owner_is_running, process_start
-from .stories import StoryBook, StoryRefused, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, left_on_branches, pass_on, questions_of, unsettled, view
+from .stories import StoryBook, StoryRefused, as_asked, as_decision, asks_of, comments_of, epic_page, is_blank, is_heard, left_on_branches, pass_on, questions_of, unsettled, view
 from .team import JOBS, Team, load_team, save_team
 from .ui import plain_line
 from .updates import UPDATED_FROM, Updates, restart
@@ -835,7 +835,7 @@ class Project:
     def _decisions(self, store: DecisionStore, live: Mapping[str, Any]) -> List[Dict[str, Any]]:
         def shown(item: Dict[str, Any], answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             return {
-                **in_words(item), "media": has_media(item), "question": _question_digest(item),
+                **as_asked(book, item), "media": has_media(item), "question": _question_digest(item),
                 "answer": " ".join(filter(None, (str(answer.get("option") or ""), str(answer.get("note") or "")))) if answer else "",
             }
 

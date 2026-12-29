@@ -763,6 +763,22 @@ class TestStories(PanelCase):
         [made] = self.book.decided(store.open_and_answered()[1])
         self.assertEqual((made["title"], self.get("overview")["decisions"]), ("Which rope? The old one", []))
 
+    def test_a_question_says_what_was_there_before_and_an_answer_may_end_it(self) -> None:
+        store = DecisionStore(self.h.repo)
+        store.items_path.parent.mkdir(exist_ok=True)
+        rope = {"id": "rope", "title": "Which rope?", "options": [{"id": "old", "text": "It stays", "nothing_to_do": True}]}
+        store.items_path.write_text(json.dumps([rope]), encoding="utf-8")
+        number = self.book.add("Moor the boat")["id"]
+        self.book.opened_by(number, [_question_digest(rope)])
+        [wet] = self.book.add_ideas([("The rope is wet", "", 0)], "claude", "")
+        self.book.update(number, status="done", known=[wet["id"]])
+        [told] = self.get("overview")["decisions"]
+        self.assertEqual((told["context"], told["options"]), (f"It was there before this work, and waits by itself: “The rope is wet” (#{wet['id']}).", [{"id": "old", "text": "It stays"}]))
+        self.assertEqual(self.post("answer", id="rope", option="old", note="", question=told["question"])[0], 200)
+        self.assertEqual([one["answer"] for one in self.book.agreed(store.open_and_answered()[1])], ["It stays"])
+        told = self.get("overview")
+        self.assertEqual((told["decisions"], [s["title"] for s in told["stories"]["stories"]]), ([], ["Moor the boat"]))
+
     def test_an_answer_goes_at_once_to_the_story_that_waits_for_it(self) -> None:
         store = DecisionStore(self.h.repo)
         store.items_path.parent.mkdir(exist_ok=True)

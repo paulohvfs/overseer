@@ -102,7 +102,7 @@ You choose the epic that it belongs to, or none. In an epic that is still to com
 
 If you do not say when it is done, the agent that builds it decides that first, and the review holds it to that.
 
-While they work, the agents also notice things that do not belong to the story. They leave them as ideas in Backlog, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait, so that a fault that was noticed before does not come to you. You can also open one and edit it first.
+While they work, the agents also notice things that do not belong to the story. They leave them as ideas in Backlog, each with what is there today, what to do and why. An idea stays there until you add it to the list or dismiss it, and nothing is built of it before. When a story asks you about a picture, a clip or a sound, whoever reviews it gets the ideas that wait. A fault that the story brought, or that it promises to change, sends the work back before you see it. One that was there before does not: the question names it, with the idea that waits for it. You can also open one and edit it first.
 
 Some ideas are a detail of a story that is still to come, such as a test for it. The agent says which one, and "Add to #9" makes the idea a task of that story: whoever builds the story does it too, and the review looks for it. "Own story" puts it into the list instead, and in its window you can choose any other story. A story that was begun meanwhile takes no more tasks, so the idea becomes a story of its own. A task can be taken out again until then.
 
@@ -231,9 +231,11 @@ A story that waited gets what was merged meanwhile before an agent goes on with 
 
 When an agent leaves a decision for you that no story waits for, your answer becomes a story of its own, in the epic of the story that asked. You can edit it or take it out like any other.
 
+An answer that leaves nothing to do, such as "It stays as it is", ends the question, and no story is made of it. The agent that asks marks such an answer. The page of the epic keeps it under what you decided. When you write something along with it, it becomes a story as before.
+
 Such a decision is in the panel, with its pictures, as soon as the story is built, and stays there until you answer it. The checkout may be on any branch meanwhile, and the story need not be merged yet.
 
-Many answers only have to be recorded, such as "All is well" about a picture. The agent that builds the first of these gets the others too, and records those that ask for nothing else in the same change: one check, one review and one pull request for all of them. They say "Goes with" and the name of that story, and are done when it is. An answer that asks for a change of anything else stays a story of its own.
+Many answers only have to be written down, such as the name that you chose for a place. The agent that builds the first of these gets the others too, and records those that ask for nothing else in the same change: one check, one review and one pull request for all of them. They say "Goes with" and the name of that story, and are done when it is. An answer that asks for a change of anything else stays a story of its own.
 
 After 3 stories in a row that could not be finished, a nonstop run rests for 30 minutes or until you answer, because then something else is probably wrong. Stories that ask you something do not count: the run goes on with the ones that need nothing from you.
 

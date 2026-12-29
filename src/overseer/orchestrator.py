@@ -32,7 +32,7 @@ from .board import Standing, agent_rows, away_row, decision_rows, ended_rows, re
 from .comments import LOOK, USER, to_answer, without_findings
 from .config import OverseerConfig
 from .copy_checks import steady
-from .decisions import DecisionStore, Snapshot, _question_digest, ensure_decisions_server, in_words
+from .decisions import DecisionStore, Snapshot, _question_digest, ends_there, ensure_decisions_server, in_words
 from .guide import DEFAULT_GOAL, find_guide, load_goal
 from .hands import WRITES_AT_ONCE, hand_roots, told_by
 from .history import Presence, done_since
@@ -80,7 +80,7 @@ from .ui import (
     supports_color,
     write_above_typing,
 )
-from .stories import SECONDS_FOR_ALL, StoryBook, pass_on, unsettled, view as view_stories
+from .stories import SECONDS_FOR_ALL, StoryBook, as_asked, is_heard, pass_on, unsettled, view as view_stories
 from .story_board import asks_row, change as change_stories, doing_now, show as show_stories
 from .story_loop import StoryLoop, StoryTurns
 from .talk import Talk
@@ -1993,7 +1993,8 @@ class Overseer:
         return shutil.get_terminal_size((80, 24)).columns
 
     def _open_decisions(self) -> List[Dict[str, Any]]:
-        return [in_words(item) for item in unsettled(StoryBook(self.repo_root).read(), self.decisions.open_and_answered()[0])]
+        book = StoryBook(self.repo_root).read()
+        return [as_asked(book, item) for item in unsettled(book, self.decisions.open_and_answered()[0])]
 
     def _waits(self, *, shell: bool = False, color: bool) -> List[str]:
         """What waits for the user: decisions, and stories."""
@@ -2404,17 +2405,21 @@ class Overseer:
         unread = self._warn_unread_answers(color=color)
         open_items, answered = self.decisions.open_and_answered()
         open_items = unsettled(StoryBook(self.repo_root).read(), open_items)
-        if not open_items and not answered:
+        rows = self.told_decisions(open_items, answered, color=color)
+        if not rows:
             if not unread:
                 self._emit(format_notice("No decision waits for you", kind="ok", color=color))
             return False
-        self._emit("\n".join(self.told_decisions(open_items, answered, color=color)))
+        self._emit("\n".join(rows))
         return True
 
     def told_decisions(self, open_items: List[Dict[str, Any]], answered: List[Dict[str, Any]], *, shell: bool = False, color: bool) -> List[str]:
         """Those that wait, and those that an agent did not apply yet."""
-        rows = decision_rows([in_words(item) for item in open_items], cols=self._cols(), shell=shell, color=color)
+        book = StoryBook(self.repo_root).read()
+        rows = decision_rows([as_asked(book, item) for item in open_items], cols=self._cols(), shell=shell, color=color)
         for pair in answered:
+            if ends_there(**pair) and is_heard(book, pair):
+                continue
             option, note = (str(next((pair["answer"][k] for k in keys if pair["answer"].get(k)), "")) for keys in (("option", "opcao", "escolha"), ("note", "nota", "texto")))
             told = f"{option} ({note})" if option and note else option or note
             rows.append(format_notice(f"{plain_line(in_words(pair['item'])['title'])}: {plain_line(told)}", kind="ok", more="answered", color=color))
@@ -2827,7 +2832,7 @@ class Overseer:
                         seconds=min(self.config.provider_timeout_seconds, self.config.review_timeout_seconds),
                     )
                 else:
-                    decisions_excerpt = self.decisions.summary_for_prompt(self._story.settles() if self._story else () if gate_turn == "plan" else None)
+                    decisions_excerpt = self.decisions.summary_for_prompt(self._story.settles(), self._story.is_kept) if self._story else self.decisions.summary_for_prompt(() if gate_turn == "plan" else None)
                     if decisions_excerpt:
                         self._warn_unread_answers(color=color)
                     commented = to_answer(self._talk.comments()) if self._story and profile.write_access else []

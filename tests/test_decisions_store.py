@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from typing import Any
 
-from overseer.decisions import DecisionStore
+from overseer.decisions import DecisionStore, ends_there
 
 
 class DecisionStoreCase(unittest.TestCase):
@@ -68,6 +68,21 @@ class DecisionStoreCase(unittest.TestCase):
         other.give_to(self.store)
         self.assertEqual([item["id"] for item in self.store.load_items()], ["size", "name", "bell"])
 
+    def test_another_worktree_does_not_lose_what_came_meanwhile(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            other = DecisionStore(pathlib.Path(folder))
+            items = [{"id": name, "title": f"Which {name}?", "options": ["old", "new"]} for name in ("beam", "bell", "rope")]
+            self._items(items)
+            for name in ("beam", "bell", "rope"):
+                self.store.answer(name, "old")
+            other.take_from(self.store, items=True, answers=True)
+            self.store.answer("beam", "new")  # the user thinks again, and the agent there does not know it
+            other.items_path.write_text(json.dumps([{"id": "rope", "title": "Which rope for the second pier?"}]), encoding="utf-8")
+            other.give_to(self.store)
+            opened, answered = self.store.open_and_answered()
+            self.assertEqual([(pair["item"]["id"], pair["answer"]["option"]) for pair in answered], [("beam", "new")])
+            self.assertEqual([item["title"] for item in opened], ["Which rope for the second pier?"])  # under an id that was there
+
     def test_decision_without_a_list_accepts_free_text(self) -> None:
         for options in ({}, {"options": []}, {"options": 5}):
             with self.subTest(options=options):
@@ -110,6 +125,25 @@ class DecisionStoreCase(unittest.TestCase):
                 self.assertEqual([i["id"] for i in self.store.open_and_answered()[0]], ["D1"])
         self.store.answer("D1", "yes")
         self.assertIn("user chose `yes`", self.store.summary_for_prompt())
+
+    def test_an_answer_that_leaves_nothing_to_do(self) -> None:
+        for names in (("options", "text"), ("opcoes", "texto")):
+            item = {"id": "beam", "title": "Which beam?", names[0]: [{"id": "keep", names[1]: "It stays", "nothing_to_do": True}, {"id": "wide", names[1]: "Wider"}, "tall", {"id": "low", "nothing_to_do": "no"}]}
+            for answer, ends in (({"option": "keep"}, True), ({"opcao": "keep", "nota": " "}, True), ({"option": "keep", "note": "But darker"}, False), ({"option": "wide"}, False), ({"option": "tall"}, False), ({"option": "low"}, False), ({"note": "keep"}, False)):
+                with self.subTest(names=names, answer=answer):
+                    self.assertEqual(ends_there(item, answer), ends)
+        self.assertFalse(ends_there({"id": "beam", "options": 5}, {"option": "keep"}))
+
+        self._items([item, {"id": "bell", "title": "Which bell?", "options": ["old", "new"]}])
+        self.store.answer("beam", "keep")
+        self.store.answer("bell", "old")
+        self.assertNotIn("nothing left to do", self.store.summary_for_prompt([]))  # nobody has kept the answer yet, so it stays there
+        self.assertIn("(leave them as they are, in the work and in the files): `beam`, `bell`", self.store.summary_for_prompt([]))
+        told = self.store.summary_for_prompt([], lambda pair: True)
+        self.assertIn("nothing left to do", told)
+        self.assertIn("- `beam` — Which beam?: It stays", told)
+        self.assertIn("Answered decisions of other stories (leave them as they are, in the work and in the files): `bell`", told)
+        self.assertIn("user chose `keep`", self.store.summary_for_prompt(["beam"]))  # the story that waited for it still reads it as its own
 
     def test_an_answer_without_its_question_counts(self) -> None:
         """Written by an older version, or by hand."""

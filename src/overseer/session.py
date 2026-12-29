@@ -211,7 +211,8 @@ class SessionStore:
 
 _HOW_TO_ASK = (
     "- A choice that only the user can make goes into `{file}`, a JSON list, in the form of the entries there or as `{{\"id\", \"title\", \"context\", \"options\": [{{\"id\", \"text\"}}], \"recommended\"}}`; then go on with what does not depend on it. "
-    "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. Look at them as a whole before you ask: what anybody can see is wrong there is fixed first."
+    "An option after which nothing is left to do, not even to write it down, such as keeping what is there as it is, also has `\"nothing_to_do\": true`: the question ends with it, and no work is made of the answer. "
+    "When it is about pictures, clips or sounds, name their files in `\"media\"` of the entry or of each option (`[{{\"file\": \"art/hero-a.png\", \"label\": \"Draft\"}}]`): the user decides with them in view, often on a phone, which plays a clip in H.264 only with `yuv420p`. Look at them as a whole before you ask: what anybody can see is wrong there, and this work brought or is to change, is fixed first."
 )
 _IN_A_FIX = (
     "### When it needs a choice of the user\n\n"

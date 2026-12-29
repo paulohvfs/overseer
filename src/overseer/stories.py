@@ -21,7 +21,7 @@ from collections import Counter
 from typing import Any, Collection, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from .comments import HANDED, MAX_COMMENT, NOTE, NOTE_RULE, READ, USER, WAITS, Comment, comments_in, how_many, new_comment, said_by_look, said_by_user, text_of, told_to_builder
-from .decisions import DecisionStore, _question_digest, answer_of, in_words
+from .decisions import DecisionStore, _question_digest, answer_of, ends_there, in_words
 from .elsewhere import ALL, computer_named, computers
 from .live import project_dir, read_json
 from .media import has_media
@@ -68,6 +68,7 @@ _LINE_RE = r"(?im)^[ \t]*(?:[-*>][ \t]*)?(?P<quoted>`)?{name}:[ \t]*(?P<said>.+?
 _IDEA_RE = re.compile(_LINE_RE.format(name="OVERSEER_IDEA"))
 _OF_STORY_RE = re.compile(r"#(\d{1,6})[:,.]?\s+(?=\S)")
 _WITH_RE = re.compile(_LINE_RE.format(name="OVERSEER_WITH"))
+_KNOWN_RE = re.compile(_LINE_RE.format(name="OVERSEER_KNOWN"))
 _NAMED_RE = re.compile(r"(?m)\(decision `(.+)`\)$")
 _DONE_WHEN_RE = re.compile(_LINE_RE.format(name="OVERSEER_DONE_WHEN"))
 _ANSWER_RE = re.compile(r"(?:\A|\n\n)(?P<asked>[^\n]+)\nAnswer: (?P<answer>.*?)(?=\n\n[^\n]+\nAnswer: |\Z)", re.DOTALL)
@@ -233,6 +234,27 @@ def with_in(text: str) -> Optional[List[int]]:
     return [int(n) for n in re.findall(r"\d{1,6}", said[-1])] if said else None
 
 
+def known_in(text: str) -> List[int]:
+    """The faults that a reviewer saw in what the user will look at and that were there before, by the ideas that wait for them."""
+    return [int(n) for said in _said(_KNOWN_RE, text) for n in re.findall(r"\d{1,6}", said)]
+
+
+def as_asked(book: Mapping[str, Any], item: Dict[str, Any], asker: Optional[Story] = None) -> Dict[str, Any]:
+    """A decision as the user reads it. What its reviewer saw in it that this work did not bring is said there, so that the
+    user does not have to find it, or to wonder about it."""
+    told, number = in_words(item), str(item.get("id"))
+    asker = asker or _asker(book, item) or next((s for s in book["stories"] if s["status"] == "waiting" and number in s["decisions"]), None)
+    known = [f"“{s['title']}” (#{s['id']})" for s in book["stories"] if s["id"] in asker["known"] and s["status"] not in CLOSED] if asker else []
+    if known:
+        told["context"] = "\n\n".join(filter(None, (told["context"], f"It was there before this work, and waits by itself: {', '.join(known)}.")))
+    return told
+
+
+def _asker(book: Mapping[str, Any], item: Mapping[str, Any]) -> Optional[Story]:
+    """The story that left this decision for the user."""
+    return next((s for s in book["stories"] if s["id"] == book["asks"].get(_question_digest(dict(item)))), None)
+
+
 def criteria(value: Any, most: int = MAX_CRITERIA) -> str:
     """How one can tell that a story is done: one sentence in each line, whatever list it was."""
     lines = value if isinstance(value, list) else str(value or "").splitlines()
@@ -270,10 +292,10 @@ def in_letters(story: Story) -> List[Dict[str, str]]:
     return [{"id": chr(ord("A") + n), "text": option["text"]} for n, option in enumerate(story["options"])]
 
 
-def questions_of(story: Story) -> List[Dict[str, Any]]:
+def questions_of(story: Story, book: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
     """The decisions that a story waits for and that are only on its branch, as the user reads them. `question` tells one
     from another."""
-    return [{**in_words(item), "media": has_media(item), "question": _question_digest(item)} for item in story["questions"]]
+    return [{**(as_asked(book, item, story) if book else in_words(item)), "media": has_media(item), "question": _question_digest(item)} for item in story["questions"]]
 
 
 def _as_comment(text: str) -> str:
@@ -315,6 +337,9 @@ def _story(raw: Any) -> Optional[Story]:
         story[name] = [str(n) for n in raw[name] if isinstance(n, str)] if isinstance(raw.get(name), list) else []
     story["questions"] = [item for item in raw["questions"] if isinstance(item, dict)] if isinstance(raw.get("questions"), list) else []
     story["leaves"] = [item for item in raw["leaves"] if isinstance(item, dict)] if isinstance(raw.get("leaves"), list) else []  # see `left_on_branches`
+    story["known"] = [n for n in raw["known"] if type(n) is int] if isinstance(raw.get("known"), list) else []  # see `known_in`
+    # The answers to what it asked that left nothing to do.
+    story["agreed"] = [{"asked": one["asked"], "answer": one["answer"], "at": float(one["at"])} for one in raw["agreed"] if isinstance(one, dict) and all(isinstance(one.get(name), str) for name in ("asked", "answer")) and isinstance(one.get("at"), (int, float))] if isinstance(raw.get("agreed"), list) else []
     story["options"] = _options(raw.get("options"))
     story["recommended"] = _place(raw.get("recommended"), story["options"])
     story["tasks"] = _tasks(raw.get("tasks"))
@@ -788,20 +813,42 @@ class StoryBook:
                         story["leaves"] = []
                         self._forget(story["id"])
 
+    @staticmethod
+    def _unheard(data: Mapping[str, Any], answers: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+        """Those that no story has or waits for."""
+        waited = {i for s in data["stories"] if s["status"] == "waiting" for i in s["decisions"]}
+        return [pair for pair in answers if _answer_id(pair) not in data["heard"] and str(pair["item"].get("id")) not in waited]
+
+    def agreed(self, answers: Iterable[Mapping[str, Any]]) -> List[Dict[str, str]]:
+        """An answer that leaves nothing to do, as its question says, ends there: it would take an agent, the checks, a review
+        and CI to write down that all is well. The story that asked keeps it. Returns each question with the answer."""
+        answers, told = [pair for pair in answers if ends_there(**pair)], []
+        if not self._unheard(self.read(), answers):
+            return []
+        with self._change() as data:
+            for pair in self._unheard(data, answers):
+                question, (option, _) = in_words(pair["item"]), answer_of(pair["answer"])
+                one = {"asked": question["title"], "answer": next(o["text"] or o["id"] for o in question["options"] if o["id"] == option)}
+                asker = _asker(data, pair["item"])
+                if asker:
+                    asker["agreed"].append({**one, "at": time.time()})
+                for story in data["stories"]:  # the user had said something else before, and nobody has begun that
+                    if _only_an_answer(story) and not story["with"] and story["said"].startswith(f"{question['title']}{_named(question)}\nAnswer: "):
+                        story.update(status="dropped", ended=time.time())
+                data["heard"].append(_answer_id(pair))
+                told.append(one)
+        return told
+
     def decided(self, answers: Iterable[Mapping[str, Any]]) -> List[Story]:
         """An answer that no story waits for becomes a story, so that nobody does it in the middle of another one."""
-        def new(data: Mapping[str, Any]) -> List[Mapping[str, Any]]:
-            waited = {i for s in data["stories"] if s["status"] == "waiting" for i in s["decisions"]}
-            return [pair for pair in answers if _answer_id(pair) not in data["heard"] and str(pair["item"].get("id")) not in waited]
-
         answers = list(answers)
-        if not new(self.read()):
+        if not self._unheard(self.read(), answers):
             return []
         made = []
         with self._change() as data:
-            for pair in new(data):
+            for pair in self._unheard(data, answers):
                 question, (option, note) = in_words(pair["item"]), answer_of(pair["answer"])
-                asker = next((s for s in data["stories"] if s["id"] == data["asks"].get(_question_digest(pair["item"]))), None)
+                asker = _asker(data, pair["item"])
                 answer = _picked(question, option, note)
                 short = next((o["text"] for o in question["options"] if o["id"] == option), "") or option or note.strip().partition("\n")[0]
                 title, whole = titled(f"{question['title']}{' ' if question['title'].endswith(('?', '.', '!')) else ': '}{short}")
@@ -1033,13 +1080,18 @@ def together_with(data: Mapping[str, Any], number: int) -> List[Story]:
 def only_answers(data: Mapping[str, Any], number: int) -> List[Story]:
     """The answers to decisions that wait as stories of their own and may need nothing but to be recorded, when this one is
     such an answer too. Nobody has begun them or added something to them."""
-    def is_answer(story: Story) -> bool:
-        return bool(story["by"] == USER and settled_by(story) and not story["tasks"] and not story["comments"])
-
     story = next((s for s in data["stories"] if s["id"] == number), None)
-    if not story or not is_answer(story):
+    if not story or not _is_answer(story):
         return []
-    return [s for s in _free(data) if s["id"] != number and s["status"] == "todo" and not s["began"] and not s["branch"] and not s["done_when"] and is_answer(s)]
+    return [s for s in _free(data) if s["id"] != number and _only_an_answer(s)]
+
+
+def _is_answer(story: Story) -> bool:
+    return bool(story["by"] == USER and settled_by(story) and not story["tasks"] and not story["comments"])
+
+
+def _only_an_answer(story: Story) -> bool:
+    return story["status"] == "todo" and not story["began"] and not story["branch"] and not story["done_when"] and _is_answer(story)
 
 
 def _free(data: Mapping[str, Any], under: Collection[int] = ()) -> List[Story]:
@@ -1243,7 +1295,7 @@ def epic_page(book: Dict[str, Any], number: int) -> Dict[str, Any]:
         "id": number, "stories": _rows(book, mine), "criteria": _criteria(epic, mine) if epic else [],
         "pulls": {"merged": sum(bool(s["pr"] and s["pr"]["number"]) for s in done), "open": sum(bool(s["pr"] and s["pr"]["number"]) for s in mine if s["status"] != "done")},
         "built": dict(built.most_common()), "reviewed": dict(reviewed.most_common()),
-        "decided": [{"story": s["id"], **answer} for s in sorted(mine, key=lambda s: -s["answered"]) for answer in _answers(s)], "history": _history(epic, mine),
+        "decided": [{"story": s["id"], **answer} for s in sorted(mine, key=lambda s: -max(s["answered"], *(one["at"] for one in s["agreed"]), 0.0)) for answer in _answers(s)], "history": _history(epic, mine),
     }
 
 
@@ -1261,7 +1313,8 @@ def _criteria(epic: Epic, mine: List[Story]) -> List[Dict[str, Any]]:
 def _answers(story: Story) -> List[Dict[str, str]]:
     """What the user decided in a story: the question, and the answer without the id of the option."""
     found = [{"asked": _NAMED_RE.sub("", m["asked"]).strip(), "answer": re.sub(r"(?m)\A(.*) \(`[^`\n]+`\)$", r"\1", m["answer"].strip())} for m in _ANSWER_RE.finditer(story["said"])]
-    return found or ([{"asked": story["title"], "answer": story["said"]}] if story["said"] else [])
+    found = found or ([{"asked": story["title"], "answer": story["said"]}] if story["said"] else [])
+    return [*found, *({"asked": one["asked"], "answer": one["answer"]} for one in story["agreed"])]
 
 
 def _history(epic: Optional[Epic], mine: List[Story]) -> List[Dict[str, Any]]:
@@ -1275,10 +1328,11 @@ def _history(epic: Optional[Epic], mine: List[Story]) -> List[Dict[str, Any]]:
             events.append({"at": story["answered"], "what": "answered", "by": USER, "stories": [story["title"]]})
         elif story["by"] == USER and not story["said"]:
             events.append({"at": story["added"], "what": "added", "by": USER, "stories": [story["title"]]})
+        events += [{"at": one["at"], "what": "answered", "by": USER, "stories": [story["title"]]} for one in story["agreed"]]
     told: List[Dict[str, Any]] = []
     for event in sorted((e for e in events if e["at"]), key=lambda e: -e["at"]):
         if told and event["what"] == "answered" == told[-1]["what"]:  # answers in a row are one visit of the user
-            told[-1]["stories"].append(*event["stories"])
+            told[-1]["stories"] += [title for title in event["stories"] if title not in told[-1]["stories"]]
         else:
             told.append(event)
     return told
@@ -1289,7 +1343,7 @@ def _rows(book: Dict[str, Any], shown: List[Story]) -> List[Dict[str, Any]]:
     first = next((s for s in sorted((s for s in book["stories"] if s["status"] == "todo" and s["epic"] not in later), key=lambda s: not s["branch"]) if not _held_by(s, known) and not _carrier(s, known)), None)
     return [
         {**{name: s[name] for name in ("id", "title", "about", "done_when", "status", "epic", "by", "why", "said", "pr", "sha", "stage", "built_by", "reviewed_by", "began", "ended", "decisions", "branch", "tasks")},
-         "column": _column(s, known, later), "with": {"id": of["id"], "title": of["title"]} if (of := _carrier(s, known)) else None, "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s), "answers": _answers(s), "comments": how_many(s), **_offered(s)}
+         "column": _column(s, known, later), "with": {"id": of["id"], "title": of["title"]} if (of := _carrier(s, known)) else None, "after": [known[n]["title"] for n in _held_by(s, known)], "next": s is first, "questions": questions_of(s, book), "answers": _answers(s), "comments": how_many(s), **_offered(s)}
         for s in sorted(shown, key=lambda s: (ORDER.index(s["status"]), -s["ended"] if s["status"] == "done" else 0))
     ]
 
@@ -1394,7 +1448,8 @@ def seen_before(book: Mapping[str, Any]) -> str:
     listing = "".join(f"\n- #{s['id']} “{s['title']}”. {' '.join(s['about'].split())[:IDEA_CHARS]}".rstrip() for s in ideas)
     return (
         "\n\nThe user will look at the pictures, clips or sounds of a question that this work asks. The ideas below wait, and nobody has done anything about them. "
-        "Look at what is shown with each of them in mind. When one names a fault that is in it, that is a finding now: the user would find it a second time. The others are not for this review."
+        "Look at what is shown with each of them in mind. When one names a fault that is in it, and this story brought it there or promises to change it, that is a finding now: the user would find it a second time. "
+        "When it was there before, the user is told with the question: name it in a line of its own before the verdict, `OVERSEER_KNOWN: #<number>, #<number>`, and do not send the work back for it. The others are not for this review."
         f"\n{listing}"
     ) if ideas else ""
 
@@ -1463,6 +1518,8 @@ def rules_of(story: Story, *, nonstop: bool, ideas: str = "") -> List[str]:
 
 
 REVIEWER_RULE = "The change has the scope of the story. Work in it that the story does not need, and that is of use without it, is a finding: it belongs to a story of its own. " \
+    "A question whose answer leaves nothing to do (`\"nothing_to_do\"` in the option that the user took) may go out of the file of the decisions with any change. " \
+    "A fault that was there before this story, and that the story does not promise to change, does not send it back, also when one sees it in a picture. Make sure of that in the files as they were before the story: what its earlier steps left is its own work. " \
     "Something else that is worth doing, and that is no defect of this work, goes into a line of its own before the verdict: " + IDEA_LINE + "."
 
 

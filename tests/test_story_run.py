@@ -800,6 +800,54 @@ class TestPullRequests(StoryCase):
             self.assertIn("- #2 “The bell: All is well”", text)
             self.assertNotIn("The question: The lamp", text)
 
+    def test_an_answer_that_leaves_nothing_to_do_makes_no_story(self) -> None:
+        store = DecisionStore(self.h.repo)
+        asked = [{"id": name, "title": f"The {name}", "options": [{"id": "ok", "text": "It stays", "nothing_to_do": True}, {"id": "more", "text": "Something is missing"}]} for name in ("pier", "bell")]
+        store.items_path.parent.mkdir(parents=True, exist_ok=True)
+        store.items_path.write_text(json.dumps(asked), encoding="utf-8")
+        store.answer("pier", "ok")
+        store.answer("bell", "more")
+        self.plans = []
+        self.go()
+        self.assertEqual(self.status(), {"The bell: Something is missing": "done"}, self.h.notices())
+        self.assertIn("“The pier”: It stays. That leaves nothing to do", self.h.notices())
+        prompt = next(text for _p, role, text in self.h.prompts if role.startswith("implement"))
+        self.assertIn("take these out of it too, and leave them otherwise):\n- `pier` — The pier: It stays", prompt)
+
+    def test_an_answer_that_no_story_has_yet_stays_in_the_file(self) -> None:
+        """The user answers while the first step of another story goes on. Its second one must not take the question out."""
+        store, turn, told = DecisionStore(self.h.repo), self.turn, []
+        store.items_path.parent.mkdir(parents=True, exist_ok=True)
+        store.items_path.write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": [{"id": "ok", "text": "It stays", "nothing_to_do": True}]}]), encoding="utf-8")
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement"):
+                told.append("nothing left to do" in prompt)
+                store.answer("beam", "ok")
+            return turn(h, provider, role, prompt, out)
+
+        self.plans, self.answers = [a_plan("Light the pier")], {"Light the pier": ["OVERSEER_NEXT: CONTINUE"]}
+        self.h.new_overseer(asks)
+        self.go(always=True)
+        self.assertEqual((self.status(), told), ({"Light the pier": "done"}, [False, False]), self.h.notices())
+        self.assertIn("“Which beam?”: It stays. That leaves nothing to do", self.h.notices())
+
+    def test_an_answer_that_comes_during_the_review_belongs_to_the_story_that_asked(self) -> None:
+        store, turn = DecisionStore(self.h.repo), self.turn
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement"):
+                store.items_path.parent.mkdir(parents=True, exist_ok=True)
+                store.items_path.write_text(json.dumps([{"id": "beam", "title": "Which beam?", "options": [{"id": "ok", "text": "It stays", "nothing_to_do": True}]}]), encoding="utf-8")
+            elif role in REVIEW_ROLES:
+                store.answer("beam", "ok")
+            return turn(h, provider, role, prompt, out)
+
+        self.plans = [a_plan("Light the pier")]
+        self.h.new_overseer(asks)
+        self.go(always=True)
+        self.assertEqual([[one["answer"] for one in s["agreed"]] for s in self.book.read()["stories"]], [["It stays"]], self.h.notices())
+
     def test_who_reviews_a_picture_for_the_user_knows_what_was_noticed_before(self) -> None:
         self.book.add_ideas([("The beam hides the boat", "Seen from the pier.\nIt is too wide.", 0)], "claude", "Claude noticed it")
         self.plans, turn = [a_plan("Light the pier", "Ring the bell")], self.turn
@@ -816,6 +864,25 @@ class TestPullRequests(StoryCase):
         self.assertEqual(self.status(), {"The beam hides the boat": "idea", "Light the pier": "done", "Ring the bell": "done"}, self.h.notices())
         told = {title_in(text): "“The beam hides the boat”. Seen from the pier. It is too wide." in text for _p, role, text in self.h.prompts if role in REVIEW_ROLES}
         self.assertEqual(told, {"Light the pier": True, "Ring the bell": False})  # the bell shows nothing to the user
+
+    def test_what_a_reviewer_saw_that_was_there_before_is_told_with_the_question(self) -> None:
+        [idea] = self.book.add_ideas([("The beam hides the boat", "It is too wide.", 0)], "claude", "Claude noticed it")
+        self.plans, turn = [a_plan("Light the pier")], self.turn
+
+        def asks(h: Harness, provider: str, role: str, prompt: str, out: pathlib.Path) -> ProviderResult:
+            if role.startswith("implement"):
+                (h.repo / "asks").mkdir()
+                (h.repo / "asks" / "decisions.json").write_text(json.dumps([{"id": "beam", "title": "Which beam?", "context": "At night.", "media": "beam.png"}]), encoding="utf-8")
+                (h.repo / "beam.png").write_bytes(b"PNG beam")
+            if role in REVIEW_ROLES:
+                return reply(provider, role, out, f"It is as asked.\nOVERSEER_KNOWN: #{idea['id']}\nOVERSEER_REVIEW: APPROVED")
+            return turn(h, provider, role, prompt, out)
+
+        self.h.new_overseer(asks, decisions_dir="asks")
+        self.go(always=True)
+        self.assertEqual((self.status(), self.built()), ({"The beam hides the boat": "idea", "Light the pier": "done"}, ["Light the pier"]), self.h.notices())
+        [told] = self.h.ov._open_decisions()
+        self.assertEqual(told["context"], f"At night.\n\nIt was there before this work, and waits by itself: “The beam hides the boat” (#{idea['id']}).")
 
     def test_an_answer_that_comes_during_the_turn_goes_to_the_story_that_asked(self) -> None:
         turn = self.turn

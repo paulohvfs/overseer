@@ -440,6 +440,36 @@ class TestTheBook(BookCase):
         shake["answer"] = {"option": "do", "note": "Off at first"}
         self.assertEqual([is_heard(self.book.read(), shake), len(self.book.decided([shake]))], [False, 1])  # it was asked again, or answered in another way
 
+    def test_an_answer_that_leaves_nothing_to_do_ends_with_the_story_that_asked(self) -> None:
+        [a] = self.plan(planned("A"))
+        ask = lambda name, **answer: {"item": {"id": name, "title": f"The {name}?", "options": [{"id": "keep", "text": "It stays", "nothing_to_do": True}, {"id": "wide", "text": "Wider"}]}, "answer": answer}  # noqa: E731
+        beam, bell, rope, lamp = ask("beam", option="keep"), ask("bell", option="wide"), ask("rope", option="keep", note="But darker"), ask("lamp", option="keep")
+        self.book.opened_by(a["id"], [_question_digest(beam["item"])])
+        self.book.update(a["id"], status="done", ended=time.time(), said="")
+        waits = self.book.add("Hang the lamp", "It hangs")
+        self.book.update(waits["id"], status="waiting", why="Which?", decisions=["lamp"])
+        asked = [beam, bell, rope, lamp]
+        self.assertEqual(self.book.agreed(asked), [{"asked": "The beam?", "answer": "It stays"}])
+        self.assertEqual((self.book.agreed(asked), is_heard(self.book.read(), beam), is_heard(self.book.read(), lamp)), ([], True, False))
+        self.assertEqual([s["title"] for s in self.book.decided(asked)], ["The bell? Wider", "The rope? It stays"])  # a note is something to do
+        self.assertEqual([s["title"] for s in self.book.answered([], asked)], ["Hang the lamp"])  # that one goes on with it
+        page = epic_page(self.book.read(), a["epic"])
+        self.assertEqual([(one["story"], one["asked"], one["answer"]) for one in page["decided"]], [(waits["id"], "The lamp?", "It stays"), (a["id"], "The beam?", "It stays")])
+        self.assertIn(("answered", ["Hang the lamp", "A"]), [(event["what"], event["stories"]) for event in page["history"]])
+        self.assertEqual(self.book.agreed([ask("oar", option="keep")]), [{"asked": "The oar?", "answer": "It stays"}])  # nobody knows who asked
+
+    def test_the_user_thinks_again_and_nothing_is_left_to_do(self) -> None:
+        [a] = self.plan(planned("A"))
+        items = [{"id": name, "title": f"The {name}?", "options": [{"id": "keep", "text": "It stays", "nothing_to_do": True}, {"id": "wide", "text": "Wider"}]} for name in ("beam", "bell", "rope")]
+        self.book.opened_by(a["id"], [_question_digest(item) for item in items])
+        beam, bell, rope = self.book.decided([{"item": item, "answer": {"option": "wide"}} for item in items])
+        self.book.comment(bell["id"], "And darker")
+        self.book.update(rope["id"], status="doing", began=1.0)
+        self.assertEqual(len(self.book.agreed([{"item": item, "answer": {"option": "keep"}} for item in items])), 3)
+        self.assertEqual({s["title"]: s["status"] for s in self.book.read()["stories"]}, {"A": "todo", "The beam? Wider": "dropped", "The bell? Wider": "todo", "The rope? Wider": "doing"})  # only what nobody has begun or added to
+        answers = [event["stories"] for event in epic_page(self.book.read(), a["epic"])["history"] if event["what"] == "answered"]
+        self.assertEqual([titles.count("A") for titles in answers], [1])  # three answers to one story
+
     def test_answers_that_only_have_to_be_recorded_go_with_one_of_them(self) -> None:
         [plain] = self.plan(planned("A"))
         said = [{"item": {"id": name, "title": f"The {name}", "options": [{"id": "ok", "text": "All is well"}]}, "answer": {"option": "ok"}} for name in ("pier", "bell", "lamp", "rope")]
@@ -466,6 +496,26 @@ class TestTheBook(BookCase):
             self.assertEqual(stories.together_with(self.book.read(), pier)[0]["id"], bell)
             change()
             self.assertIn(bell, [s["id"] for s in stories._free(self.book.read())])
+
+    def test_a_question_says_what_was_there_before_the_work_that_asks_it(self) -> None:
+        [a] = self.plan(planned("A"))
+        wide, gone, other = self.book.add_ideas([("The beam is too wide", "", 0), ("The rope is wet", "", 0), ("Paint it", "", 0)], "claude", "")
+        self.book.update(gone["id"], status="dropped")
+        said = f"OVERSEER_KNOWN: #{wide['id']}, #{gone['id']}, #99\nOVERSEER_REVIEW: APPROVED"
+        self.assertEqual((stories.known_in(said), stories.known_in(f"#{other['id']} is not for this review")), ([wide["id"], gone["id"], 99], []))
+        beam = {"id": "beam", "titulo": "Which beam?", "contexto": "Seen from the pier."}
+        self.book.opened_by(a["id"], [_question_digest(beam)])
+        self.assertEqual(stories.as_asked(self.book.read(), beam)["context"], "Seen from the pier.")
+        self.book.update(a["id"], known=stories.known_in(said))
+        there = f"It was there before this work, and waits by itself: “The beam is too wide” (#{wide['id']})."
+        self.assertEqual(stories.as_asked(self.book.read(), beam)["context"], f"Seen from the pier.\n\n{there}")
+        self.assertEqual(stories.as_asked(self.book.read(), {"id": "bell"})["context"], "")
+        self.book.update(a["id"], status="waiting", decisions=["bell"], questions=[{"id": "rope", "title": "Which rope?"}])  # the same while it waits itself
+        self.assertEqual(stories.as_asked(self.book.read(), {"id": "bell"})["context"], there)
+        self.assertEqual([q["context"] for s in self.seen()["stories"] for q in s["questions"]], [there])
+        self.book.update(wide["id"], status="done")
+        self.assertEqual(stories.as_asked(self.book.read(), beam)["context"], "Seen from the pier.")  # it does not wait any more
+        self.assertEqual([stories._story({"id": 1, "status": "done", "title": "A", "known": known})["known"] for known in ("x", None, [1, "2", True, None])], [[], [], [1]])  # type: ignore[index]
 
     def test_ideas(self) -> None:
         self.plan(planned("A"))

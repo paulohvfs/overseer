@@ -99,6 +99,8 @@ An agent leaves a decision for you in `.overseer/decisions.json`. To show what i
 }]
 ```
 
+An option with `"nothing_to_do": true` leaves nothing to do, such as "It stays as it is". When you choose it and write nothing besides, the question ends there. [When one needs you](stories.md#when-one-needs-you)
+
 The agents are told how to write one, so you do not have to ask for it.
 
 </details>

@@ -17,7 +17,7 @@ import socketserver
 import threading
 import time
 import urllib.parse
-from typing import Any, Collection, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Set, Tuple
 
 from .state import atomic_write_bytes, atomic_write_json, encodable, git_dir, make_state_dir, read_json_or_set_aside
 
@@ -267,6 +267,14 @@ def answer_of(answer: Dict[str, Any]) -> Tuple[str, str]:
     return str(answer.get("option") or answer.get("opcao") or answer.get("escolha") or ""), str(answer.get("note") or answer.get("nota") or answer.get("texto") or "")
 
 
+def ends_there(item: Dict[str, Any], answer: Dict[str, Any]) -> bool:
+    """Whether the user took an answer of which the question says that it leaves nothing to do, and wrote nothing besides."""
+    option, note = answer_of(answer)
+    options = item.get("options") or item.get("opcoes")
+    return bool(option) and not note.strip() and any(
+        isinstance(one, dict) and one.get("nothing_to_do") is True and _option_id(one) == option for one in (options if isinstance(options, list) else []))
+
+
 def _named_answer(item: Dict[str, Any], answer: Dict[str, Any]) -> str:
     option, note = answer_of(answer)
     said = ", ".join(filter(None, (option and f"`{option}`", note)))
@@ -291,7 +299,7 @@ class DecisionStore:
             self.answers_path = self.root / "answers.json"
         # The answers that this turn's prompt has, each with its `item`, by the digest of the question.
         self._handed: Dict[str, Dict[str, Dict[str, Any]]] = {}
-        self._lent: Set[str] = set()  # the answered ones of the project, in the store of another worktree
+        self._lent: Dict[str, Tuple[str, str]] = {}  # the answered ones of the project with their answers, in the store of another worktree
         self.on_branches: List[Dict[str, Any]] = []  # what stories under way ask, for a panel: only their branches have it so far
 
     def _read_items(self) -> Tuple[List[Dict[str, Any]], bool]:
@@ -504,16 +512,18 @@ class DecisionStore:
         known = project.load_answers() if answers else {}
         if known:
             self._record(known)
-        self._lent = {_question_digest(pair["item"]) for pair in self.open_and_answered()[1]}
+        self._lent = {_question_digest(pair["item"]): answer_of(pair["answer"]) for pair in self.open_and_answered()[1]}
 
     def give_to(self, project: "DecisionStore") -> None:
-        """The questions that the project does not have yet. Those whose answer an agent has applied here go from its list too."""
+        """The questions that the project does not have yet. Those whose answer an agent has applied here go from its list too,
+        unless the user has given another answer meanwhile."""
         with _answers_lock(project.repo_root / ".overseer" / "answers.lock"):
             there, readable = project._read_items()
-            asked, ids = {_question_digest(item) for item in there}, {str(item.get("id")) for item in there}
             here, sound = self._read_items()
-            applied = self._lent - {_question_digest(item) for item in here} if sound else set()
+            now = {_question_digest(pair["item"]): answer_of(pair["answer"]) for pair in project.open_and_answered()[1]}
+            applied = {question for question, answer in self._lent.items() if now.get(question, answer) == answer} - {_question_digest(item) for item in here} if sound else set()
             kept = [item for item in there if _question_digest(item) not in applied]
+            asked, ids = {_question_digest(item) for item in there}, {str(item.get("id")) for item in kept}
             new = [item for item in here if _question_digest(item) not in asked and str(item.get("id")) not in ids]
             if readable and (new or len(kept) < len(there)):
                 atomic_write_json(project.items_path, [*kept, *new])
@@ -549,16 +559,19 @@ class DecisionStore:
                 atomic_write_json(self._record_path, {k: v for k, v in known.items() if v.get("question") in asked or v.get("on_branch")})
         return warning
 
-    def summary_for_prompt(self, mine: Optional[Collection[str]] = None) -> str:
-        """`mine` has the ids of the decisions that the story of this turn settles. The others are of other stories then."""
+    def summary_for_prompt(self, mine: Optional[Collection[str]] = None, is_kept: Callable[[Dict[str, Any]], bool] = lambda pair: False) -> str:
+        """`mine` has the ids of the decisions that the story of this turn settles. The others are of other stories then.
+        `is_kept` says whether an answer is written down elsewhere, so that nothing is lost when its question goes."""
         open_items, answered = self.open_and_answered()
         others = [] if mine is None else [pair for pair in answered if str(pair["item"].get("id", "")) not in mine]
         answered = [pair for pair in answered if pair not in others]
-        self._handed = {_question_digest(pair["item"]): pair for pair in answered}
+        ended = [pair for pair in others if ends_there(**pair) and is_kept(pair)]
+        others = [pair for pair in others if pair not in ended]
+        self._handed = {_question_digest(pair["item"]): pair for pair in [*answered, *ended]}
         lines: List[str] = []
         if not self._read_items()[1]:
             lines.append(f"### `{self.items_path.name}` is not valid (expected: a JSON list of objects)\nThe user cannot see the decisions in it. Repair the file without losing or answering any of them.")
-        if not open_items and not answered and not others:
+        if not open_items and not answered and not others and not ended:
             return "\n".join(lines)
         if answered:
             # The branch of a story is not merged yet: elsewhere the question would be open again without its answer
@@ -571,6 +584,12 @@ class DecisionStore:
                 note = f" (note: {note_raw})" if note_raw else ""
                 title = item.get("title") or item.get("titulo") or item.get("id")
                 lines.append(f"- `{item.get('id')}` — {title}: user chose `{opt or '(free text)'}`{note}")
+        if ended:
+            lines.append(f"### Answered, with nothing left to do (when this work changes `{self.items_path.name}` anyway, take these out of it too, and leave them otherwise):")
+            for pair in ended:
+                told = in_words(pair["item"])
+                chosen = next(o["text"] or o["id"] for o in told["options"] if o["id"] == answer_of(pair["answer"])[0])
+                lines.append(f"- `{told['id']}` — {told['title']}: {chosen}")
         if others:
             lines.append("### Answered decisions of other stories (leave them as they are, in the work and in the files): " + ", ".join(f"`{pair['item'].get('id')}`" for pair in others))
         if open_items:
@@ -594,7 +613,8 @@ def is_server_running(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> boo
 def render_decisions_html(store: DecisionStore) -> str:
     tpl_path = store.root / "template.html"
     tpl = tpl_path.read_text(encoding="utf-8") if tpl_path.is_file() else BUILTIN_HTML_TEMPLATE
-    items = store.load_items()
+    ended = {_question_digest(pair["item"]) for pair in store.open_and_answered()[1] if ends_there(**pair)}
+    items = [item for item in store.load_items() if _question_digest(item) not in ended]
     script = _PAGE_SCRIPT.replace("__SHOWN__", ",".join(map(_question_digest, items)))
     for item in items:
         for key in ("options", "opcoes"):
