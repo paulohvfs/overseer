@@ -55,6 +55,7 @@ MAX_KEPT = 100  # of what was said
 MAX_TOLD = 14  # of that, how much the agent gets
 MAX_TOLD_CHARS = 3000
 MAX_ITEMS = 12
+MAX_WORDS = 120  # of what the agent says to the user, next to what it proposes
 MAX_SHORT = 200
 MAX_TURN_FILES = 60
 STARTS_SECONDS = 30.0  # until somebody has to have taken what the user said
@@ -165,7 +166,14 @@ def organize_request(book: Mapping[str, Any], *, before: List[Dict[str, Any]], n
         "",
         "### What to answer",
         "",
-        "First what you say to the user: what you found and what you would do, in a few plain sentences, without code, names of files or a list of the stories. They see the proposal below it, so do not repeat it. Speak as a product owner does with a client. Never say that something was added or will be built. Then exactly one JSON block:",
+        f"First what you say to the user, as a product owner speaks with a client. It has at most {MAX_WORDS} words, and more only when they ask for the details. Use short, plain sentences, without code, names of files or a list of the stories.",
+        "",
+        "- The first sentence has what matters most to them: the answer to what they asked, or what they have to know before all else, such as work under way that goes against what they decided.",
+        "- Then what you would do, and why. What else you found is one sentence without its details: they ask when they want them.",
+        "- When they have to choose a way before you can propose anything, the last sentence is that one question. It names the ways, and the one that you would take.",
+        "- They see the proposal below it, so do not repeat it. Never say that something was added or will be built.",
+        "",
+        "Then exactly one JSON block:",
         "",
         "```json",
         '{"looked": "…", "title": "…", "epic": "#3", "new_epic": null, "place": "next",',

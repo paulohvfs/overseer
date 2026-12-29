@@ -12,7 +12,7 @@ import unittest
 from typing import Any, Dict, List
 from unittest import mock
 
-from overseer.organize import ADDED, ANSWERED, FAILED, LEFT, OPEN, REPLACED, WAITS, Conversation, ProposalProblem, add_to_plan, answer_all, organize_request, out_of_date, read_answer, who_answers
+from overseer.organize import ADDED, ANSWERED, FAILED, LEFT, MAX_WORDS, OPEN, REPLACED, WAITS, Conversation, ProposalProblem, add_to_plan, answer_all, organize_request, out_of_date, read_answer, who_answers
 from overseer.state import process_start
 from overseer.stories import StoryBook, StoryRefused
 
@@ -258,3 +258,8 @@ class TestTheRequest(ProposalCase):
         for part in (f"#{self.idea} Puddles mirror the lamps: They are flat.", f"**#{self.second} Fog before sunrise**", "> It rolls in.", "> - There is fog", "the guide `GUIDE.md`", "You are Overseer, the product owner", "Do not open the code", f"#{self.epic} The bay at night (still to come)"):
             self.assertIn(part, text)
         self.assertNotIn("What was said before", text)
+
+    def test_the_answer_is_short_and_ends_with_what_the_user_has_to_choose(self) -> None:
+        text = organize_request(self.book.read(), before=[], now=["Rain"], guide="")
+        parts = ["### What to answer", f"at most {MAX_WORDS} words", "- The first sentence has what matters most", "the last sentence is that one question", "Then exactly one JSON block:", "```json"]
+        self.assertEqual(sorted(parts, key=text.index), parts)

@@ -46,7 +46,7 @@ Something has to say what you want: a guide, an epic or a story. Without any of 
 
 ## Tell Overseer what you want
 
-You do not have to write the stories. The field at the top of the Plan page opens a conversation: say what you want in your own words, such as "The harbor looks empty when it rains". You are the client, and an agent answers as the product owner. It looks at the guide, the documents, the pictures and the plan, and on the web when that helps.
+You do not have to write the stories. The field at the top of the Plan page opens a conversation: say what you want in your own words, such as "The harbor looks empty when it rains". You are the client, and an agent answers as the product owner. It looks at the guide, the documents, the pictures and the plan, and on the web when that helps. The answer is short, with what matters most first. Ask when you want the details.
 
 It is asked to leave the code to the agents that build. When something depends on what only the code tells, it says so, and whoever builds the story finds that out first.
 
