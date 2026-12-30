@@ -896,7 +896,7 @@ function addComputer(o) {
   name.focus();
 }
 // --- What the user sets. One row for each: its name, what it does in a few words, and the switch or the choice at the end.
-const set = (title, about, control, cls = '') => h('div', { class: `set ${cls}` }, h('div', { class: 'txt' }, h('b', {}, title), about ? h('p', { class: 'soft small' }, about) : ''), control);
+const set = (title, about, control, cls = '', under = '') => h('div', { class: `set ${cls}` }, h('div', { class: 'txt' }, h('b', {}, title), about ? h('p', { class: 'soft small' }, about) : ''), control, under);
 const flip = (name, key, on, press, off = false) => h('button', { class: 'job-switch of-overseer', role: 'switch', 'aria-checked': String(on), 'aria-label': name, disabled: off, 'data-k': key, onclick: press }, h('i'));
 const change = (o, action, body, done) => act(() => call('/api/stories', { project: o.id, action, ...body }), done);
 // How many build next to each other, each a story of its own. `alone` is why it is one after the other all the same
@@ -1817,6 +1817,28 @@ function deliveryRows(o) {
       ci: 'The agents go on, and a mistake shows up later' }[picked], choice('Where the checks run', 'seg', [['here', 'In the project'], !runs || 'place' in o.live ? ['copy', 'In a copy'] : '', t.ci ? ['ci', 'Only in CI'] : ''].filter(Boolean), picked, checks)) : '',
   ];
 }
+// What each computer has free. It is asked only while somebody looks, and written into the page without drawing the rows again
+const ASK_AGAIN_MS = 15000;
+const resources = new Map(); // by the name of the computer, and '' is this one
+const free = (what, unit) => { const [left, all] = what.map((bytes) => bytes / unit); return `${left < 9.5 ? left.toFixed(1) : Math.round(left)} of ${Math.round(all)} GB`; };
+const resourcesOf = (name) => h('div', { class: 'has', 'data-has': name });
+function showResources() {
+  for (const node of parts.list.querySelectorAll('.has')) {
+    const { found, error } = resources.get(node.dataset.has) || {};
+    const part = (what, value) => h('span', {}, h('span', { class: 'soft small' }, what), h('span', { class: 'num' }, value || '–'));
+    paint(node, [found, error], () => (error ? h('p', { class: 'soft small' }, sentence(error[0].toUpperCase() + error.slice(1)))
+      : [part('CPU in use', found?.cores && `${found.busy == null ? '' : `${found.busy}% of `}${found.cores} cores`), part('Memory free', found?.memory && free(found.memory, 2 ** 30)), part('Storage free', found?.disk && free(found.disk, 1e9))]));
+  }
+}
+function askResources(o) {
+  for (const name of document.hidden ? [] : ['', ...o.stories.computers.map((one) => one.name)]) {
+    const had = resources.get(name) || {};
+    if (Date.now() - (had.at || 0) < ASK_AGAIN_MS) continue;
+    const keep = (what) => { resources.set(name, { at: Date.now(), ...what }); showResources(); };
+    resources.set(name, { ...had, at: Infinity });
+    call(query('/api/resources', { name })).then((found) => keep({ found }), ({ message }) => keep(message === 'gone' ? { found: had.found } : { error: message }));
+  }
+}
 function drawSettings(o) {
   const { guide: g, stories: t } = o, names = linkList(o).filter((l) => l.sign !== 'i-repo').map((l) => l.name);
   const button = (key, words, press) => h('button', { class: 'btn', 'data-k': key, onclick: press }, words);
@@ -1825,10 +1847,12 @@ function drawSettings(o) {
     settingsOf('Stories', o.running ? 'How they are delivered can change once this run has ended.' : '', deliveryRows(o)),
     settingsOf('Project', '', set('Guide', !g.there ? 'It says what is done and what comes next. This project has none yet.' : [`${g.path}${g.configured ? '' : ', found by its name'}. `, isNew(o)], g.there ? button('guide-read', 'Read it', () => readGuide(o)) : g.path ? '' : button('guide-write', 'Write one', () => writeGuide(o))),
       set('Pages and links', names.length ? listed(names) : 'A gallery, the docs, the file in Figma', button('pages', names.length ? 'Change' : 'Add one', () => choosePages(o.id)))),
-    settingsOf('Computers for the checks', 'They check stories while the agents work here, in every project of yours.', set(t.here, 'This one', ''), t.computers.map((one) => [computerRow(o, one), hoursRow(one)]), h('button', { class: 'text-button', 'data-k': 'computer-add', onclick: () => addComputer(o) }, icon('i-plus'), 'Add a computer')),
+    settingsOf('Computers for the checks', 'They check stories while the agents work here, in every project of yours.', set(t.here, 'This one', resourcesOf('')), t.computers.map((one) => [computerRow(o, one), hoursRow(one)]), h('button', { class: 'text-button', 'data-k': 'computer-add', onclick: () => addComputer(o) }, icon('i-plus'), 'Add a computer')),
     settingsOf('This browser', '', set('Look', LOOKS[look].name, button('look', 'Change', showLooks)), set('Alerts', alerts.on ? 'On' : alerts.able ? 'A nudge when something needs you, also with this page closed' : 'Not with this address', button('alerts-of', alerts.on ? 'Change' : 'Set up', openAlerts)),
       install ? set('App', 'Its own icon and window, without the bars of the browser', button('install', 'Install', () => install.prompt())) : ''),
     h('p', { class: 'soft small' }, `Overseer ${data.version}`)]);
+  showResources();
+  askResources(o);
 }
 // The user may need that computer for something else on workdays
 const HOURS = '08:00-20:00';
@@ -1843,7 +1867,7 @@ function hoursRow(one) {
 function computerRow(o, one) {
   const ask = () => act(() => call('/api/computers', { action: 'ask', name: one.name }), `${one.name} answers`);
   const drop = () => { if (confirm(`Remove ${one.name}? The checks run on ${o.stories.here} then, in every project. Its folder .overseer-checks stays there.`)) act(() => call('/api/computers', { action: 'remove', name: one.name }), `${one.name} is off the list`); };
-  return set(one.name, [h('span', { class: 'mono' }, one.address), one.kind ? `, ${one.kind}` : ''], h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `${one.name}-ask`, 'aria-label': `Test ${one.name}`, onclick: ask }, 'Test'), h('button', { class: 'btn bare', 'data-k': `${one.name}-drop`, title: 'Remove', 'aria-label': `Remove ${one.name}`, onclick: drop }, icon('i-remove'))));
+  return set(one.name, [h('span', { class: 'mono' }, one.address), one.kind ? `, ${one.kind}` : ''], h('div', { class: 'acts' }, h('button', { class: 'btn', 'data-k': `${one.name}-ask`, 'aria-label': `Test ${one.name}`, onclick: ask }, 'Test'), h('button', { class: 'btn bare', 'data-k': `${one.name}-drop`, title: 'Remove', 'aria-label': `Remove ${one.name}`, onclick: drop }, icon('i-remove'))), '', resourcesOf(one.name));
 }
 
 // --- All that happened, the last thing first: the turns, the commits and what the run said

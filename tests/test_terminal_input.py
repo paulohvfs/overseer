@@ -602,6 +602,7 @@ class TestTerminalIsGivenBack(TerminalCase):
 class TestJobControl(TerminalCase):
     def start_shell(self) -> Terminal:
         term = self.open(["/bin/bash", "--norc", "--noprofile", "-i"])
+        term.type("bind 'set enable-bracketed-paste off'\r")  # a new bash has marks of its own, which are not those of Overseer
         term.type("PS1='shell'$((40+2))'> '\r")
         self.wait_for("shell42> ")
         return term

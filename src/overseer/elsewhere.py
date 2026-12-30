@@ -208,9 +208,17 @@ def _why(said: str) -> str:
         return "it does not let this computer in. Log in to it with a key first, from a terminal"
     if "Host key verification failed" in said:
         return "this computer does not know it yet. Log in to it once from a terminal"
-    if any(words in said for words in ("timed out", "No route to host", "Connection refused", "Could not resolve", "is down")):
+    if any(words in said for words in ("timed out", "No route to host", "Connection refused", "Could not resolve", "is down", "Connection closed", "Connection reset")):
         return "it does not answer"
     return line[:200] or "it does not answer"
+
+
+def tell_shell(computer: Computer, script: str) -> str:
+    """What a short script says that runs there. Raises Unreachable."""
+    code, said = _ask(computer.address, f"{computer.shell} -s", script)
+    if code == 255:
+        raise Unreachable(_why(said))
+    return said
 
 
 def _shell_of(address: str) -> str:

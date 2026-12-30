@@ -275,6 +275,12 @@ def talk(repo: pathlib.Path, book: StoryBook, change: int, idea: int) -> None:
     said.tell(agent="claude", log=f"{TURNS_DIR}/{log.name}", began=time.time() - 40)
 
 
+# One computer answers, with what this one has, and the other one is off
+SSH = """#!/bin/sh
+case "$*" in *workshop*) echo "ssh: connect to host workshop port 22: Operation timed out" >&2; exit 255;; *) exec sh -s;; esac
+"""
+
+
 @contextlib.contextmanager
 def example() -> Iterator[Tuple[str, str, Dict[str, int]]]:
     """The panel of the made-up project, while its run is at work: its address, the name of the project in it, and its stories."""
@@ -290,6 +296,8 @@ def example() -> Iterator[Tuple[str, str, Dict[str, int]]]:
                 (clis.repo / ".overseer" / live.LIVE_NAME).write_text(json.dumps(told), encoding="utf-8")
                 others = [{"name": "PC", "address": "ada@pc", "shell": "sh", "hours": "08:00-20:00"}, {"name": "Workshop", "address": "workshop", "shell": "sh"}]
                 (root / "state" / "overseer" / "computers.json").write_text(json.dumps(others), encoding="utf-8")
+                (clis.bin / "ssh").write_text(SSH, encoding="utf-8")
+                (clis.bin / "ssh").chmod(0o755)
                 overseer.store.set_cooldown("antigravity", now + 26 * 86400)  # a long name, next to a day that is far off
                 server, url = panel.open_server([clis.repo], port=0)
                 threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()

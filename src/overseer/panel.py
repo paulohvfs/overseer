@@ -49,6 +49,7 @@ from .pace import even_use, pace
 from .quotas import FIVE_HOUR_MINUTES, MONTHLY_MINUTES, WEEKLY_MINUTES, ProviderQuota, window_tag
 from .pages import KINDS, POLICY, PREFIX, PageRefused, add_page, drop_page, file_at, found_pages, pages_of
 from .preflight import NATIVE_BINARIES, build_provider_env, find_executable
+from .resources import resources
 from .router import held_until, select_provider
 from .signed_in import has_login, signed_in_as
 from .specialists import EFFORTS, SPECIALISTS
@@ -1391,6 +1392,8 @@ class Panel:
             return self.updates.news()
         if path == "/api/found":
             return {"found": self.found()}
+        if path == "/api/resources":
+            return self._resources(query.get("name", ""))
         if path == "/api/alerts":
             try:
                 return {"key": self.alerts.public_key()}
@@ -1429,6 +1432,16 @@ class Panel:
         if path == "/api/text":
             return {"text": project.text(query.get("path", ""))}
         raise Refused("not found", 404)
+
+    @staticmethod
+    def _resources(name: str) -> Dict[str, Any]:
+        """What a computer of the user has free now. Without a name it is this one."""
+        try:
+            return resources(name)
+        except ValueError as exc:
+            raise Refused(str(exc), 404) from exc
+        except Unreachable as exc:
+            raise Refused(str(exc), 409) from exc
 
     @staticmethod
     def _computer(action: str, name: str, address: str, hours: str) -> Dict[str, Any]:

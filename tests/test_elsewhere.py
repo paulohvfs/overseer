@@ -249,6 +249,10 @@ class TestComputers(ElsewhereCase):
             add_computer("PC", "pc")
         self.assertEqual(computers(), [])
 
+    def test_what_ssh_says_is_put_in_words(self) -> None:
+        for said, words in (("Error: it is not running\nConnection closed by UNKNOWN port 65535", "it does not answer"), ("ana@pc: Permission denied (publickey).", "it does not let this computer in"), ("bad words", "bad words"), ("", "it does not answer")):
+            self.assertIn(words, elsewhere._why(said))
+
 
 class ChecksCase(ElsewhereCase):
     """A run that has its checks in copies, and a computer PC."""

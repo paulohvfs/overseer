@@ -942,7 +942,13 @@ class TestStories(PanelCase):
         self.assertEqual(self.post("stories", action="computer", text="all")[0], 200)
         self.assertEqual((self.told()["on"], self.told()["fails_on"]), ("all", []))
         self.assertEqual(computer(action="ask", name="PC")[0], 200)
+        for name in ("PC", ""):
+            code, reply = self.ask(f"/api/resources?name={name}")
+            self.assertEqual((code, {"cores", "memory", "disk"} - set(json.loads(reply))), (200, set()))
+        self.assertEqual(self.ask("/api/resources?name=Moon")[0], 404)
         (root / "away").touch()
+        code, reply = self.ask("/api/resources?name=PC")
+        self.assertEqual((code, json.loads(reply)), (409, {"error": "it does not answer"}))
         self.assertEqual(computer(action="ask", name="PC"), (409, {"error": "PC: it does not answer"}))
         self.assertEqual(computer(action="look", name="PC")[0], 400)
         self.post("stories", action="computer", text="PC")
