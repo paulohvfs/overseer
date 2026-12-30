@@ -56,7 +56,9 @@ class CopyCase(unittest.TestCase):
         return [run.state for run in runs]
 
     def worktrees(self) -> int:
-        return git(self.repo, "worktree", "list").count("\n") + 1
+        listed = steady(self.git)("worktree", "list")  # one may be removed at this moment
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        return listed.stdout.count(b"\n")
 
 
 class TestTheCopy(CopyCase):

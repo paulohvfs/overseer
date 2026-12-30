@@ -111,7 +111,7 @@ class TestGitWhileAWorktreeGoesAway(TrackingCase):
 
     def test_it_ends_when_that_does_not_help_and_any_other_failure_is_told_at_once(self) -> None:
         h = self.harness()
-        for said, times in (b"fatal: Invalid path '/bay/.git/worktrees/copy': No such file or directory\n", 3), (b"fatal: invalid reference: bay\n", 1):
+        for said, times in (b"fatal: Invalid path '/bay/.git/worktrees/copy': No such file or directory\n", 3), (b"fatal: Invalid path '/bay/.git/worktrees': No such file or directory\n", 3), (b"fatal: invalid reference: bay\n", 1):
             failed = subprocess.CompletedProcess([], 128, b"", said)
             with self.subTest(said=said), mock.patch.object(h.ov, "_git_once", return_value=failed) as once:
                 self.assertEqual((h.ov._git("switch", "bay"), once.call_count), ((128, "", said.decode().strip()), times))

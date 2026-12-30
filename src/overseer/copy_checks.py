@@ -39,7 +39,7 @@ MAX_SAID = 2000
 PRINTED_NAME = "printed.txt"  # all of it, beside the copy
 CLONE_NOFOLLOW = 1
 GIT_TRIES = 3
-_ONE_WENT_RE = re.compile(rb"^fatal: [^\n]*[\\/]worktrees[\\/]", re.M)  # what git keeps of each worktree, and reads for many commands
+_ONE_WENT_RE = re.compile(rb"^fatal: [^\n]*[\\/]worktrees(?:[\\/]|')", re.M)  # what git keeps of each worktree, and reads for many commands. The last one takes the folder with it
 
 Git = Callable[..., "subprocess.CompletedProcess[bytes]"]
 
