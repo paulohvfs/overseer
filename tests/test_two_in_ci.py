@@ -144,7 +144,7 @@ class TestTwoInCI(StoryCase):
     def test_four_go_through_ci_together_and_the_fifth_waits(self) -> None:
         titles = [PIER, BELL, LAMP, "Hang the flags", "Paint the boats"]
         self.plans = [a_plan(*titles)]
-        self.says = dict.fromkeys(range(1, 5), lambda _sha: PASSED if self.book.one_is_built() or self.github.merged_heads else RUNNING)
+        self.says = dict.fromkeys(range(1, 5), lambda _sha: PASSED if (len(self.github.pulls) > 3 and self.book.one_is_built()) or self.github.merged_heads else RUNNING)
         found = self.count_open()
         self.go(always=True)
         self.all_done(*titles)
@@ -154,7 +154,7 @@ class TestTwoInCI(StoryCase):
     def test_after_one_failed_there_are_fewer_until_some_are_merged(self) -> None:
         titles = [PIER, BELL, LAMP, "Hang the flags"]
         self.plans = [a_plan(*titles)]
-        self.says[1] = lambda sha: FAILED if sha == self.heads[1][0] else PASSED if self.book.one_is_built() else RUNNING
+        self.says[1] = lambda sha: FAILED if sha == self.heads[1][0] else PASSED if len(self.github.pulls) > 1 and self.book.one_is_built() else RUNNING
         self.says[2] = lambda _sha: PASSED if 1 in self.landed() else RUNNING
         found = self.count_open()
         self.go(always=True)

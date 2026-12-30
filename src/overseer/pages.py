@@ -146,7 +146,7 @@ def found_pages(root: pathlib.Path) -> List[Dict[str, Any]]:
     """Pages of the project that are not on the list yet, the newest first."""
     known = _kept(root)
     found = {p.relative_to(root).as_posix() for p in itertools.islice(_look(root, 3), _MAX_LOOKED) if p and p.is_file()}
-    made = sorted((_told(root, path) for path in found - set(known)), key=lambda page: -(page["at"] or 0))
+    made = sorted((_told(root, path) for path in found - set(known)), key=lambda page: (-(page["at"] or 0), page["path"]))
     return made[:MAX_FOUND]
 
 

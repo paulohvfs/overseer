@@ -125,7 +125,7 @@ class TestInspectionRunsNothingOfTheRepository(ExecutableCase):
                 self.assertIn("Overall: READY", doctor, "a turn can use it")
                 self.assertIn(str(wrapper.parent), doctor)
                 usage = self.usage_of("Antigravity")
-                self.assertRegex(usage, r"not known: .*inside\s+the\s+repository")
+                self.assertRegex(usage, r"(?s)not known: .*inside\s+the\s+repository")
                 self.assertIn("builds next", usage)
         self.assertIn("from the repository", self.answer())
 
