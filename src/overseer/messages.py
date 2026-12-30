@@ -10,7 +10,7 @@ import pathlib
 import re
 import secrets
 import time
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from .live import MAX_PROMPT_CHARS, QueuedPrompt, keep_json, project_dir, read_json
 from .state import encodable, guard_for
@@ -37,7 +37,7 @@ def _message(data: Any) -> Optional[Message]:
         "id": data["id"], "text": data["text"], "state": data["state"] if data.get("state") in (HANDED, TAKEN, ANSWERED, DROPPED) else WAITS,
         "at": float(data["at"]) if isinstance(data.get("at"), (int, float)) else 0.0, "ended": float(data["ended"]) if isinstance(data.get("ended"), (int, float)) else 0.0,
         "turns": [t for t in turns if isinstance(t, dict) and isinstance(t.get("provider"), str)] if isinstance(turns, list) else [],
-        **{name: str(data.get(name) or "") for name in ("to", "role", "reply", "why")},
+        **{name: str(data.get(name) or "") for name in ("to", "role", "reply", "why")}, "story": data["story"] if type(data.get("story")) is int else 0,
     }
 
 
@@ -74,6 +74,7 @@ class Messages(Told):
         self._path = self._directory / MESSAGES_NAME if self._directory else None
         self._kept: List[Message] = []  # without a home directory, for as long as this program runs
         self._seen: Tuple[Any, List[Message]] = (None, [])
+        self.elsewhere: Callable[[], Collection[int]] = tuple  # the stories that others are at, next to this one
 
     def all(self) -> List[Message]:
         """Oldest first."""
@@ -107,9 +108,9 @@ class Messages(Told):
 
     # --- What the user does
 
-    def add(self, text: str, *, to: str = "", role: str = "", first: bool = False) -> QueuedPrompt:
-        """`first` puts it before the others that wait."""
-        made = {"id": secrets.token_hex(6), "text": encodable(text.strip())[:MAX_PROMPT_CHARS], "to": to, "role": role, "at": time.time(), "state": WAITS, "ended": 0.0, "turns": [], "reply": "", "why": ""}
+    def add(self, text: str, *, to: str = "", role: str = "", story: int = 0, first: bool = False) -> QueuedPrompt:
+        """`story` is the one that the agent is at now: the message is for the work there. `first` puts it before the others that wait."""
+        made = {"id": secrets.token_hex(6), "text": encodable(text.strip())[:MAX_PROMPT_CHARS], "to": to, "role": role, "story": story, "at": time.time(), "state": WAITS, "ended": 0.0, "turns": [], "reply": "", "why": ""}
         with self._change() as found:
             at = next((n for n, m in enumerate(found) if m["state"] == WAITS), len(found)) if first else len(found)
             found.insert(at, made)
@@ -134,14 +135,24 @@ class Messages(Told):
         """With `handed` also those that an agent has, and did not read yet."""
         return [_prompt(m) for m in self.all() if m["state"] == WAITS or (handed and m["state"] == HANDED)]
 
+    def waiting_here(self) -> List[QueuedPrompt]:
+        """Those that the next step of this program may get."""
+        return [_prompt(m) for m in self._for_here(self.all())]
+
+    def _for_here(self, found: List[Message]) -> List[Message]:
+        """What was written to an agent at a story that goes on elsewhere is for the next step there."""
+        waits = [m for m in found if m["state"] == WAITS]
+        elsewhere = self.elsewhere() if any(m["story"] for m in waits) else ()
+        return [m for m in waits if m["story"] not in elsewhere]
+
     def take(self, *, alike: bool) -> List[QueuedPrompt]:
         """The next one that waits, for the agent that begins now. With `alike` also those after it that are for the same
         agent and role."""
-        if not self.waiting():
+        if not self.waiting_here():
             return []
         taken: List[Message] = []
         with self._change() as found:
-            for one in (m for m in found if m["state"] == WAITS):
+            for one in self._for_here(found):
                 if taken and (not alike or (one["to"], one["role"]) != (taken[0]["to"], taken[0]["role"])):
                     break
                 one["state"] = TAKEN
@@ -173,7 +184,7 @@ class Messages(Told):
 
 
 def _prompt(message: Mapping[str, Any]) -> QueuedPrompt:
-    return QueuedPrompt.of(message["text"], to=message["to"], role=message["role"], id=message["id"])
+    return QueuedPrompt.of(message["text"], to=message["to"], role=message["role"], id=message["id"], story=message["story"])
 
 
 def _still(found: List[Message], message_id: str, running: bool) -> Message:

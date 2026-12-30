@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 from .comments import Comments
 from .config import as_told
 from .decisions import DecisionStore
-from .hands import DID_NAME, SETTINGS_NAME, TURNS_NAME, at_work
+from .hands import DID_NAME, SETTINGS_NAME, TURNS_NAME, at_work, stories_at_work
 from .live import works_for
 from .pull_watch import Verdict
 from .state import STATE_DIR_NAME, atomic_write_json
@@ -125,6 +125,7 @@ def work(overseer: "Overseer", told: Dict[str, Any]) -> int:
     overseer.no_review = bool(told.get("no_review"))
     overseer.hand, overseer.own_second = int(told["hand"]), int(told["own_second"])
     overseer.others = lambda: at_work(project, worktree)
+    overseer.messages.elsewhere = lambda: stories_at_work(project, worktree)
     overseer.session.keep_turns_in(project / STATE_DIR_NAME / "runs", TURNS_NAME.format(overseer.hand))
     for name, until in (told.get("cooldowns") or {}).items():
         overseer.store.set_cooldown(name, float(until))

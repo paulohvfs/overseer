@@ -199,10 +199,10 @@ class TestTwoInCI(StoryCase):
         self.assertEqual(self.built(), [PIER, BELL])
 
     def beside_each_other(self) -> None:
-        """The second and the third story are both on top of the first one, and both are built."""
+        """The second story is built on top of the first one, and the third has its branch there too. Nobody begins it before the run ends."""
         self.plans = [a_plan(PIER, BELL, LAMP)]
         self.says[1] = lambda _sha: RUNNING
-        with mock.patch.object(story_loop, "MAX_IN_CI", 1), mock.patch.object(story_loop.StoryLoop, "_waits_after", lambda _self, _line: []), mock.patch.object(story_loop, "MAX_BUILT", 3):
+        with mock.patch.object(story_loop, "MAX_IN_CI", 1), mock.patch.object(story_loop.StoryLoop, "_waits_after", lambda _self, _line: []), mock.patch.object(story_loop, "MAX_BUILT", 1):
             with mock.patch.object(story_loop.StoryLoop, "_on_top_of_the_last", lambda _self, story, **_how: story):
                 self.paused(lambda: self.book.one_is_built())
         second = self.book.read()["stories"][1]

@@ -358,6 +358,7 @@ class StoryLoop:
         pushes = o.config.auto_push
         o.config.auto_push = pushes and not self.by_pull  # a pull request gets the story once, when it is approved
         o.others = lambda: at_work(o.repo_root, o.repo_root)
+        o.messages.elsewhere = lambda: self._hands.stories
         went = False
         if o.taken_over:
             self._hands.ask("pause")  # each one takes the newer version after its turn: see `_take_from_hands`
@@ -1092,10 +1093,15 @@ class StoryLoop:
         kind = request["kind"]
         if kind == "resume":
             self._hands.ask(kind)
-        if kind not in ("prompt", "steer") or self.o._turn_active or not self._hands.busy:
+        if kind not in ("prompt", "steer") or not self._hands.busy:
             return False
         about = next((message for message in self.o.messages.waiting(handed=True) if message.id == request["about"]), None)
-        hand = self._hands.working(request["to"] or (about.to if about else "")) or self._hands.working()
+        if about and about.story:
+            hand = next((hand for hand in self._hands.busy if hand.story == about.story), None)
+        elif self.o._turn_active:
+            return False
+        else:
+            hand = self._hands.working(request["to"] or (about.to if about else "")) or self._hands.working()
         if hand is None:
             return False
         self._hands.ask(kind, hand, **{name: request[name] for name in ("text", "to", "role", "about")})

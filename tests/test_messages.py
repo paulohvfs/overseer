@@ -24,6 +24,17 @@ class TestTheList(StateCase):
         self.assertEqual([(*map(str, kept.take(alike=True)),) for _ in range(4)], [("now", "a", "b"), ("c",), ("d",), ()])
         self.assertEqual([m["state"] for m in kept.all()], ["taken"] * 5)
 
+    def test_one_for_a_story_that_goes_on_elsewhere_is_left_to_the_next_step_there(self) -> None:
+        here, there, others = Messages(self.repo), Messages(self.repo), [2]
+        here.elsewhere = lambda: others
+        here.add("for the bell", to="codex", story=2)
+        here.add("for anybody")
+        self.assertEqual(([*map(str, here.waiting_here())], len(here.waiting())), (["for anybody"], 2))
+        self.assertEqual([[*map(str, one.take(alike=True))] for one in (here, here, there)], [["for anybody"], [], ["for the bell"]])
+        here.add("late", to="codex", story=2)
+        others.clear()  # nobody is at that story any more
+        self.assertEqual([*map(str, here.take(alike=True))], ["late"])
+
     def test_it_can_be_changed_until_somebody_has_it(self) -> None:
         kept, panel = Messages(self.repo), Messages(self.repo)  # two programs, one file
         first, second = kept.add("a"), kept.add("b")

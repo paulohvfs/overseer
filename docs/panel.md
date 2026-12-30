@@ -113,6 +113,8 @@ The agents are told how to write one, so you do not have to ask for it.
 
 "Interrupt now" is for when you do not want to wait for that: the agent stops, keeps the changes that it made, and begins again with your message. When an agent does not work, choose the role that it should take, and the message goes to the next step. When nothing runs, it starts one turn, which commits nothing.
 
+With several agents at the same time, your message is for the story that the agent works on when you send it. The agents of the other stories do not get it.
+
 A reviewer reads your message too, but it changes no files. When you ask it for a change, it says so, and the next step gets the message.
 
 With `OVERSEER_LIVE_MESSAGES=off` where Overseer runs, every message waits for the next step.

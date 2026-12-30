@@ -149,6 +149,11 @@ def told_by(project: pathlib.Path, live: Mapping[str, Any]) -> List[Dict[str, An
     return found
 
 
+def stories_at_work(project: pathlib.Path, but: pathlib.Path) -> Set[int]:
+    """The stories that the run and its hands are at now, except for the one `but` there."""
+    return {told["story"] for root in (project, *hand_roots(project).values()) if root.resolve() != but.resolve() for told in [live_of(root)] if told.get("story")}
+
+
 def at_work(project: pathlib.Path, but: Optional[pathlib.Path] = None) -> Dict[str, int]:
     """The agents that work now for the run or one of its hands, except for those `but` there, and in how many places each one writes."""
     found: Dict[str, int] = {}

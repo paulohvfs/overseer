@@ -2140,7 +2140,7 @@ class Overseer:
         return live.current_buffer() if live is not None else ""
 
     def queued_prompt_count(self) -> int:
-        return len(self.messages.waiting())
+        return len(self.messages.waiting_here())
 
     def enqueue_prompt(self, text: str, *, to: str = "", role: str = "") -> int:
         """`to` and `role` are the agent and the role that the user chose for it, in the panel."""
@@ -2267,7 +2267,7 @@ class Overseer:
             said = next((m for m in self.messages.waiting(handed=True) if m.id == request["about"]), None)
             if said is not None:
                 self._wake.set()
-                if kind == "steer" and self._steer(said, color=color):
+                if kind == "steer" and said.story not in self.messages.elsewhere() and self._steer(said, color=color):
                     pass
                 elif not self._talk.takes(said):  # the agent that works now reads it, and Overseer tells when
                     self._emit(format_notice(f"Queued{f' for {name_of(said.to)}' if said.to else ''}, from the panel: {plain_line(said)}", kind="ok", color=color))

@@ -90,7 +90,7 @@ class Talk:
 
     def _new(self) -> Iterator[Tuple[Union[Messages, Comments], QueuedPrompt]]:
         """What waits for the agent that works, with where it is kept."""
-        for one in self._messages.waiting():
+        for one in self._messages.waiting_here():
             if self.takes(one):
                 yield self._messages, one
         if self._comments and self._listens:

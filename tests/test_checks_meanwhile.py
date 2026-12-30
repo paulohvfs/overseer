@@ -235,7 +235,7 @@ class TestChecksMeanwhile(StoryCase):
             seen.extend([self.live("copies")[0]["on"], self.live("place")])
             (self.root / "away").touch()  # it goes away in the middle, which its connection notices
             cut(self.root)
-            self.assertTrue(wait_for(lambda: self.live("away")))
+            self.assertTrue(wait_for(lambda: self.live("away") and [one["on"] for one in self.live("copies") or ()] == [""]))  # it tells the one and then the other
             seen.extend([self.live("away")["on"], self.live("copies")[0]["on"]])
             (self.root / "away").unlink()
             self.go_on.touch()

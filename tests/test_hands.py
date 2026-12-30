@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -12,7 +13,7 @@ import sys
 import threading
 import time
 import unittest
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 from overseer import costs, hand_loop, hands, history, live, orchestrator, panel, story_loop
@@ -1265,14 +1266,65 @@ class TestHands(HandCase):
             before(h, prompt)
             if found:
                 return  # the message made a second turn of the story
-            who = self.who[BELL][-1]
-            live.send_request(self.h.repo, "prompt", about=h.ov.messages.add("Use blue", to=who).id, to=who)
+            who, story = self.who[BELL][-1], h.ov._story.number
+            live.send_request(self.h.repo, "prompt", about=h.ov.messages.add("Use blue", to=who, story=story).id, to=who)
             found.append(wait_for(lambda: "Queued" in h.notices()))
 
         self.when[BELL] = says
         self.go(always=True)
         self.all_done(PIER, BELL)
         self.assertEqual(found, [True], self.h.notices())
+
+    @contextlib.contextmanager
+    def panel(self) -> Iterator[panel.Project]:
+        """It sees the run, although that is this program too, and starts none."""
+        project = panel.Project(self.h.repo)
+        with mock.patch.object(project, "_usage", mock.Mock(get=lambda: None)), mock.patch.object(panel, "owner_is_running", lambda _owner: True), mock.patch.object(panel.tell, "start"):
+            yield project
+
+    def asked_with(self, message: str) -> List[str]:
+        """The stories that somebody built with this message."""
+        return [title_in(prompt) for _name, role, prompt in self.h.prompts if role.startswith("implement") and message in prompt]
+
+    def test_a_message_is_for_the_story_that_its_agent_is_at(self) -> None:
+        self.plans = [a_plan(PIER, BELL)]
+        self.together(PIER, BELL)
+        both, sent = self.when[BELL], []
+
+        def says(h: Harness, prompt: str) -> None:
+            both(h, prompt)
+            if not sent:  # the other one ends its step first, and the same agent reviews there
+                sent.append(project.send(self.who[BELL][-1], "", "Use blue", "next"))
+                sent.append(wait_for(lambda: self.status()[PIER] == "done", 40))
+
+        self.when[BELL] = says
+        with self.panel() as project:
+            self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((sent, self.asked_with("Use blue")), (["queued", True], [BELL]))
+
+    def test_who_is_interrupted_is_the_agent_that_the_user_wrote_to(self) -> None:
+        self.plans = [a_plan(PIER)]
+        works, stopped = threading.Event(), []
+
+        def rings(h: Harness, _prompt: str) -> None:
+            if not works.is_set():
+                works.set()
+                stopped.append(wait_for(h.ov._cancel_event.is_set, 20))
+
+        def interrupts() -> None:  # while the run has an agent of its own, which plans
+            self.book.add(BELL)
+            self.assertTrue(works.wait(20))
+            self.assertEqual(project.send(self.who[BELL][-1], "", "Use blue", "now"), "steered")
+            self.assertTrue(wait_for(lambda: bool(stopped), 30))
+            stopped.append(self.h.ov._cancel_event.is_set())
+
+        self.when[BELL] = rings
+        self.while_it_plans(interrupts)
+        with self.panel() as project:
+            self.go(always=True)
+        self.all_done(PIER, BELL)
+        self.assertEqual((stopped, self.asked_with("Use blue")), ([True, False], [BELL]))
 
     def test_a_program_that_falls_twice_leaves_its_story_to_the_user(self) -> None:
         self.plans = [a_plan(PIER, BELL)]

@@ -180,11 +180,12 @@ class QueuedPrompt(str):
     to: str = ""
     role: str = ""
     id: str = ""  # among the messages of the user
+    story: int = 0  # the one that its agent was at when the user wrote it
 
     @classmethod
-    def of(cls, text: str, *, to: str = "", role: str = "", id: str = "") -> "QueuedPrompt":
+    def of(cls, text: str, *, to: str = "", role: str = "", id: str = "", story: int = 0) -> "QueuedPrompt":
         prompt = cls(text)
-        prompt.to, prompt.role, prompt.id = to, role, id
+        prompt.to, prompt.role, prompt.id, prompt.story = to, role, id, story
         return prompt
 
 

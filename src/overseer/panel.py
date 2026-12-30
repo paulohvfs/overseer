@@ -1064,9 +1064,10 @@ class Project:
         if self.running():
             if not live["talks"]:
                 raise Refused("The Overseer that runs here is an older version and does not hear the panel. Type it in its terminal, or restart it.", 409)
-            now = mode == "now" and any(work.get("phase") == "turn" and work.get("provider") == provider for work in (live, *told_by(self.root, live)))
+            at = next((work for work in (live, *told_by(self.root, live)) if work.get("phase") == "turn" and work.get("provider") == provider), None)  # as its page shows it
+            now = mode == "now" and at is not None
             if live.get("messages"):
-                made = Messages(self.root).add(text, to=provider, role=role, first=now)
+                made = Messages(self.root).add(text, to=provider, role=role, story=(at or {}).get("story") or 0, first=now)
                 send_request(self.root, "steer" if now else "prompt", about=made.id)
             else:  # a version that has no list of them
                 send_request(self.root, "steer" if now else "prompt", text=text, **({} if now else {"to": provider, "role": role}))
