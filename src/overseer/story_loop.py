@@ -461,7 +461,9 @@ class StoryLoop:
         o.live.tell(place="first" if place == "copy" and not self.copy_is_known else place)
         on = self.book.read()["on"]
         if place == "copy" and self.copy_is_known and (on == ALL or computer_named(on)):
-            place = listed([this_computer(), *(one.name for one in computers())], 9) if on == ALL else on
+            free = [one.name for one in computers() if not one.rests_until()]
+            place = listed([this_computer(), *free], 9) if on == ALL else on if on in free else this_computer()
+            on = on if free else ""
         if place == "here" and self.book.read()["checks"] == "copy" and self.by_pull and not self._told_why_here:
             self._told_why_here = True
             why = (

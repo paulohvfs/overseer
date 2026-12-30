@@ -34,7 +34,7 @@ from .comments import REJECTIONS
 from .config import ConfigError, OverseerConfig, load_config
 from .decisions import DEFAULT_HOST, AnswerRefused, DecisionStore, _bind_server, _question_digest
 from .first_use import INSTALL, Trial, clean_command, find_command, first_sentence, keep_command, note, said_so_far
-from .elsewhere import ALL, SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, this_computer
+from .elsewhere import ALL, SHELLS, Unreachable, add_computer, ask_computer, computer_named, computers, drop_computer, leave_alone, this_computer
 from .forge import has_workflows, home_of
 from .guide import DEFAULT_GOAL, NEW_GUIDE, find_guide, load_goal, next_tasks, read_guide, save_goal, says_what_to_build, writing_request
 from .hands import told_by
@@ -831,7 +831,7 @@ class Project:
         """The other computers of the user, and which one the checks go to."""
         there, on, known = book["there"], computer_named(book["on"]), computers()
         return {
-            "computers": [{"name": one.name, "address": one.address, "kind": dict(SHELLS)[one.shell]} for one in known], "here": this_computer(), "on": ALL if known and book["on"] == ALL else on.name if on else "",
+            "computers": [{"name": one.name, "address": one.address, "kind": dict(SHELLS)[one.shell], "hours": one.hours, "rests_until": one.rests_until()} for one in known], "here": this_computer(), "on": ALL if known and book["on"] == ALL else on.name if on else "",
             "fails_on": [one.name for one in known if there.get(one.name) == {"command": command, "works": False}],
         }
 
@@ -1431,11 +1431,11 @@ class Panel:
         raise Refused("not found", 404)
 
     @staticmethod
-    def _computer(action: str, name: str, address: str) -> Dict[str, Any]:
+    def _computer(action: str, name: str, address: str, hours: str) -> Dict[str, Any]:
         """The other computers are of the user, and not of a project. One is asked whether it can run anything before it is added."""
-        does: Dict[str, Callable[[], Any]] = {"add": lambda: add_computer(name, address), "ask": lambda: ask_computer(name), "remove": lambda: drop_computer(name)}
+        does: Dict[str, Callable[[], Any]] = {"add": lambda: add_computer(name, address), "ask": lambda: ask_computer(name), "remove": lambda: drop_computer(name), "hours": lambda: leave_alone(name, hours)}
         if action not in does:
-            raise Refused("`action` is add, ask or remove")
+            raise Refused("`action` is add, ask, hours or remove")
         try:
             made = does[action]()
         except ValueError as exc:
@@ -1455,7 +1455,7 @@ class Panel:
         if path == "/api/update":
             return self.updates.take(self.projects())
         if path == "/api/computers":
-            return self._computer(told("action"), told("name"), told("address"))
+            return self._computer(told("action"), told("name"), told("address"), told("hours"))
         project = self.project(told("project"))
         if path == "/api/projects/forget":
             return self.forget(project.id)

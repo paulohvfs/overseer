@@ -17,7 +17,7 @@ from unittest import mock
 
 from overseer import elsewhere
 from overseer.copy_checks import FAILED, PASSED, STOPPED, CheckRun, CopyChecks, steady
-from overseer.elsewhere import Chosen, Computer, Place, Unreachable, add_computer, computer_named, computers, drop_computer
+from overseer.elsewhere import Chosen, Computer, Place, Unreachable, add_computer, computer_named, computers, drop_computer, leave_alone
 from overseer.stories import StoryBook, StoryRefused
 
 from .helpers import git, wait_for
@@ -185,6 +185,37 @@ class TestComputers(ElsewhereCase):
         self.assertEqual(add_computer("the pc", "ana@pc").name, "the pc")
         self.assertEqual((len(computers()), drop_computer("THE PC"), drop_computer("the pc"), computers()), (1, True, False, []))
 
+    def test_the_hours_that_it_is_left_alone(self) -> None:
+        def until(hours: str, *day_and_time: int) -> str:
+            ends = Computer("PC", "pc", "sh", hours).rests_until(time.mktime((*day_and_time, 0, 0, 0, -1)))  # type: ignore[arg-type]
+            return time.strftime("%d %H:%M", time.localtime(ends)) if ends else ""
+
+        # 2027 begins on a Friday
+        for hours, when, ends in (
+            ("08:00-20:00", (2027, 1, 1, 7, 59), ""), ("08:00-20:00", (2027, 1, 1, 8, 0), "01 20:00"), ("08:00-20:00", (2027, 1, 1, 19, 59), "01 20:00"), ("08:00-20:00", (2027, 1, 1, 20, 0), ""),
+            ("08:00-20:00", (2027, 1, 2, 12, 0), ""), ("08:00-20:00", (2027, 1, 4, 12, 0), "04 20:00"), ("22:30-06:00", (2027, 1, 1, 23, 0), "02 06:00"), ("22:30-06:00", (2027, 1, 2, 5, 0), "02 06:00"),
+            ("22:30-06:00", (2027, 1, 2, 23, 0), ""), ("22:30-06:00", (2027, 1, 4, 5, 0), ""), ("22:30-06:00", (2027, 1, 1, 1, 0), "01 06:00"), ("", (2027, 1, 1, 12, 0), ""),
+        ):  # fmt: skip
+            with self.subTest(hours=hours, when=when):
+                self.assertEqual(until(hours, *when), ends)
+
+    def test_what_the_user_says_about_the_hours(self) -> None:
+        add_computer("PC", "pc")
+        add_computer("Attic", "attic")
+        self.assertEqual(leave_alone("pc", " 08:00-20:00 "), Computer("PC", "pc", "sh", "08:00-20:00"))
+        self.assertEqual([one.hours for one in computers()], ["08:00-20:00", ""])
+        elsewhere.ask_computer("PC")  # it is written down again, with its hours
+        self.assertEqual({one.name: one.hours for one in computers()}, {"PC": "08:00-20:00", "Attic": ""})
+        for hours in ("8-20", "08:00-24:00", "08:00", "08:00-08:00", "none"):
+            with self.subTest(hours=hours), self.assertRaisesRegex(ValueError, "two different times"):
+                leave_alone("PC", hours)
+        with self.assertRaisesRegex(ValueError, "no computer with the name Moon"):
+            leave_alone("Moon", "08:00-20:00")
+        self.assertEqual(leave_alone("PC", "").hours, "")
+        kept = self.root / "state" / "overseer" / elsewhere.COMPUTERS_NAME
+        kept.write_text('[{"name": "PC", "address": "pc", "shell": "sh"}, {"name": "Attic", "address": "attic", "shell": "sh", "hours": "at night"}]', encoding="utf-8")
+        self.assertEqual([one.hours for one in computers()], ["", ""])  # as an older version wrote it, and as nobody should
+
     def test_windows_has_a_shell_in_one_way_or_another(self) -> None:
         (self.root / "pc-bin" / "wsl").write_text("#!/bin/sh\nshift 3\nexec \"$@\"\n", encoding="utf-8")
         (self.root / "pc-bin" / "wsl").chmod(0o755)
@@ -279,6 +310,26 @@ class TestSwitch(ChecksCase):
         (self.root / "go").touch()
         self.assertEqual(self.over(run), (PASSED, "PC", ["PC", "here", "PC"]))
         self.assertEqual([one for one in self.where if one[0] != "waiting"], [("running", "PC"), ("running", ""), ("running", "PC"), (PASSED, "PC")])
+
+    def test_one_that_is_left_alone_now(self) -> None:
+        self.book.choose(on="PC")
+        with mock.patch.object(Computer, "rests_until", lambda one, now=None: 1.0 if one.hours else 0.0):
+            leave_alone("PC", "08:00-20:00")
+            self.assertEqual(self.over(self.begin()), (PASSED, "", ["here"]))
+            leave_alone("PC", "")
+            self.assertEqual(self.over(self.begin()), (PASSED, "PC", ["here", "PC"]))
+        self.assertEqual((self.told, self.book.read()["on"]), ([("answered", "PC", "")], "PC"))  # nothing is wrong with it
+
+    def test_what_runs_there_goes_on_here_when_its_hours_begin(self) -> None:
+        self.book.choose(on="PC")
+        leave_alone("PC", "08:00-20:00")
+        rests: List[float] = [0.0]
+        with mock.patch.object(Computer, "rests_until", lambda one, now=None: rests[0]):
+            run = self.begin(f"[ \"${{HOME##*/}}\" != pc ] || while [ ! -e '{self.root}/go' ]; do sleep 0.05; done")
+            self.assertTrue(wait_for(lambda: self.log.exists() and self.log.read_text(encoding="utf-8"), 20))
+            rests[0] = 1.0
+            self.assertEqual(self.over(run), (PASSED, "", ["PC", "here"]))
+        self.assertEqual(self.told, [])
 
     def test_one_that_is_off_holds_nobody_up_and_is_asked_again(self) -> None:
         self.book.choose(on="PC")

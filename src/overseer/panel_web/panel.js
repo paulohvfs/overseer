@@ -853,15 +853,17 @@ const allOf = (o) => listed([o.stories.here, ...o.stories.computers.map(({ name 
 async function moveChecks(o, on) {
   const { here, computers: others } = o.stories;
   if (!await change(o, 'computer', { text: on }, on === ALL ? `The checks run on ${allOf(o)} now, one story on each` : `The checks run on ${on || here} now`) || !on) return;
-  for (const name of on === ALL ? others.map((one) => one.name) : [on]) await call('/api/computers', { action: 'ask', name }).catch((error) => { if (error.message !== 'gone') toast(`${sentence(error.message)} ${here} runs the checks until then.`, true); });
+  for (const { name } of others.filter((one) => (on === ALL || one.name === on) && !one.rests_until)) await call('/api/computers', { action: 'ask', name }).catch((error) => { if (error.message !== 'gone') toast(`${sentence(error.message)} ${here} runs the checks until then.`, true); });
 }
 const whichComputer = (o, cls) => choice('Which computers run the checks', cls, [['', o.stories.here], ...o.stories.computers.map(({ name }) => [name, name]), [ALL, 'All']], o.stories.on, (on) => { if (on !== o.stories.on) moveChecks(o, on); });
 // What is out of the usual with them, or what the choice does
 function aboutComputers(o) {
   const { here, on, computers: others, fails_on: fails, copy_works: works } = o.stories;
   const [every, failed] = [on === ALL, listed(fails)];
+  const rests = others.filter((one) => one.rests_until && (every || one.name === on));
   const off = o.running && o.live.away && (every || o.live.away.on === on) && o.live.away;
   return failed && (!on || every) ? `They failed on ${failed} and passed on ${here}, so something that they need may be missing there. Choose ${failed}${every ? ' and then All' : ''} to try again.`
+    : rests.length ? `${listed(rests.map((one) => one.name))} ${rests.length > 1 ? 'are' : 'is'} left alone until ${clock(Math.min(...rests.map((one) => one.rests_until)))}, as you chose`
     : off ? `${off.on} could not run them at ${clock(off.at)}: ${sentence(off.why)} ${here} does it until ${off.on} answers.`
       : on && !works ? `The first ones run on ${here}, to see that they pass in a copy` : on && !every ? `${here} runs them when ${on} does not answer` : `With All, one story on each computer`;
 }
@@ -1823,10 +1825,20 @@ function drawSettings(o) {
     settingsOf('Stories', o.running ? 'How they are delivered can change once this run has ended.' : '', deliveryRows(o)),
     settingsOf('Project', '', set('Guide', !g.there ? 'It says what is done and what comes next. This project has none yet.' : [`${g.path}${g.configured ? '' : ', found by its name'}. `, isNew(o)], g.there ? button('guide-read', 'Read it', () => readGuide(o)) : g.path ? '' : button('guide-write', 'Write one', () => writeGuide(o))),
       set('Pages and links', names.length ? listed(names) : 'A gallery, the docs, the file in Figma', button('pages', names.length ? 'Change' : 'Add one', () => choosePages(o.id)))),
-    settingsOf('Computers for the checks', 'They check stories while the agents work here, in every project of yours.', set(t.here, 'This one', ''), t.computers.map((one) => computerRow(o, one)), h('button', { class: 'text-button', 'data-k': 'computer-add', onclick: () => addComputer(o) }, icon('i-plus'), 'Add a computer')),
+    settingsOf('Computers for the checks', 'They check stories while the agents work here, in every project of yours.', set(t.here, 'This one', ''), t.computers.map((one) => [computerRow(o, one), hoursRow(one)]), h('button', { class: 'text-button', 'data-k': 'computer-add', onclick: () => addComputer(o) }, icon('i-plus'), 'Add a computer')),
     settingsOf('This browser', '', set('Look', LOOKS[look].name, button('look', 'Change', showLooks)), set('Alerts', alerts.on ? 'On' : alerts.able ? 'A nudge when something needs you, also with this page closed' : 'Not with this address', button('alerts-of', alerts.on ? 'Change' : 'Set up', openAlerts)),
       install ? set('App', 'Its own icon and window, without the bars of the browser', button('install', 'Install', () => install.prompt())) : ''),
     h('p', { class: 'soft small' }, `Overseer ${data.version}`)]);
+}
+// The user may need that computer for something else on workdays
+const HOURS = '08:00-20:00';
+function hoursRow(one) {
+  const { name, hours } = one;
+  const choose = (what, done) => act(() => call('/api/computers', { action: 'hours', name, hours: what }), done);
+  const [from, to] = hours.split('-');
+  const at = (which, value) => h('input', { type: 'time', required: true, value, 'aria-label': `${name} is left alone ${which}`, 'data-k': `${name}-${which}`, onchange: (e) => { const what = which === 'from' ? `${e.target.value}-${to}` : `${from}-${e.target.value}`; if (e.target.value && what !== hours) choose(what, `${name} is left alone ${what.replace('-', ' to ')}`); } });
+  return set(`Leave ${name} alone while you work`, hours ? ['Monday to Friday. The checks run on the others then.', h('span', { class: 'hours' }, at('from', from), 'to', at('to', to))] : 'For when you need it for something else',
+    flip(`Leave ${name} alone while you work`, `${name}-hours`, Boolean(hours), () => choose(hours ? '' : HOURS, hours ? `Checks go to ${name} at any time` : `${name} is left alone ${HOURS.replace('-', ' to ')}`)), 'of-above');
 }
 function computerRow(o, one) {
   const ask = () => act(() => call('/api/computers', { action: 'ask', name: one.name }), `${one.name} answers`);

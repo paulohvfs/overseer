@@ -192,6 +192,7 @@ If your CI runs the same commands as your `verify_command`, one of the two is en
 - Install there what the checks need, once. They run in your login shell, so what is only in the `PATH` of your profile is found. On Windows they run in Linux when it is installed (`wsl --install`), or else in the Bash of Git for Windows.
 - When that computer does not answer, or the connection ends in the middle, the checks run here at once, and the next ones go there again. The panel says so. Only checks that ran to their end count.
 - The first time, checks that fail there run here too. If they pass here, something is missing there: they stay here, or with All on the others, and Overseer says so. Choose that computer again once it is fixed.
+- When you need that computer for something else on workdays, turn on "Leave PC alone while you work" under its name on the Settings page, and say from when to when. From Monday to Friday nothing of Overseer goes there in these hours, also with All on. What runs there when they begin ends, and starts again on another computer or here. It is for all your projects, and goes by the clock of the computer that Overseer runs on.
 
 **While CI or the copy checks.** A nonstop run does not wait for either while there is another story to build. It begins the next one, and looks at them in the background. Once that one is built it goes to CI too, and another one begins. CI has up to four stories at the same time, and they are merged in their order. When there is no room, up to two more are built, each on top of the one before, and go to CI as soon as they can. When git cannot bring a story together with those that CI has, an agent does that at once. If the story was built on top of another one that is not merged yet, it waits for that one first, and what is built meanwhile goes after it. After CI fails it has no more than two for a while, because those on top of the one that failed have to go through it again:
 
@@ -294,5 +295,6 @@ If you stop a run in the middle of a story, the checkout stays on the branch of 
 | `/stories agents <1\|2\|3>` | How many agents build at the same time, each a story of its own |
 | `/stories computer <name\|here\|all>` | Has the checks in a copy run on another computer of yours, here again, or on all of them. Without a name it shows them |
 | `/stories computer add <name> <address>` / `remove <name>` | Adds a computer, by what you type after `ssh`, or takes one out |
+| `/stories computer hours <name> <08:00-20:00\|off>` | Leaves a computer alone in these hours, Monday to Friday, because you need it for something else |
 
 From the shell it is `overseer stories …`, and `overseer --json stories` for scripts.

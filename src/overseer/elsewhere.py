@@ -43,6 +43,8 @@ ALL = "all"  # this computer and all the others, each with a check of its own
 LATE = "late"
 SHELLS = (("sh", ""), ("wsl --cd ~ -- sh", "Linux in Windows"), ("git -c alias.overseer=!sh overseer", "Git for Windows"))
 ADDRESS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*")
+HOURS = re.compile(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)")
+WORKDAYS = range(5)  # Monday to Friday
 
 # These are written there. The checks get a process group of their own, which ends with them or with the connection. They are started
 # by the shell of the user as when somebody logs in, because what is installed there is often only in the PATH of that. Only an exit code
@@ -85,6 +87,21 @@ class Computer(NamedTuple):
     name: str
     address: str  # what `ssh` takes: a name from its configuration, or user@host
     shell: str = "sh"  # one of SHELLS
+    hours: str = ""  # such as 08:00-20:00: on workdays the user needs it for something else then, and no checks go there
+
+    def rests_until(self, now: Optional[float] = None) -> float:
+        """When the hours that it is left alone end, by the clock of this computer. 0 outside of them."""
+        found, now = HOURS.fullmatch(self.hours), time.time() if now is None else now
+        if not found:
+            return 0.0
+        hour, minute, last_hour, last_minute = map(int, found.groups())
+        today, past_midnight = time.localtime(now), (last_hour, last_minute) <= (hour, minute)
+        for day in (today.tm_mday, today.tm_mday - 1):  # those that go past midnight are of the day they begin on
+            begins = time.mktime((today.tm_year, today.tm_mon, day, hour, minute, 0, 0, 0, -1))
+            ends = time.mktime((today.tm_year, today.tm_mon, day + past_midnight, last_hour, last_minute, 0, 0, 0, -1))
+            if begins <= now < ends and time.localtime(begins).tm_wday in WORKDAYS:
+                return ends
+        return 0.0
 
 
 def this_computer() -> str:
@@ -100,8 +117,9 @@ def computers() -> List[Computer]:
     data = read_json(base / COMPUTERS_NAME if base else None)
     found = []
     for one in data if isinstance(data, list) else []:
-        if isinstance(one, dict) and all(isinstance(one.get(key), str) for key in Computer._fields) and ADDRESS.fullmatch(one["address"]) and one["shell"] in dict(SHELLS):
-            found.append(Computer(one["name"], one["address"], one["shell"]))
+        if isinstance(one, dict) and all(isinstance(one.get(key), str) for key in ("name", "address", "shell")) and ADDRESS.fullmatch(one["address"]) and one["shell"] in dict(SHELLS):
+            hours = one.get("hours")
+            found.append(Computer(one["name"], one["address"], one["shell"], hours if isinstance(hours, str) and HOURS.fullmatch(hours) else ""))
     return found
 
 
@@ -128,7 +146,22 @@ def add_computer(name: str, address: str) -> Computer:
     if any(one.name.lower() == name.lower() and one.address != address for one in computers()):
         raise ValueError(f"there is one with the name {name} already")
     made = Computer(name, address, _shell_of(address))
+    made = made._replace(hours=next((one.hours for one in computers() if one.name.lower() == name.lower()), ""))
     _keep([*(one for one in computers() if one.name.lower() != name.lower()), made])
+    return made
+
+
+def leave_alone(name: str, hours: str) -> Computer:
+    """On workdays no checks go there in these hours, and what runs there when they begin goes on somewhere else. Without hours they go
+    there at any time. Raises ValueError."""
+    one, hours = computer_named(name), hours.strip()
+    if not one:
+        raise ValueError(f"there is no computer with the name {name}")
+    found = HOURS.fullmatch(hours)
+    if hours and (not found or found.group(1, 2) == found.group(3, 4)):
+        raise ValueError("the hours are two different times, such as 08:00-20:00")
+    made = one._replace(hours=hours)
+    _keep([made if other.name == one.name else other for other in computers()])
     return made
 
 
@@ -265,7 +298,7 @@ class Chosen:
 
     def places(self, command: str) -> List[Optional[Place]]:
         """Where they run now. None is this computer, and they run only here until they passed in a copy once, so that a check that
-        fails there is not about the copy."""
+        fails there is not about the copy. One that the user needs now is left alone."""
         with self._reading:
             stamp = self._book.stamp()
             if stamp != self._stamp:
@@ -277,7 +310,7 @@ class Chosen:
                 found = [one for one in computers() if data["there"].get(one.name) != {"command": command, "works": False}]
             else:
                 found = [one for one in [computer_named(data["on"])] if one]
-            there: List[Optional[Place]] = [self._places.setdefault(one, Place(one, self._repo)) for one in found]
+            there: List[Optional[Place]] = [self._places.setdefault(one, Place(one, self._repo)) for one in found if not one.rests_until()]
             return [None, *there] if data["on"] == ALL or not there else there
 
     def knows(self, place: Place, command: str) -> bool:

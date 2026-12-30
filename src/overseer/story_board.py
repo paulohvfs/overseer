@@ -7,7 +7,7 @@ import time
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from .comments import HANDED, LOOK, REVIEW, WAITS, Comment, how_many
-from .elsewhere import ALL, HERE, SHELLS, Unreachable, add_computer, computer_named, computers, drop_computer, this_computer
+from .elsewhere import ALL, HERE, SHELLS, Unreachable, add_computer, computer_named, computers, drop_computer, leave_alone, this_computer
 from .stories import AGENTS, CHECKERS, DELIVERIES, GUIDE, MERGERS, USER, StoryBook, StoryRefused, asks_of, comments_of, epic_page, stories_of, view
 from .ui import APP_SLUG, BOLD, DIM, FG_CYAN, FG_GRAY, FG_GREEN, FG_RED, FG_WHITE, FG_YELLOW, fit, fold, format_notice, in_gray, pad, plain_line, provider_color, style, visible_len
 from .words import clock, listed, name_of, plural
@@ -50,6 +50,7 @@ FORMS: Tuple[Tuple[str, str], ...] = (
     ("agents <1|2|3>", "say how many build at the same time, each a story of its own. Overseer puts them together and merges them"),
     ("computer <name|here|all>", "have the checks in a copy run on another computer of yours, here again, or on all of them, one story on each. Also while they run"),
     ("computer add <name> <address>", "add one, by what you type after `ssh`. `computer remove <name>` takes it out"),
+    ("computer hours <name> <08:00-20:00|off>", "leave it alone in these hours, Monday to Friday, because you need it for something else"),
 )
 
 
@@ -438,8 +439,14 @@ def _change_computer(book: StoryBook, rest: str, *, command: str, running: bool,
     word, _, said = rest.partition(" ")
     name, _, address = said.strip().rpartition(" ")
     if not rest:
-        rows = [f"{one.name}   {one.address}{f' · {kind}' if (kind := dict(SHELLS)[one.shell]) else ''}{' · the checks run there' if data['on'] in (one.name, ALL) else ''}" for one in computers()]
+        rows = [f"{one.name}   {one.address}{f' · {kind}' if (kind := dict(SHELLS)[one.shell]) else ''}{' · the checks run there' if data['on'] in (one.name, ALL) else ''}{f' · left alone {one.hours}, Monday to Friday' if one.hours else ''}" for one in computers()]
         return told("info", "\n".join(["Computers for the checks", *rows]) if rows else f"The checks run on {here}, and no other computer is added", f"{command} computer add <name> <address> adds one")
+    if word.lower() == "hours":
+        try:
+            made = leave_alone(name, "" if address.lower() == "off" else address or "none")
+        except ValueError as exc:
+            return told("warn", plain_line(str(exc))[:1].upper() + plain_line(str(exc))[1:], f"{command} computer hours <name> 08:00-20:00")
+        return told("ok", f"No checks go to {made.name} {made.hours}, Monday to Friday" if made.hours else f"Checks go to {made.name} at any time")
     if word.lower() in ("add", "remove"):
         if word.lower() == "remove":
             return told("ok", f"{said.strip()} is off the list", f"The checks run on {here}" if data["on"].lower() == said.strip().lower() or (data["on"] == ALL and len(computers()) == 1) else "") if drop_computer(said.strip()) else told("warn", f"There is no computer with the name {plain_line(said) or '?'}")
