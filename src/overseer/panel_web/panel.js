@@ -96,6 +96,7 @@ async function call(path, body, signal) {
   if (body) Object.assign(options, { method: 'POST', body: JSON.stringify(body), headers: { ...options.headers, 'Content-Type': 'application/json' } });
   const reply = await fetch(path, options).catch(() => null);
   if (!reply || [502, 503, 504].includes(reply.status)) throw new Error('gone'); // what stands between them answers for a panel that is closed
+  unheard = 0;
   const data = await reply.json().catch(() => { if (signal?.aborted) throw new Error('gone'); return {}; });
   if (!reply.ok) throw new Error(data.error || `error ${reply.status}`);
   return data;
@@ -326,6 +327,9 @@ let late = false; // something was pressed after the panel was asked: what comes
 // when somebody comes back to it, or after a while, and asks again: what it shows is never old without saying so.
 const SLOW_MS = 20000;
 let asking = new AbortController();
+// A phone that wakes up has no network for a few seconds. What is there stays meanwhile, and only then the page says that nobody answers.
+const PATIENT_MS = 8000;
+let unheard = 0; // since when somebody looks at the page and the panel gives no answer
 
 async function refresh(must) {
   if (busy) { late ||= must === true; return; }
@@ -334,7 +338,7 @@ async function refresh(must) {
   const { signal } = asking = new AbortController();
   const since = Date.now();
   const ask = (path) => call(path, null, signal);
-  const slow = setTimeout(() => asking.abort('slow'), SLOW_MS);
+  const slow = setTimeout(() => asking.abort(Date.now() - since > SLOW_MS * 1.5 ? 'back' : 'slow'), SLOW_MS); // later than that, the device slept
   try {
     if (ticks % 3 === 0 || !data.projects.length || !route.project) { Object.assign(data, await ask('/api/projects')); renew(); drawUpdate(); }
     ticks += 1;
@@ -366,7 +370,7 @@ async function refresh(must) {
     draw();
   } catch (error) {
     if (signal.reason === 'back') late = true;
-    else drawTrouble(error);
+    else drawTrouble(error, signal.reason === 'slow' ? since : Date.now());
   } finally {
     clearTimeout(slow);
     busy = false;
@@ -386,8 +390,21 @@ async function comeBack(project, ask) {
   const from = Number(remembered(unread));
   if (from && (!away.has(project) || now() - before > AWAY)) away.set(project, await ask(query('/api/since', { project, at: String(from) })).catch((error) => { if (error.message === 'gone') throw error; return null; }));
 }
-function drawTrouble(error) {
+// Before the first answer: the eye of Overseer wakes up and looks around
+function connecting() {
+  const view = document.getElementById('view');
+  if (!data.version && !view.firstChild) paint(view, 'connecting', () => h('section', { class: 'connecting', role: 'status' }, art.overseer.cloneNode(true), h('p', {}, 'Connecting to your computer')));
+}
+function drawTrouble(error, since) {
   if (Date.now() - updating < 60000 && error.message === 'gone') return;
+  if (error.message === 'gone') {
+    if (document.hidden) return;
+    unheard ||= since;
+    if (Date.now() - unheard < PATIENT_MS) {
+      connecting();
+      return;
+    }
+  }
   const lost = error.message === 'missing_token' || error.message === 'forbidden';
   const view = document.getElementById('view');
   if (!lost && error.message !== 'gone') { toast(error.message, true); return; }
@@ -514,6 +531,7 @@ const LAYOUTS = {
 };
 const ofOneAgent = () => [part('problem', 'div'), part('who', 'section', `who ${ownOf(route.agent)}`), part('tabs', 'nav', `tabs ${ownOf(route.agent)}`), part('body', 'div', ownOf(route.agent)), part('say', 'section', `compose ${ownOf(route.agent)}`)];
 function draw() {
+  if (!data.version) return; // the panel did not answer yet
   drawRail();
   const view = document.getElementById('view');
   const o = data.overview;
@@ -2846,9 +2864,10 @@ readRoute();
 await loadArt();
 ready = true;
 navigator.serviceWorker?.register('/worker.js').catch(() => {}); // a browser that refuses it shows its own page when the panel is closed
+setTimeout(connecting, 400); // most of the time the answer is there before that
 await refresh();
 lookAtAlerts().then(draw).catch(() => {});
 if (!document.hidden) clearAlerts().catch(() => {});
 let beat = 0; // a tab in the background keeps its title and its sign up to date, at a slower pace
 setInterval(() => { beat += 1; if (!document.hidden || beat % 6 === 0) refresh(); }, POLL_MS);
-document.addEventListener('visibilitychange', () => { if (document.hidden) return; touched = Date.now(); clearAlerts().catch(() => {}); if (busy) asking.abort('back'); refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; touched = Date.now(); unheard = 0; clearAlerts().catch(() => {}); if (busy) asking.abort('back'); refresh(); });

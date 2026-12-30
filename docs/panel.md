@@ -192,7 +192,7 @@ What you start there runs with the environment of the panel, so set `OVERSEER_CO
 
 **As an app.** Chrome and Edge can install the panel, from the Settings page or from their own menu. It gets its icon and its own window, on a computer and on Android. A phone asks for the `https` address above.
 
-The app shows what `overseer panel` serves, so that has to be running.
+The app shows what `overseer panel` serves, so that has to be running. When nobody answers for a few seconds, the app says so, and it goes on by itself once somebody does.
 
 ## Alerts
 

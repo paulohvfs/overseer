@@ -56,6 +56,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- The app no longer says that the panel does not answer when you come back to it. A phone that wakes up has no network for a few seconds, and the first question that failed took the page away. What was there stays now, a page that has just opened shows the eye of Overseer looking for your computer, and only after 8 seconds without an answer it says that nobody answers.
 - With several agents at the same time, a story goes on with your answer while another agent plans the next epic. It waited until that plan was there, which can take a quarter of an hour, and everything that needed the story waited with it. A run with nothing left to plan no longer ends either while a story is built that you added meanwhile. [Several agents at the same time](docs/stories.md#how-they-are-delivered)
 - What Codex does on the web has a name in the panel: what it looked for, or the page that it opened. Each of these steps was only "Searching web:", with nothing after it. The terminal says "Searching the web", because Codex tells the rest only once the step is over.
 - On the overview, the day when an agent is back no longer covers its name. A day that is far off is there without the time, which its page has.

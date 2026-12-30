@@ -386,6 +386,49 @@ class Look:
                 self.say(f"after “Show less” ({key}) the list is out of sight", where)
 
 
+HEADING = "document.querySelector('#view h1')?.textContent || document.querySelector('#view')?.textContent.trim()"
+NO_NETWORK = "const real = window.fetch.bind(window); window.network = false; window.fetch = (what, how) => (window.network || !String(what).startsWith('/api/') ? real(what, how) : Promise.reject(new TypeError('Failed to fetch')));"
+
+
+def wakes_up(browser: Browser) -> List[str]:
+    """What is wrong with the page while a device that woke up has no network yet. The clock of the page is moved, so that nobody
+    waits as long as somebody who looks at it."""
+
+    def after(seconds: int, network: bool) -> str:
+        browser.js(f"window.network = {str(network).lower()}; Date.now = ((was) => () => was() + {seconds * 1000})(Date.now); 1")
+        time.sleep(2)  # it asks every second and a half
+        return str(browser.js(HEADING))
+
+    def looks(yes: bool) -> None:
+        browser.js(f"Object.defineProperty(document, 'hidden', {{ configurable: true, get: () => {str(not yes).lower()} }}); document.dispatchEvent(new Event('visibilitychange')); 1")
+
+    found = []
+    there = str(browser.js(HEADING))
+    browser.js(f"{NO_NETWORK} 1")
+    if after(0, False) != there:
+        found.append("without network for a moment, the page is gone at once")
+    if after(9, False) != "The panel doesn’t answer":
+        found.append("nothing says that the panel does not answer")
+    if after(0, True) != there:
+        found.append("the page does not come back with the network")
+    looks(False)
+    after(0, False)
+    after(60, False)
+    browser.js("new Promise((done) => setTimeout(done, 8000))")  # in the background it asks every nine seconds
+    looks(True)
+    if after(0, False) != there:
+        found.append("who comes back to the page does not find it as it was")
+    kept = browser.do("Page.addScriptToEvaluateOnNewDocument", source=NO_NETWORK)["identifier"]
+    browser.do("Page.reload")
+    time.sleep(1)
+    if after(0, False) != "Connecting to your computer":
+        found.append("a page that opens without network does not say that it connects")
+    if after(0, True) != there:
+        found.append("a page that opened without network does not go on with it")
+    browser.do("Page.removeScriptToEvaluateOnNewDocument", identifier=kept)
+    return found
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--pictures", type=pathlib.Path, help="keep a picture of each page and window in this folder")
@@ -421,6 +464,11 @@ def main() -> int:
                     for what, where in look.found.items():
                         found.setdefault(what, []).extend(where)
                     looked, seen, opened = looked + look.looked, seen + look.places, opened | look.opened
+                if chosen.only in "overview":
+                    browser.js("document.querySelector('dialog[open]')?.close(); location.hash = '#/" + project + "'")
+                    browser.until("document.querySelector('#view h1')")
+                    time.sleep(1)
+                    found.update({what: ["overview"] for what in wakes_up(browser)})
                 for name, _, windows in places(stories):
                     for key in windows:
                         if chosen.only in name and f"{name}, {key}" not in opened:  # some are there on one of the screens only

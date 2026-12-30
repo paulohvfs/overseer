@@ -114,6 +114,8 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 .stack { display: grid; gap: 16px; min-width: 0; } .stack > * { min-width: 0; }
 .note { padding: 12px 16px; border-radius: var(--corner-box); background: var(--asks); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--line)); margin-bottom: 16px; }
 .empty { color: var(--soft); }
+.connecting { display: grid; place-content: center; justify-items: center; gap: 24px; min-height: 64dvh; color: var(--soft); text-align: center; } .connecting svg { width: 168px; height: auto; overflow: visible; }
+.connecting .o-shut { opacity: 0; animation: doze 5.2s ease-in-out infinite; } .connecting .o-open { transform-box: fill-box; transform-origin: 50% 50%; animation: wake 5.2s ease-in-out infinite; } .connecting .o-pupil { animation: seek 5.2s ease-in-out infinite; }
 
 /* A name, and under it what there is to say about it. Most rows of the page are that, with a sign before and a button after. */
 .txt { flex: 1; display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; } .txt > b { font-weight: 600; } .txt > .name { justify-self: start; }
@@ -194,7 +196,8 @@ a { color: inherit; text-decoration-color: var(--faint); text-decoration-thickne
 @keyframes hammer { 0%, 100% { transform: rotate(-16deg); } 55% { transform: rotate(20deg); } 66% { transform: rotate(14deg); } } @keyframes inspect { 0%, 100% { transform: rotate(-9deg); } 50% { transform: rotate(9deg) translateY(4px); } } @keyframes follow { 0%, 100% { transform: translateX(-1px); } 50% { transform: translateX(4px) translateY(2px); } }
 @keyframes stamp { 0%, 60%, 100% { transform: rotate(-12deg); } 75% { transform: rotate(16deg); } } @keyframes aim { 0%, 100% { transform: none; } 45%, 60% { transform: translateY(-9px); } } @keyframes flash { 0%, 48%, 62%, 100% { opacity: 0; transform: scale(.5); } 53% { opacity: 1; transform: scale(1.5); } }
 @keyframes look { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(5deg); } } @keyframes nod { 50% { transform: translateY(3px) rotate(2deg); } } @keyframes dots { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-6px); } } @keyframes spark { 50% { opacity: .2; transform: scale(.7); } }
-  @keyframes twinkle { 50% { opacity: .3; } } @keyframes breathe { 50% { opacity: .4; } }
+  @keyframes wake { 0%, 12%, 96%, 100% { transform: scaleY(0); } 20%, 88% { transform: none; } } @keyframes doze { 0%, 12%, 96%, 100% { opacity: 1; } 16%, 92% { opacity: 0; } }
+  @keyframes seek { 0%, 26%, 80%, 100% { transform: none; } 34%, 48% { transform: translateX(-17px); } 58%, 72% { transform: translateX(17px); } } @keyframes twinkle { 50% { opacity: .3; } } @keyframes breathe { 50% { opacity: .4; } }
 
 /* The characters of the pro look, which the window of the looks shows in both */
 .shot { position: relative; display: block; flex: none; } .shot img { display: block; width: 100%; } .shot.ready img { filter: brightness(.9); } .shot.resting img, .shot.away img, .shot.locked img { filter: brightness(.7) saturate(.85); } .shot.left_out img { filter: brightness(.7) saturate(.85) opacity(.45); }
