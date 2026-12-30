@@ -114,6 +114,23 @@ def _linked_worktrees(common: pathlib.Path) -> Dict[pathlib.Path, bool]:
     return found
 
 
+def branch_in(repo_root: pathlib.Path) -> str:
+    """The full name of the checked-out branch, as it is written in HEAD, or "" where only git can tell: when there is none,
+    when it is another name of a branch, and when the repository keeps them in another way. Git is not asked, because this is
+    needed at every step of a turn."""
+    directory = git_dir(repo_root)
+    found = re.fullmatch(r"ref: (refs/heads/[^\n]+)\n", _text_of(directory / "HEAD") or "") if directory else None
+    if not directory or not found or found[1] == "refs/heads/.invalid":
+        return ""
+    return "" if (_text_of(_shared_file(directory).parent.parent / found[1]) or "").startswith("ref:") else found[1]
+
+
+def is_shallow(repo_root: pathlib.Path) -> bool:
+    """Whether this may be a clone without its older commits: what git says of the history changes when they come."""
+    directory = git_dir(repo_root)
+    return directory is None or (_shared_file(directory).parent.parent / "shallow").exists()
+
+
 def worktrees_at(repo_root: pathlib.Path, roots: Iterable[pathlib.Path]) -> List[str]:
     """The worktrees of the repository in these folders, named as in `other_worktrees`."""
     directory = git_dir(repo_root)

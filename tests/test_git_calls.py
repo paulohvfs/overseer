@@ -4,6 +4,7 @@ automatic commit fails."""
 from __future__ import annotations
 
 import os
+import pathlib
 import shlex
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from typing import Any, Callable, List, Optional
 from unittest import mock
 
 from overseer import orchestrator
+from overseer.state import branch_in
 from tests.helpers import LoopHarness, git, install_hook, is_running
 from tests.test_tree_tracking import TrackingCase
 
@@ -223,6 +225,71 @@ class TestFailedCommit(TrackingCase):
         with mock.patch.object(orchestrator, "GIT_PUSH_TIMEOUT_SECONDS", 1):
             h.ov.run_autonomous_loop("Build feature", max_steps=1)
         self.assertIn("Not pushed: git push timed out after 1 s", h.out.getvalue())
+
+
+class TestWhatGitNeedNotBeAsked(TrackingCase):
+    """Starting git takes longer than what it does then, and a turn asks it a hundred questions."""
+
+    def assert_same_as_git(self, repo: pathlib.Path, *, known: bool) -> None:
+        said = git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
+        self.assertEqual(branch_in(repo), said if known else "")
+        h = self.h.ov if repo == self.h.repo else None
+        if h:
+            self.assertEqual(h._head_ref(), said or orchestrator.DETACHED)
+
+    def test_the_branch(self) -> None:
+        self.h = self.harness()
+        repo = self.h.repo
+        self.assert_same_as_git(repo, known=True)
+        git(repo, "tag", "main")  # `--short` would name it in another way then
+        self.assert_same_as_git(repo, known=True)
+        git(repo, "switch", "-q", "-c", "feat/a-ção")
+        self.assert_same_as_git(repo, known=True)
+        git(repo, "pack-refs", "--all")
+        self.assert_same_as_git(repo, known=True)
+        git(repo, "worktree", "add", "-q", "-b", "side", str(self.tmp / "side"))
+        self.assert_same_as_git(self.tmp / "side", known=True)
+        git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+        for place in (repo, self.tmp / "side"):
+            git(place, "symbolic-ref", "HEAD", "refs/heads/alias")
+            self.assert_same_as_git(place, known=False)  # it is `main` that is checked out
+        git(repo, "switch", "-q", "--detach", "main")
+        self.assert_same_as_git(repo, known=False)
+        git(repo, "switch", "-q", "--orphan", "empty")
+        self.assert_same_as_git(repo, known=True)
+        self.assertEqual(branch_in(self.tmp), "")  # no repository
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(repo / ".git" / "worktrees" / "side"), "GIT_WORK_TREE": str(self.tmp / "side")}):
+            self.assert_same_as_git(self.tmp / "side", known=False)
+
+    def test_a_question_about_commits_is_asked_once(self) -> None:
+        h = self.harness()
+        first = h.ov.head_sha()
+        git(h.repo, "commit", "-q", "--allow-empty", "-m", "second")
+        second = h.ov.head_sha()
+        with mock.patch.object(h.ov, "_git_bytes", side_effect=h.ov._git_bytes) as asked:
+            for _ in range(2):
+                self.assertTrue(h.ov._is_ancestor(first, second))
+                self.assertFalse(h.ov._is_ancestor(second, first))
+                self.assertEqual(h.ov._common_base(first, second), first)
+            self.assertEqual(asked.call_count, 3)
+            for _ in range(2):  # no such commit yet
+                self.assertFalse(h.ov._is_settled("1" * 40, second))
+            self.assertEqual(asked.call_count, 5)
+
+    def test_what_may_change_is_asked_again(self) -> None:
+        h = self.harness()
+        first = h.ov.head_sha()
+        git(h.repo, "branch", "moves")
+        git(h.repo, "commit", "-q", "--allow-empty", "-m", "second")
+        second = h.ov.head_sha()
+        self.assertFalse(h.ov._is_ancestor(second, "refs/heads/moves"))
+        git(h.repo, "branch", "-f", "moves")
+        self.assertTrue(h.ov._is_ancestor(second, "refs/heads/moves"))
+        # A shallow clone does not know that the one was built on the other until it gets the rest
+        (h.repo / ".git" / "shallow").write_text(f"{second}\n", encoding="utf-8")
+        self.assertFalse(h.ov._is_ancestor(first, second))
+        (h.repo / ".git" / "shallow").unlink()
+        self.assertTrue(h.ov._is_ancestor(first, second))
 
 
 if __name__ == "__main__":

@@ -59,7 +59,7 @@ from .quotas import UNTOLD_PAUSE_SECONDS, ProviderQuota, collect_all_quotas
 from .router import VISION_CAPABLE_PROVIDERS, RouteDecision, held_until, select_provider, slower
 from .session import SessionStore, SessionTurn, build_prompt, build_review_prompt, build_review_request, how_to_ask_in_a_fix, read_state_excerpt
 from .specialists import SPECIALISTS, get_specialist, infer_role_from_instruction, role_after_steer
-from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, commits_made_in, finite_number, git_dir, make_state_dir, other_worktrees, owner_is_running, process_start, worktrees_at
+from .state import CLOCK_MARGIN_SECONDS, STATE_DIR_NAME, STATE_FILES, LockHeldError, OverseerStore, atomic_write_bytes, atomic_write_json, atomic_write_text, branch_in, commits_made_in, finite_number, git_dir, is_shallow, make_state_dir, other_worktrees, owner_is_running, process_start, worktrees_at
 from .team import Team, job_of, load_team
 from .ui import (
     APP_SLUG,
@@ -130,6 +130,7 @@ WAIT_TICK_SECONDS = 5.0
 # How a turn ends that says nothing of what one usually takes.
 UNMEASURED_ENDS = ("STEERED", "CRASH", "TIMEOUT", "AUTH_ERROR", "PLAN_ENDED")
 SHOWN_OUTPUT_LINES = 3  # the last ones, of checks that failed
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # its full name
 _BEHIND_RE = re.compile(r"\[rejected\][^\n]*\((?:fetch first|non-fast-forward)\)")
 MAX_STEER_RESTARTS = 20  # of one turn; a person steers a few times, so this only ends a runaway caller
 MARKED_FILES = 2000  # of one commit, in the saved record: it is read and written all the time
@@ -444,6 +445,7 @@ class Overseer:
         self._steps = 0
         self._last_of: Dict[str, str] = {}  # job -> who had it last, in this run
         self._unmeasured: Dict[str, costs.Turn] = {}  # by provider, until it tells what it has left
+        self._merge_bases: Dict[Tuple[str, ...], Tuple[int, str]] = {}  # what git said of these commits
 
     def _git(self, *args: str, timeout: Optional[float] = None) -> Tuple[int, str, str]:
         proc = self._git_bytes(*args, timeout=timeout)
@@ -984,6 +986,9 @@ class Overseer:
         """Full name of the checked-out branch, or DETACHED."""
         # Not `--short`: with a tag of the same name it answers `heads/<branch>`, which as a push target
         # is another branch.
+        ref = branch_in(self.repo_root)
+        if ref:
+            return ref
         rc, out, _ = self._git("symbolic-ref", "--quiet", "HEAD")
         return out if rc == 0 and out else DETACHED
 
@@ -1019,18 +1024,29 @@ class Overseer:
             raise GitDidNotAnswer(plain_line(self._git("rev-parse", "HEAD")[2]) or "git does not name the last commit")
         return ref or DETACHED, head
 
+    def _merge_base(self, *args: str) -> Tuple[int, str]:
+        """The exit code and the answer of `git merge-base`. Between commits it is always the same, and it is asked at every
+        step of a turn, so git is asked once. A branch moves, and a shallow clone may get more history."""
+        lasting = all(arg.startswith("--") or _COMMIT_RE.fullmatch(arg) for arg in args) and not is_shallow(self.repo_root)
+        if lasting and args in self._merge_bases:
+            return self._merge_bases[args]
+        rc, out, _ = self._git("merge-base", *args)
+        if lasting and rc in (0, 1):  # with any other, git did not find a commit or did not answer
+            self._merge_bases[args] = rc, out
+        return rc, out
+
     def _is_ancestor(self, base: str, tip: str) -> bool:
         """Whether `tip` was built on `base` ("" is the empty history before the first commit)."""
         # 1 is a no and 128 an unknown commit; a git that did not answer must not count as either.
-        return not base or self._git("merge-base", "--is-ancestor", base, tip)[0] not in (1, 128)
+        return not base or self._merge_base("--is-ancestor", base, tip)[0] not in (1, 128)
 
     def _is_settled(self, sha: str, tip: str) -> bool:
         """The same question about something that takes commits out of a review: only a clear yes counts."""
-        return bool(sha) and self._git("merge-base", "--is-ancestor", sha, tip)[0] == 0
+        return bool(sha) and self._merge_base("--is-ancestor", sha, tip)[0] == 0
 
     def _common_base(self, *commits: str) -> str:
         """Best commit that all of these were built on; "", the empty history, when there is none or git cannot tell."""
-        rc, out, _ = self._git("merge-base", "--octopus", *commits) if all(commits) else (1, "", "")
+        rc, out = self._merge_base("--octopus", *commits) if all(commits) else (1, "")
         return out if rc == 0 else ""
 
     def _after_published(self, base: str, tip: str, published: List[str]) -> str:
@@ -1354,13 +1370,13 @@ class Overseer:
         elsewhere = self._rev_list(set(heads.values()), "--count", "--not", *known, tip)
         return doubtful is None or doubtful != elsewhere, tracking
 
-    def _pending_review_base(self, tip: str, here: str = "") -> Optional[str]:
+    def _pending_review_base(self, tip: str, here: str = "", records: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
         """Where what waits for approval in the history of `tip` starts, or None when nothing does. `here` is the
-        branch, when it is not the one that is checked out."""
+        branch, when it is not the one that is checked out, and `records` are its `_pending_records`, when they are known."""
         if not self._something_waits():
             return None
         here = here or self._head_ref()
-        bases = [record["base"] for record in self._pending_records(tip, here)]
+        bases = [record["base"] for record in (self._pending_records(tip, here) if records is None else records)]
         unknown, tracking = self._unknown_history(tip, here)
         if unknown and tracking:
             bases.append(tracking)
@@ -1376,9 +1392,9 @@ class Overseer:
         rc, merged, _ = self._git("merge-base", tip, self._goes_into) if self._goes_into else (1, "", "")
         return merged if rc == 0 and start and not self._is_settled(merged, start) else start
 
-    def _unapproved_commits(self, tip: str) -> str:
+    def _unapproved_commits(self, tip: str, here: str = "", records: Optional[List[Dict[str, Any]]] = None) -> str:
         """Everything up to `tip` that no gate approved, as a revision range, or "" when there is nothing."""
-        base = self._pending_review_base(tip)
+        base = self._pending_review_base(tip, here, records)
         if base is None or base == tip:
             return ""
         return f"{base}..{tip}" if base else tip
@@ -1392,8 +1408,9 @@ class Overseer:
         Not only the provider of the last turn: a fix, a failover or a later step may come from another
         one, and the work of the first is still in what the review releases.
         """
-        head = self.head_sha()
-        committed = self._pending_records(head, self._head_ref()) if self._unapproved_commits(head) else []
+        head, here = self.head_sha(), self._head_ref()
+        records = self._pending_records(head, here)
+        committed = records if records and self._unapproved_commits(head, here, records) else []
         return sorted({*self._uncommitted_authors(), *(name for record in committed for name in record["authors"])})
 
     def _approve(self, sha: str, ref: str, *, released: bool = False, published: bool = False) -> None:
