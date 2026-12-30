@@ -55,6 +55,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - OpenCode works with GLM-5.3 until you choose another model, and not with GLM-5.4. Its plan Go gives about 13 times as much of it. A model that you chose stays.
 - What needs you is done where you see it. A story that could not be finished has "Try again" in its row of the overview, one that is yours to merge has its pull request there, and both say why they wait. The window of the story has the same.
 - When you answer a question and another one waits, it opens in the same window. A second tap on the answer before does not count for it.
+- Overseer is a little quicker before and after each turn of an agent. It starts git about a third less often there, because it no longer asks again what cannot have changed.
 
 ### Fixed
 
@@ -67,6 +68,7 @@ What changed for people who use Overseer. The format follows [Keep a Changelog](
 - An update takes the runs along every time. When the panel changed to the new version at an unlucky moment, its run stayed with the older one, and the card asked you to update once more.
 - With more agents at the same time, what an agent built goes on in every worktree. When three others had work in them that was not finished yet, such as that of a story that waits, the fourth agent stood still after its turn, without end, and a pause or an update waited for it too. The panel now also says so when nothing goes on for 30 minutes after a turn.
 - With more agents at the same time, a run goes on when git stumbles over the copy of a check that is deleted at that moment. The run ended there with "The branch was not changed: fatal: Invalid path", although nothing was wrong.
+- When the last copy of a check is deleted while git looks at it, Overseer asks git again, as it did for the others. It took that for an error.
 - What Overseer itself merges into the branch of a story is nobody's work. With more agents at the same time it counted as the work of those that were at something else then, and as long as they were, they could not review that story. The run also said that "a turn began in another worktree, and that turn has not ended", and the push called it "commits that no agent made".
 - A story that waited for you keeps its title when it is merged. The commit with what it had until then was called "WIP: …", and when nothing or little was added later, that was the title on your main branch.
 - When the model of Devin ends its turn without an answer, it is asked once to go on, with all that it knows of the work. Another agent took over, and began with reading. When that does not help either, the notice says what Devin said, and not only "provider exited with code 1".
