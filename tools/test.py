@@ -31,6 +31,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LEFT_OUT = shutil.ignore_patterns(".git", "__pycache__", ".venv", "build", "dist", ".overseer")
 MAX_SECONDS = 900  # for one test
 MAX_LINES = 60  # of what a test that failed says
+SLOWEST = 5  # tests that it names at the end
 TELL_SECONDS = 60.0  # how often it says how far it is
 
 
@@ -112,18 +113,27 @@ def see_to_the_end(folder: pathlib.Path) -> None:
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def without_a_detour() -> Dict[str, str]:
+    """The PATH where `git` is git itself. On a Mac the one of the system is a program that looks for it each time, which
+    takes as long as most of what the tests ask it, and starting git is most of what they do."""
+    found = subprocess.run(["git", "--exec-path"], capture_output=True, text=True).stdout.strip() if sys.platform == "darwin" else ""
+    return {"PATH": f"{found}{os.pathsep}{os.environ['PATH']}"} if found and (pathlib.Path(found) / "git").is_file() else {}
+
+
 class Run:
     def __init__(self, folder: pathlib.Path, names: List[str]) -> None:
         self.folder = folder
         self.left: "queue.SimpleQueue[str]" = queue.SimpleQueue()
         for name in names:
             self.left.put(name)
+        self.path = without_a_detour()
+        self.took: List[Tuple[float, str]] = []
         self.ran = self.skipped = 0
         self.failed: List[str] = []
         self.lock = threading.Lock()
 
     def _start(self) -> "subprocess.Popen[str]":
-        environment = {**os.environ, "PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.folder.parent / "t")}
+        environment = {**os.environ, **self.path, "PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.folder.parent / "t")}
         return subprocess.Popen(
             [sys.executable, str(self.folder / "tools" / "test.py"), "--one-after-the-other"], cwd=str(self.folder), env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
@@ -157,6 +167,7 @@ class Run:
             before.append(name)
             with self.lock:
                 self.ran += 1
+                self.took.append((took, name.removeprefix("tests.")))
                 self.skipped += went["skipped"]
                 if not went["ok"]:
                     self.failed.append(name)
@@ -206,6 +217,9 @@ def main() -> int:
     if left:
         print("\nStill at work after the tests, and ended now:\n" + "\n".join(f"- {command[:200]}" for command in left))
     print(f"\n{run.ran} tests ran in {time.monotonic() - began:.0f} seconds. {len(run.failed) or 'None'} failed, {run.skipped} skipped.")
+    slow = [f"{name} ({took:.0f} s)" for took, name in sorted(run.took, reverse=True)[:SLOWEST] if took >= 1]
+    if slow:
+        print(f"The slowest: {', '.join(slow)}")
     for name in run.failed:
         print(f"- {name.removeprefix('tests.')}")
     return 1 if run.failed or run.ran != len(names) else 0

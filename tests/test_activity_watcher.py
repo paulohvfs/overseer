@@ -50,6 +50,7 @@ class TestActivityWatcher(unittest.TestCase):
                         "import sys, time\n"
                         "for i in range(40):\n"
                         "    sys.stderr.write('codex\\nFIRST attempt thought number %d padding padding padding\\n' % i)\n"
+                        "sys.stderr.write('exec\\nls\\n')\n"  # or the last thought is held back: it could be the answer
                         "sys.stderr.flush()\n"
                         "time.sleep(30)\n"
                     )

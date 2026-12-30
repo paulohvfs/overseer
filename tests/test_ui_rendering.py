@@ -199,7 +199,7 @@ class TestLogActivityWatcher(unittest.TestCase):
         self.assertEqual(self.recorder.above, ["new"])
 
     def test_log_recreated_while_it_is_watched_is_read_from_the_top(self) -> None:
-        with self._watch(poll_interval=0.01):
+        with mock.patch.object(LogActivityWatcher, "_HOLD_SECONDS", 0.1), self._watch(poll_interval=0.01):
             self.log.write_text("codex\nfirst\nexec\n", encoding="utf-8")
             self._wait_for("first")
             self.log.unlink()
