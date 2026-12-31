@@ -2,7 +2,9 @@
 
 What changed for people who use Overseer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/): while the major version is 0, a minor version may change behavior.
 
-## [Unreleased]
+## [0.18.0] - 2026-12-30
+
+Keys and passwords stay out of commits and pushes, an agent finds out why a story keeps coming back, and you tell Overseer what you want in your own words. Several agents at the same time wait less for each other. Devin joins the team.
 
 ### Added
 
@@ -607,6 +609,7 @@ This version still calls itself 0.1.0 (`overseer.__version__`, and the package t
 
 First public release: an interactive session, single prompts, and an autonomous loop that balances work across Claude Code, Codex, and Antigravity by their 5-hour and weekly quotas, with verification, cross-review, failover, separate account directories, and custom CLI agents.
 
+[0.18.0]: https://github.com/paulohvfs/overseer/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/paulohvfs/overseer/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/paulohvfs/overseer/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/paulohvfs/overseer/compare/v0.14.2...v0.15.0
