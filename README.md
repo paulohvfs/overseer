@@ -63,7 +63,7 @@ In a new project the panel asks three things: who works there, how your tests ar
 **In the browser, as an app on your computer, and on your phone**, see who works on what, talk to an agent while it works, read what was done while you were away, say what you want and get stories of it, and answer the questions that need you. [The panel](docs/panel.md) · [Install it as an app](docs/panel.md#on-your-phone)
 
 <p align="center">
-  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories on a board: one that waits for another, three that can start, two that are being reviewed, and one that needs an answer" width="100%" />
+  <img src="docs/overseer-app.png" alt="The panel in a window of its own on a computer, with the stories on a board: one that waits for another, two that can start, two that are being reviewed, and one that needs an answer. Above them is the field to tell Overseer what you want" width="100%" />
 </p>
 
 <p align="center">
