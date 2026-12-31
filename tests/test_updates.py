@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from overseer import __version__, updates
 from overseer.live import take_requests
 from overseer.updates import CannotUpdate, Updates, Way
 
-from .helpers import git, init_repo, wait_for
+from .helpers import git, init_repo, is_running, wait_for
 
 SOURCE = pathlib.Path(updates.__file__).resolve().parents[1]
 NEWER = "99.1.0"
@@ -330,6 +331,36 @@ class TestTheWholeWay(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(home)}):  # the run goes on with the new version, without another word of the user
             self.assertTrue(wait_for(lambda: [asked["kind"] for asked in take_requests(repo)] == ["pause"]))
         self.assertEqual(ask("/panel.js", at=again), f"// of the new version {NEWER}\n".encode())
+
+    @unittest.skipUnless(os.name == "posix", "a program that becomes another one")
+    def test_what_a_cli_is_asked_ends_before_that(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = pathlib.Path(folder.name).resolve()
+        (root / "tmp").mkdir()
+        cli, panel = root / "devin", root / "panel.py"
+        # It does not leave when its terminal is gone, as Devin does not
+        cli.write_text(f"#!{sys.executable}\nimport os, pathlib, time\npathlib.Path({str(root / 'pid')!r}).write_text(str(os.getpid()) + ' ')\ntime.sleep(60)\n", encoding="utf-8")
+        cli.chmod(0o755)
+        panel.write_text(
+            "import os, pathlib, sys, time\n"
+            "from overseer import quotas, updates\n"
+            "root = pathlib.Path(sys.argv[1])\n"
+            "if os.environ.get('AGAIN'):\n"
+            "    sys.exit(print('again'))\n"
+            "quotas._in_background(root / 'kept', lambda: quotas.ask_devin_usage(dict(os.environ), str(root / 'devin')))\n"
+            "while not (root / 'pid').is_file() or not (root / 'pid').read_text().endswith(' '):\n"
+            "    time.sleep(0.01)\n"
+            "updates.restart(AGAIN='1')\n",
+            encoding="utf-8",
+        )
+        env = {"HOME": str(root), "PATH": "/usr/bin:/bin", "PYTHONPATH": str(SOURCE), "TMPDIR": str(root / "tmp")}
+        done = subprocess.run([sys.executable, str(panel), str(root)], env=env, capture_output=True, text=True, timeout=50)
+        pid = int((root / "pid").read_text())
+        left = is_running(pid)
+        if left:
+            os.kill(pid, signal.SIGKILL)
+        self.assertEqual((done.stdout, done.stderr, left, os.listdir(root / "tmp")), ("again\n", "", False, []))
 
 
 if __name__ == "__main__":

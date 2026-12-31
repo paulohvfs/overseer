@@ -410,19 +410,24 @@ _asking_lock = threading.Lock()  # for the three below, and for writing the cach
 _asking: Set["subprocess.Popen[Any]"] = set()
 _refreshes: Dict[pathlib.Path, threading.Thread] = {}
 _leaving = False
+LEAVE_SECONDS = 1.0
 
 
 @atexit.register
-def _end_queries() -> None:
-    """In sessions of their own, they would outlive Overseer. What a query that is cut short answers is no reading."""
+def end_queries() -> None:
+    """In sessions of their own, they would outlive Overseer. What a query that is cut short answers is no reading.
+    Nothing of `atexit` runs when this process becomes another program, so whoever does that calls this first."""
     global _leaving
     # One more Ctrl+C has nothing left to end but this, and would leave them running.
     with contextlib.suppress(KeyboardInterrupt), signals_held():
         with _asking_lock:
             _leaving = True
-            running = list(_asking)
+            running, waiting = list(_asking), list(_refreshes.values())
         for proc in running:
             stop_process_tree(proc)
+        for thread in waiting:  # each deletes the folder that it made
+            if thread.is_alive():
+                thread.join(LEAVE_SECONDS)
 
 
 def ask_cli(env: Dict[str, str], binary: str, *words: str) -> Tuple[int, str]:

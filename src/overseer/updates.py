@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 
 from . import __version__
 from .live import LIVE_NAME, keep_json, read_json, user_state_dir
+from .quotas import end_queries
 from .state import _ps
 
 PACKAGE = pathlib.Path(__file__).resolve().parent
@@ -124,6 +125,7 @@ def _starts() -> None:
 def restart(**told: str) -> None:
     """This process becomes the version that is installed now, with the same arguments and the same terminal. `told` goes into its
     environment."""
+    end_queries()
     os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, **told})
 
 
