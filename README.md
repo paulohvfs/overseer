@@ -40,7 +40,7 @@ pipx install .
 overseer doctor     # says which agents are ready
 ```
 
-Developed and tested on macOS, with every Python from 3.10 to 3.15. Linux should work, but the test suite has not run there yet. On Windows, use WSL.
+Developed on macOS. The whole test suite passes there with Python 3.15, and on Linux (Ubuntu 24.04) with every Python from 3.10 to 3.15. On Windows, use WSL.
 
 ## Use it
 
